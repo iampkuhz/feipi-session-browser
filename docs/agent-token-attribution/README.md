@@ -15,9 +15,9 @@
 
 | Agent | 适配器文件 | Runtime key | API family |
 |---|---|---|---|
-| Claude Code | `claude-code.md` | `claude_code` | `anthropic_messages` |
-| Codex | `codex.md` | `codex` | `openai_responses` |
-| Qoder | `qoder.md` | `qoder` | `qoder_broker` |
+| Claude Code | [Claude Code 归因适配器](claude-code.md) | `claude_code` | `anthropic_messages` |
+| Codex | [Codex 归因适配器](codex.md) | `codex` | `openai_responses` |
+| Qoder | [Qoder 归因适配器](qoder.md) | `qoder` | `qoder_broker` |
 
 未知 agent 只能使用保守的 estimate-only 处理，不得套用上述适配器的字段规则。
 
@@ -131,20 +131,20 @@ Candidate 和 accounting field 是多对多关系。一个来源首次进入模�
 
 ## 7. 代码入口与执行流程
 
-Review 代码时先从入口函数看边界，再进入 agent builder 和 serializer。下表列出最小阅读路径：
+查现行实现时，从实际问题所在层开始。归因数值沿来源、归一化和展示核对；页面取数问题从 API 入口开始。
 
 | 层级 | 入口函数 | 作用 |
 |---|---|---|
-| 前端懒加载 | `openAttributionModal()` / `attributionApiUrl()`，位于 `src/session_browser/web/static/js/session-detail/attribution.js` | 用户点击 request/response attribution 后生成 API URL 并拉取 JSON。 |
-| API 分发 | `_serve_api_attribution_path()`，位于 `src/session_browser/web/routes.py` | 区分 main call 与 subagent call URL，校验 `kind`、round、call index。 |
-| Session 装载 | `_load_session_and_build_rounds()`，位于 `src/session_browser/web/routes.py` | 读取 session、解析 messages/tool calls/subagents，构造 `LLMCall`。 |
-| 归因上下文 | `build_attribution_session_context()`，位于 `src/session_browser/attribution/context.py` | 收集当前 call 之前可见的 history、tool results、tool schemas、local instructions 和 normalized artifact。 |
-| 服务分派 | `build_llm_request_attribution()` / `build_llm_response_attribution()`，位于 `src/session_browser/attribution/service.py` | 按 agent 选择 `ClaudeCodeAttributionBuilder`、`CodexAttributionBuilder`、`QoderAttributionBuilder` 或 `BaseAttributionBuilder`。 |
-| Agent builder | `build_request()` / `build_response()`，位于 `src/session_browser/attribution/agents/*_attribution_builder.py` | 归一化 usage，构造 request/response buckets、coverage、residual 与 notes。 |
-| Field-first 映射 | `*TokenAccountingMapper.build_request_accounting()` / `build_response_accounting()`，位于 `src/session_browser/attribution/mapping/agents/*_token_accounting_mapping.py` | 把 normalized `source_units` 映射到四个 `TokenAccountingField`。 |
-| Payload 序列化 | `request_attribution_to_payload()` / `response_attribution_to_payload()`，位于 `src/session_browser/attribution/serializers.py` | 输出 `llm_attribution_v2` payload、`usage_summary`、`accounting_attribution` 和 diagnostics。 |
+| 前端懒加载 | [attribution.js](../../java/web/src/main/resources/static/js/session-detail/attribution.js) 的 `openAttributionModal()` / `attributionApiUrl()` | 点击 request/response 后生成请求地址并拉取 JSON。 |
+| API 分发 | [SessionApiRouter](../../java/web/src/main/java/com/feipi/session/browser/web/api/SessionApiRouter.java) 的 `routeAttribution()` | 按 call ID 或按主会话轮次、子 Agent 调用分派。 |
+| Call 装载和响应 | [SessionApiHandler](../../java/web/src/main/java/com/feipi/session/browser/web/api/SessionApiHandler.java) 的 `handleCallAttribution()`、`handleAttribution()` 和 `buildAttributionResponse()` | 校验请求、读取已有归一化 call、返回调用身份、用量、工具与来源信息。 |
+| 来源与归一化 | [会话源适配器](../../java/sources/src/main/java/com/feipi/session/browser/source/)和 [TokenAccountant](../../java/normalization-engine/src/main/java/com/feipi/session/browser/normalization/TokenAccountant.java) | 按提供方记录用量，再按调用合并与归一化。 |
+| 契约验证 | [归因身份测试](../../java/web/src/test/java/com/feipi/session/browser/web/api/AttributionIdentityTest.java)和[来源 API 测试](../../java/web/src/test/java/com/feipi/session/browser/web/api/TokenProvenanceResourceApiTest.java) | 按实际 Java API 验证身份定位及返回来源。 |
 
-PlantUML 中黄色节点是优先 review 的函数入口：
+<details>
+<summary>历史 Python 归因设计活动图</summary>
+
+以下图保留原设计中的 builder 和 serializer 分工。文件名和函数属于历史 Python 实现，现行入口见上表。
 
 ```plantuml
 @startuml
@@ -291,6 +291,8 @@ file: attribution.js;
 stop
 @enduml
 ```
+
+</details>
 
 ## 8. 智能体适配器职责
 

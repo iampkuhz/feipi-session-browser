@@ -5,11 +5,13 @@
 | 项 | 内容 |
 |---|---|
 | 模块 | 数据源解析（Claude / Codex / Qoder） |
-| 关联源码 | `src/session_browser/sources/claude.py`、`codex_session_source.py`、`qoder.py` |
-| 关联测试 | `tests/backend/test_claude_source.py`、`test_codex_source.py`、`test_qoder_model_contract.py`、`test_qoder_token_estimation.py` |（历史 Python 路径，当前验证使用 `java/` 对应模块测试与 `./scripts/session-browser.sh test`，不作为现行文件入口。）
+| 关联源码 | Java [Claude](../../../java/sources/src/main/java/com/feipi/session/browser/source/claude/ClaudeSourceAdapter.java)、[Codex](../../../java/sources/src/main/java/com/feipi/session/browser/source/codex/CodexSourceAdapter.java)、[Qoder](../../../java/sources/src/main/java/com/feipi/session/browser/source/qoder/QoderSourceAdapter.java) 适配器 |
+| 验证入口 | [数据源模块测试](../../../java/sources/src/test/java/com/feipi/session/browser/source/)，按[开发手册](../../development/README.md#日常小改)运行相邻用例 |
 | 主要风险 | 不同 agent 的 JSONL 事件格式差异导致解析失败；token 估算偏差；模型名解析不正确 |
 
 ## 验收用例
+
+表中旧 Python 方法名用于追溯用例来源。当前验证按现有代码位置运行；标记「待补充」的行仍须建立实际测试绑定。
 
 | 用例 ID | 优先级 | 分层 | 场景 | 怎么测 | 必须断言 | 测试类型 | 关联检查 | 代码位置 |
 |---|---:|---|---|---|---|---|---|---|

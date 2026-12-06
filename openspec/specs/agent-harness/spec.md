@@ -92,7 +92,7 @@ Gate SHALL 使用 Harness 选定的同一个 Python 解释器；开发依赖缺�
 
 ### Requirement: 复用当前 Agent 原生委派
 
-工程子任务 SHALL 复用当前 Agent 原生 API 和共享 handoff 协议，模型路由 SHALL 以 `harness/agent-policy.manifest.yaml` 为真源；具体契约见 `native-subagent-delegation`。工程 SHALL NOT 依赖 Qoder CLI 或另建队列、callback、watchdog、receipt 和任务状态机。
+工程子任务 SHALL 复用当前 Agent 原生 API，并按[共享交接契约](../../../skills/authoring/feipi-openspec-orchestrate-change/references/subagent-contract.md)选择模型和传递简报。工程 SHALL NOT 依赖 Qoder CLI 或另建队列、callback、watchdog、receipt 和任务状态机。
 
 #### Scenario: 主线程派发与集成
 

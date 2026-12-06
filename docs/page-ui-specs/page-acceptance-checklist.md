@@ -2,7 +2,7 @@
 
 ## 通用
 
-- [ ] Sidebar 目标主导航为 Dashboard、Sessions、Projects；当前页高亮。
+- [ ] Sidebar 使用[通用主导航](common.md#shell)并高亮当前页。打开导入分析上传页和详情页时，高亮同一个独立入口。
 - [ ] Topbar 面包屑清晰；Footer 保持只读本地语义。
 - [ ] Page Head、KPI Card、Filter Card、Card、Data Table、Compact Table、Badge、Token Cell、Tokenbar、Pagination、Tooltip、Modal、State Panel 复用共享 contract。
 - [ ] 页面文件按布局、控件、文案、数据口径、交互、状态和禁止项逐项对齐。

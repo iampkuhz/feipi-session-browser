@@ -2,40 +2,6 @@ schemaVersion: 1
 version: 2
 generated_by: repository-maintained-minimal-agent-contract
 
-policy_files:
-  - AGENTS.md
-  - .claude/CLAUDE.md
-  - .codex/model-instructions.md
-  - .codex/config.toml
-
-protected_roots:
-  - .claude/
-  - .codex/
-  - .agents/
-  - skills/
-  - harness/
-  - scripts/
-  - openspec/
-  - src/session_browser/
-  - scripts/tests/
-  - java/tests/
-  - AGENTS.md
-  - .claude/CLAUDE.md
-
-lifecycle:
-  owner: client
-  checkout: client-selected
-  repository_state_required_for_read_or_write: false
-  branch_commit: explicit
-  branch_integration: explicit-user-action
-  forbidden_git_actions:
-    - stash
-    - reset
-    - force
-    - rebase
-    - auto-push
-  platform_event_bindings: []
-
 platforms:
   claude:
     config_files: [.claude/settings.json]
@@ -45,25 +11,6 @@ platforms:
     config_files: [.codex/config.toml]
     agents_dir: .codex/agents
     skills_dir: .agents/skills
-
-validation:
-  delivery_command: python3 scripts/gates/cli.py run --mode incremental
-  invocation: explicit
-  passing_requires_success: true
-  non_passing_results: [BLOCKED, FAIL]
-
-shared_skills:
-  registry: harness/skill-registry.yaml
-  source_root: skills/authoring
-  exposed_roots: [.agents/skills]
-  required:
-    - feipi-openspec-orchestrate-change
-    - feipi-java-feature-dev
-    - feipi-session-ingestion-dev
-    - feipi-session-detail-ui-dev
-    - feipi-mhtml-export-dev
-    - feipi-quality-gate-diagnosis
-    - feipi-privacy-redaction-dev
 
 domain_agents:
   java-backend-implementer:
@@ -84,12 +31,3 @@ domain_agents:
   privacy-reviewer:
     skill: skills/authoring/feipi-privacy-redaction-dev/SKILL.md
     entries: {claude: .claude/agents/privacy-reviewer.md, codex: .codex/agents/privacy-reviewer.toml}
-
-permission_policy:
-  committed_settings_must_not_contain_local_absolute_paths: true
-  local_settings_example: .claude/settings.local.example.json
-
-subagent_protocol:
-  source: harness/agent-policy.manifest.yaml
-  statuses: [PASS, FAIL, BLOCKED]
-  evidence_scope: same-client-and-session

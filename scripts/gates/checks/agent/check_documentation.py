@@ -8,13 +8,20 @@
 from __future__ import annotations
 
 import os
+import posixpath
 import re
 import subprocess
 import tomllib
 from dataclasses import dataclass
+from urllib.parse import unquote, urlsplit
 
 import yaml
-from scripts.gates.checks.check_protocol import CheckResult, argument_parser, repository_root
+from scripts.gates.checks.check_protocol import (
+    CheckResult,
+    CheckStatus,
+    argument_parser,
+    repository_root,
+)
 
 ROOT = repository_root()
 POLICY_REQUIRED_ROOTS = [
@@ -32,18 +39,27 @@ POLICY_REQUIRED_ROOTS = [
     'AGENTS.md',
     '.claude/CLAUDE.md',
 ]
-MAIN_DOCS = {
-    'Claude main': '.claude/agents/qwen-main-default.md',
-    'Codex model': '.codex/model-instructions.md',
-}
+HANDOFF_ENTRYPOINTS = (
+    '.claude/CLAUDE.md',
+    '.claude/agents/qwen-main-default.md',
+    '.codex/model-instructions.md',
+)
+HANDOFF_RUNTIME = 'docs/agent-runtime.md'
+HANDOFF_HEADING = '原生 subagent 委派'
 HANDOFF_CONTRACT = (
     'skills/authoring/feipi-openspec-orchestrate-change/references/subagent-contract.md'
 )
-PROTOCOL_DOCS = {
-    'shared handoff': HANDOFF_CONTRACT,
-    '.claude/CLAUDE.md': '.claude/CLAUDE.md',
-    **MAIN_DOCS,
-}
+PROTOCOL_DOCS = (*HANDOFF_ENTRYPOINTS, HANDOFF_RUNTIME, HANDOFF_CONTRACT)
+# 跳过注释和围栏。交接契约中的 YAML 样例由同一个扫描读取。
+MARKDOWN_BLOCK = re.compile(
+    r'<!--.*?(?:-->|\Z)'
+    r'|^ {0,3}(?P<fence>(?P<char>[`~])(?P=char){2,})(?P<info>[^\n]*)\n'
+    r'(?P<body>.*?)(?:(?P<close>^ {0,3}(?P=fence)(?P=char)*[ \t]*$)|\Z)',
+    re.MULTILINE | re.DOTALL,
+)
+MARKDOWN_LINK = re.compile(
+    r'''(?<![!\\])\[[^\]\n]+\]\((<[^>\n]+>|[^\s()]+)(?:[ \t]+["'][^\n]*?["'])?\)'''
+)
 REQUIRED_HANDOFF_FIELDS = [
     'Goal',
     'Task id',
@@ -89,16 +105,21 @@ def _load_document_inputs() -> DocumentInputs:
     root = ROOT
     manifest_text = (root / 'harness/agent-policy.manifest.yaml').read_text(encoding='utf-8')
     agents_text = (root / 'AGENTS.md').read_bytes().decode('utf-8')
-    documents = {
-        relative: (root / relative).read_text(encoding='utf-8')
-        for relative in PROTOCOL_DOCS.values()
-    }
+    documents = {relative: _read_document(relative) for relative in PROTOCOL_DOCS}
     return DocumentInputs(
         manifest=yaml.safe_load(manifest_text),
         agents_text=agents_text,
         codex_config=tomllib.loads((root / '.codex/config.toml').read_text(encoding='utf-8')),
         documents=documents,
     )
+
+
+def _read_document(relative: str) -> str:
+    """读取约定的文档位置，并在编码错误时指明文件。"""
+    try:
+        return (ROOT / relative).read_text(encoding='utf-8')
+    except UnicodeDecodeError:
+        raise OSError(f'{relative}: invalid UTF-8') from None
 
 
 def _normalize_repo_path(value: str) -> str:
@@ -228,37 +249,88 @@ def _check_sizes(inputs: DocumentInputs) -> list[str]:
     return errors
 
 
-def _check_handoff(inputs: DocumentInputs) -> list[str]:
-    """检查平台引用及共享 handoff 的字段、隔离和结果语义。"""
-    errors: list[str] = []
-    # 平台只负责把执行者导向共享真源，不再强迫复制全部协议字段。
-    for label, relative in {**MAIN_DOCS, 'Claude entry': '.claude/CLAUDE.md'}.items():
-        text = inputs.documents[relative]
-        for reference in (HANDOFF_CONTRACT, 'harness/agent-policy.manifest.yaml'):
-            if reference not in text:
-                errors.append(f'{label} missing shared protocol reference: {reference}')
-    manifest = inputs.manifest if isinstance(inputs.manifest, dict) else {}
-    protocol = manifest.get('subagent_instance_protocol', {})
-    if not isinstance(protocol, dict):
-        protocol = {}
-    for key, expected in (
-        ('required_handoff_fields', REQUIRED_HANDOFF_FIELDS),
-        ('required_output_fields', REQUIRED_OUTPUT_FIELDS),
-        ('status_values', ['PASS', 'FAIL', 'BLOCKED']),
-    ):
-        if protocol.get(key) != expected:
-            errors.append(f'policy manifest invalid subagent_instance_protocol.{key}')
-    shared = inputs.documents[HANDOFF_CONTRACT]
-    for field in [*REQUIRED_HANDOFF_FIELDS, *REQUIRED_OUTPUT_FIELDS, 'PASS', 'FAIL', 'BLOCKED']:
-        if field not in shared:
-            errors.append(f'shared handoff missing field: {field}')
-    # 两份共享表示各有读者，隔离约束必须同时存在，不能只验证入口链接。
-    identity = protocol.get('identity_rules', [])
-    identity_text = '\n'.join(str(rule) for rule in identity) if isinstance(identity, list) else ''
-    for label, text in (('shared handoff', shared), ('policy identity_rules', identity_text)):
-        for term in ('Task id', 'agent_id', 'client/session_id', '不重叠', '静默跳过'):
-            if term not in text:
-                errors.append(f'{label} missing isolation rule: {term}')
+def _prose(text: str) -> str:
+    """移除注释和代码围栏，保留可供读者导航的正文。"""
+    return MARKDOWN_BLOCK.sub('\n', text)
+
+
+def _links_to(text: str, source: str, target: str) -> bool:
+    """检查可点击的仓内相对链接，忽略行内代码和图片。"""
+    target_path, _, target_fragment = target.partition('#')
+    prose = re.sub(r'(`+).*?\1', '', text)
+    for reference in MARKDOWN_LINK.findall(prose):
+        try:
+            destination = urlsplit(reference.strip('<>'))
+        except ValueError:
+            continue
+        if destination.scheme or destination.netloc or destination.query:
+            continue
+        path = posixpath.normpath(
+            posixpath.join(posixpath.dirname(source), unquote(destination.path))
+        )
+        if path == target_path and unquote(destination.fragment) == target_fragment:
+            return True
+    return False
+
+
+def _check_handoff_routes(documents: dict[str, str]) -> list[str]:
+    """验证客户端及运行手册均能引导读者找到共享契约。"""
+    anchor = HANDOFF_HEADING.lower().replace(' ', '-')
+    route = f'{HANDOFF_RUNTIME}#{anchor}'
+    runtime = _prose(documents[HANDOFF_RUNTIME])
+    heading = re.search(rf'^## {re.escape(HANDOFF_HEADING)}[ \t]*$', runtime, re.MULTILINE)
+    section = ''
+    if heading:
+        section = re.split(r'^#{1,2} ', runtime[heading.end() :], maxsplit=1, flags=re.MULTILINE)[0]
+    errors = []
+    if not _links_to(section, HANDOFF_RUNTIME, HANDOFF_CONTRACT):
+        errors.append(f'{route}: missing link to {HANDOFF_CONTRACT}')
+    for source in HANDOFF_ENTRYPOINTS:
+        entry = _prose(documents[source])
+        if not any(_links_to(entry, source, target) for target in (route, HANDOFF_CONTRACT)):
+            errors.append(f'{source}: missing handoff link to {route} or {HANDOFF_CONTRACT}')
+    return errors
+
+
+def _check_sample_fields(
+    sample: dict, group: str, required: list[str], *, allow_extra: bool = False
+) -> list[str]:
+    """检查字段是否在相应的样例记录中填写。"""
+    record = sample.get(group)
+    if not isinstance(record, dict):
+        return [f'{group} must be a mapping']
+    errors = [
+        f'{group} missing or empty field: {field}'
+        for field in required
+        if not isinstance(record.get(field), str) or not record[field].strip()
+    ]
+    if not allow_extra and record.keys() - set(required):
+        errors.append(f'{group} contains unexpected fields')
+    return errors
+
+
+def _check_handoff_sample(text: str) -> list[str]:
+    """用实际简报和回传样例校验字段形状，运行态身份与证据由参与派工的 Agent 核对。"""
+    samples = [
+        match['body']
+        for match in MARKDOWN_BLOCK.finditer(text)
+        if match['close'] and (match['info'] or '').strip() == 'yaml handoff'
+    ]
+    if len(samples) != 1:
+        return ['expected exactly one yaml handoff sample']
+    try:
+        sample = yaml.safe_load(samples[0])
+    except yaml.YAMLError:
+        return ['invalid handoff sample YAML']
+    if not isinstance(sample, dict):
+        return ['handoff sample must be a mapping']
+    errors = [
+        *_check_sample_fields(sample, 'handoff', REQUIRED_HANDOFF_FIELDS, allow_extra=True),
+        *_check_sample_fields(sample, 'result', REQUIRED_OUTPUT_FIELDS),
+    ]
+    result = sample.get('result')
+    if isinstance(result, dict) and result.get('Status') not in tuple(CheckStatus):
+        errors.append(f'result Status must be one of {", ".join(CheckStatus)}')
     return errors
 
 
@@ -269,7 +341,7 @@ def check(arguments: list[str]) -> CheckResult:
     try:
         inputs = _load_document_inputs()
         size_errors = _check_sizes(inputs)
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
         return CheckResult.execution_failure(
             [f'Agent document 输入读取失败: {exc}'], reason='input-unavailable'
         )
@@ -279,6 +351,10 @@ def check(arguments: list[str]) -> CheckResult:
         [
             *size_errors,
             *_check_required_manifest_roots(_manifest_roots(inputs.manifest)),
-            *_check_handoff(inputs),
+            *_check_handoff_routes(inputs.documents),
+            *(
+                f'{HANDOFF_CONTRACT}: {error}'
+                for error in _check_handoff_sample(inputs.documents[HANDOFF_CONTRACT])
+            ),
         ]
     )

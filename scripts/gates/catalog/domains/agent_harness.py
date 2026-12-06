@@ -16,7 +16,7 @@ GATES = (
         description='统一检查 Agent 运行配置与维护文档政策。',
         trigger=changed(
             'AGENTS.md',
-            '.claude/CLAUDE.md',
+            'docs/agent-runtime.md',
             '.agents/**',
             '.claude/**',
             '.codex/**',

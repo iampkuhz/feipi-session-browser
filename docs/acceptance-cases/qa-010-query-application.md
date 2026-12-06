@@ -1,18 +1,13 @@
 # QA-010 Query/Application 契约冻结
 
-## 审计范围
+## 当前实现与验证入口
 
-逐 function 审计以下 Python 模块，冻结 Java 查询和应用边界：
-
-- `src/session_browser/index/queries.py` (17 functions)
-- `src/session_browser/index/metrics.py` (14 functions)
-- `src/session_browser/index/diagnostics.py` (5 classes, 3 registries, 4 functions)
-- `src/session_browser/index/anomalies.py` (3 classes, 5 functions, 2 constants groups)
-- `src/session_browser/index/percentiles.py` (4 functions, 2 constants)
-- `src/session_browser/web/routes.py` (11 routes, 6 API endpoints)
-- `src/session_browser/web/view_models.py` (8 TypedDict contracts)
-- `src/session_browser/web/presenters/dashboard.py` (30+ helper functions)
-- `src/session_browser/web/presenters/sessions.py` (5 functions)
+下文是 Python 到 Java 切换时冻结的契约清单。查现行实现时沿 Java 的
+[查询接口](../../java/index-api/src/main/java/com/feipi/session/browser/index/api/query/)、
+[查询装配](../../java/application/src/main/java/com/feipi/session/browser/application/QueryCompositionRoot.java)和
+[SQLite 查询实现](../../java/index-store-sqlite/src/main/java/com/feipi/session/browser/index/store/sqlite/repository/)追踪。
+改动查询时按[应用查询测试](../../java/application/src/test/java/com/feipi/session/browser/application/query/repository/)和
+[索引用例绑定](features/DATA_INDEX.md)定位当前验证。
 
 ## 契约清单
 

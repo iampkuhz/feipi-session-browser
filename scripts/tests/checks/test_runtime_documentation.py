@@ -233,7 +233,7 @@ def test_public_check_persisted_marker_remains_policy_blocked(
         git(repository, 'commit', '-qm', 'synthetic runtime marker')
     snapshot = replace(
         inputs('clean source'),
-        documents=dict.fromkeys(policy.PROTOCOL_DOCS.values(), ''),
+        documents=dict.fromkeys(policy.PROTOCOL_DOCS, ''),
     )
     monkeypatch.setattr(policy, '_load_document_inputs', lambda: snapshot)
     result = policy.check([])

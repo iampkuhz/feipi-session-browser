@@ -1,31 +1,5 @@
 # Feipi Session Browser
 
-本仓库是本地 agent 会话浏览器，用于索引和分析 Claude Code、Codex、Qoder 等本地会话数据。
-
-## 启动规则
-
-- 本文件只提供项目入口，不承载工程细则。
-- 主协调 Agent 行为由 `.claude/agents/qwen-main-default.md` 管理。
-- **所有与用户的回复（思考、分析、总结、commit message 除外）统一使用中文。** Commit message 仍按项目历史风格使用英文前缀（如 `fix(codex): ...`）。
-- 默认不要预读 `AGENTS.md`、`harness/`、`openspec/`、`scripts/tests/`、`java/tests/`。
-- 先根据用户任务定位最小必要文件，再读取相关内容。
-- 只有任务涉及非平凡开发、OpenSpec、harness、质量门或仓库规则改造时，才读取 `AGENTS.md`。
-
-## 维护入口
-
-- Scripts 与 Gate 的目录职责和公开命令从 `scripts/README.md` 开始定位。
-- 按任务范围显式运行验证；普通提交和交接命令是
-  `python3 scripts/gates/cli.py run --mode incremental`。
-- `BLOCKED` 表示检查完成后发现阻断问题；`FAIL` 表示 Gate 未能完成；两者都不得描述为 `PASS`。
-
-## Subagent 协议入口
-
-委派前读取并遵守 `skills/authoring/feipi-openspec-orchestrate-change/references/subagent-contract.md`；
-共享协议以 `harness/agent-policy.manifest.yaml` 为准，不在平台入口复制字段和隔离规则。
-
-## 红线
-
-- 真会话本机复核遵守共享[原文核对规则](../skills/authoring/feipi-privacy-redaction-dev/references/redaction-policy.md#本机原文核对)。
-- 不修改 `.claude/settings.local.json`、`.mcp.json`、密钥、token 或本地个人配置，除非用户明确要求。
-- 不回滚用户未提交改动。
-- Gate 返回 `BLOCKED`、`FAIL` 或未完整执行时不得描述为 PASS。
+- 项目 settings 选用 `.claude/agents/qwen-main-default.md`。先读 [AGENTS.md](../AGENTS.md) 中的项目护栏和任务入口；按任务读取下游文档，不预读目录。Commit message 沿用英文前缀，如 `fix(codex): ...`。
+- 委派前读[项目原生委派](../docs/agent-runtime.md#原生-subagent-委派)。
+- 不修改 `.claude/settings.local.json`、`.mcp.json`、密钥、token 或本地个人配置，除非用户明确要求。Git 和真实会话边界按根规约执行。

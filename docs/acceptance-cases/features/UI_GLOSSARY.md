@@ -5,9 +5,9 @@
 | 项 | 内容 |
 |---|---|
 | 模块 | 术语表页面（术语筛选卡、术语列表） |
-| 关联源码 | `src/session_browser/web/templates/glossary.html` |
-| 关联测试 | `java/tests/playwright/ui-contract.spec.ts`、`java/tests/playwright/ui-contract.spec.ts` |
-| 主要风险 | 术语表无 E2E 交互测试（筛选/搜索）；仅有 pytest 模板静态检查 |
+| 关联源码 | [GlossaryPage](../../../java/web/src/main/java/com/feipi/session/browser/web/page/GlossaryPage.java)与[术语表模板](../../../java/web/src/main/resources/templates/glossary.html) |
+| 当前相关测试 | [GlossaryResourceApiTest](../../../java/web/src/test/java/com/feipi/session/browser/web/api/GlossaryResourceApiTest.java)；逐条绑定按下表 |
+| 主要风险 | 筛选和搜索的端到端用例待补 |
 
 ## 验收用例
 

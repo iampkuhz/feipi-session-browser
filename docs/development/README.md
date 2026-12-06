@@ -28,6 +28,7 @@ UV_PROJECT_ENVIRONMENT="$PWD/.local/python/venv" uv sync --project scripts --fro
 
 ### Java 静态反馈
 
+修改 Java 时，按改动范围读 [Java Skill](../../skills/authoring/feipi-java-feature-dev/SKILL.md) 转引的代码规约。
 `test --tests` 不承接格式、Checkstyle、PMD、DocLint 或 record component Javadoc；不能把单测试通过当作这些规则通过。
 只选改动所属模块，不从整个脏工作区收集路径。修改 main 源码时，先运行既有原生任务（没有产品 `test`）：
 
@@ -82,38 +83,32 @@ node java/tests/playwright/audit-session-static.cjs "$tools"
 
 ## 失败后的修复反馈
 
-修复前固定原失败的最小复现；每次有边界修复后，先用同一个用例确认原症状，再根据消费者扩大到相关回归。
-单点失败留在本根因诊断，相关回归失败回到对应单点；不要每修一处就执行整套检查。
-最终 Gate 失败时从当前 receipt 的失败步骤和日志归组，重新进入局部闭环，不以失败本身结束任务。
-选择相关回归时包含共享消费者：例如修改 Gate check 模块，除领域用例外，还检查 `scripts/tests/checks/test_shared_cli.py` 的公共入口契约，避免只覆盖新功能而遗漏已有宿主约束。
-进展、停止、证据有效期和 Issue 依赖语义以共享[修复闭环](../../skills/authoring/feipi-quality-gate-diagnosis/references/repair-loop.md)为准。
+按共享[修复闭环](../../skills/authoring/feipi-quality-gate-diagnosis/references/repair-loop.md)选择复现、相关回归和交付检查。
+相关回归包含实际消费者。例如修改 Gate check 模块时，除领域用例外，还检查
+[`test_shared_cli.py`](../../scripts/tests/checks/test_shared_cli.py) 的公共入口契约。
 
 ### 共享 checkout 的实际写入边界
 
 局部修复前用 `pwd`、`git rev-parse --show-toplevel`、`git status --short` 和精确路径 diff 核对任务范围、继承差异及重叠文件；只读必要片段，不展开个人配置或会话。已有差异不能据文件名归为本任务，后续只追加本任务必要 hunk。范围与来源写在现有 tasks/任务评论中即可，不要求用户逐小步登记。
 
-最终验证前再次核对实际活动写入，而不是只看 Agent 并发数、Run 终态或 active-change 文件。可先用 `ps -axo pid,ppid,comm` 查看进程元数据，再对相关 PID 用 `lsof -a -p <PID> -d cwd -Fn` 核对 cwd；需要定位写入时仅查看该 PID 指向本 checkout 的可写 FD 元数据，不读命令行、环境或会话正文。不同聊天、编辑器、构建进程都可能写入；没有打开的写 FD 也不证明期间无人写入。
-
-停止自己的编辑、确认已知写入来源与冲突路径后再运行最终 Gate。重叠写入未解除时保留证据、先完成不重叠部分；不覆盖他人内容，不擅停个人服务。这里没有目录排他保证，不新增 lease/锁/队列或状态文件；查询失败也不能视为已取得独占权。局部反馈仍只选本根因及实际消费者，不从 `git status` 自动收集全脏区。
+最终验证前停止本轮编辑，核对已知活动写入与交付路径是否重叠。Agent 数量、Run 终态和 active-change 状态只作线索。
+有实际冲突或 Gate 报告输入漂移时，才按[输入漂移与写入冲突](../gates/gate-control-plane.md#输入漂移与写入冲突)定位相关进程。
+重叠写入未解除时保留证据，先推进不重叠部分。保留其他执行者的内容和运行中的个人服务，目录归属仍以实际证据判断。
 
 ### 共同环境迟滞
 
-若 Git、模拟 Node 子进程和浏览器一起变慢，除负载、压缩及换页**增量**外，还应核对宿主到测试子进程的 macOS QoS；swap 已占用不代表正在换页，CPU 时间也不等于墙钟等待。
-后台宿主可能传递 `BACKGROUND` QoS（主线程 `qos_class_self()` 为 `0x9`）。可对**本次自启的同步测试命令**用原生 `taskpolicy -a <原命令>` 作 application resource policy 对照，再回到原命令反证；固定 JDK、fixture、workers、断言及 trace，区分策略影响与缓存预热。
-这不是产品修复或默认 Gate 包装器：不修改 daemon、其他 PID、机器配置，也不新增调度入口。交付若使用该条件，必须记录准确前缀与环境；局部提速仍不能替代整个工作区 Gate。
+Git、模拟 Node 子进程和浏览器同时变慢时，按 [Gate 执行环境诊断](../gates/gate-control-plane.md#执行环境诊断)核对共因。单项断言失败沿[修复闭环](#失败后的修复反馈)定位。
 
 ## 最终交付验证
 
-提交或交接时一次运行 `python3 scripts/gates/cli.py run --mode incremental`，不传 `--base` 或 selector。它覆盖 staged、unstaged、untracked 路径的**当前工作树内容**；不证明与工作树不同的部分暂存版本。
+按 [AGENTS.md](../../AGENTS.md) 运行交付 Gate，不传 `--base` 或 selector。它覆盖 staged、unstaged、untracked 路径的**当前工作树内容**；不证明与工作树不同的部分暂存版本。
 未验证的其他差异仍在范围内；输入变化需重跑，历史 receipt 不复用。Gradle 的
 `UP-TO-DATE`/`FROM-CACHE` 是由原生输入和工具环境判定的复用，不是测试重跑。
-Java 根 `check` 已覆盖全模块测试与零跳过时，不另跑产品 `test`；构建配置按 `AGENTS.md` 另验 `java-build`。
+产品测试以本轮 `javaBuildVerification` 根 `check` 的全模块测试与零跳过检查为准。未承接时运行
+`./scripts/session-browser.sh test`，不重复执行已承接的测试。改 build 配置另验 `java-build` target。
 浏览器最终仍用原生发现完整套件；纯 Web 测试或测试模块构建不启动运行分发。Framework 对已知叶子按实际消费者发现测试，共享或未知输入仍走整套；不要把局部 spec 当全量。更多 Gate 用法见 [Gate CLI](../gates/gate-control-plane.md)。
 
-Gate 若发现验证期间输入漂移，会保留 `inputValidation` 为 FAIL 的 receipt、前后指纹和变更路径，原步骤结果仅供诊断，不是有效交付证明。确认写入来源并稳定输入后再验证，不回滚其他工作。
-`changedPaths` 是前后可比较的变化；重采样读失败用 `unavailablePaths` 指向已知仓库相对路径，`afterFingerprint=null`，不伪造变化清单。Git 等无具体路径的故障保留空列表，不猜写入者。先查当前 receipt，再回到对应路径/消费者的局部诊断，避免原样重复整套。快照是前后观测，不是锁；不能保证发现中途修改后还原，ignored 构建产物也不由源码指纹证明。
-浏览器 fixture 在构建后复制发行产物到本次临时目录；声明 ready 前检查页面引用的同源 JS/CSS 的状态、MIME 和内容，资源故障先于整套交互断言失败。
-分发副本只隔离复制完成后的共享产物替换，不承诺并发构建/复制的原子性。多个交互失败若共用资源 HTTP 500、错误 MIME 或缺失产物，应先按该资源与服务日志归组，运行已有 readiness 合成用例/相邻消费者；没有共用证据不能合并，也不能拆成几十个产品 bug 或降低断言。
+验证期间输入变化或浏览器出现同源资源故障时，按 [Gate 状态与证据](../gates/gate-control-plane.md#状态进度与证据)识别失效范围。稳定相关输入后再验证。
 
 交付沿用现有任务评论或报告，清楚列出：本 Run 身份及新增 hunk/文件、继承但未由本 Run 修改的差异、局部命令与最终整个工作区 Gate 的各自范围、有效 receipt/输入指纹、未解决问题及下一责任方。最终 Gate 通过也不意味着继承差异是本 Run 所写或已获用户验收。失败/失效的 receipt 和原日志保留；附件脱敏副本附原件 SHA256、原结果/输入指纹和副本清单，不用副本哈希替代原件身份。附件补交不重跑未变输入的产品测试。
 
@@ -173,4 +168,4 @@ python3 scripts/gates/cli.py run --mode incremental --gate repositoryBoundaryAud
 
 源码版本的唯一真源是 `java/gradle/VERSION`；发行包内仍为根目录 `VERSION`，CLI 版本和用户命令保持不变。
 
-工程子任务使用当前 Agent 原生 subagents；模型路由、handoff 和退役边界见 [最小 Agent 运行契约](../agent-runtime.md#原生-subagent-委派)。产品 Qoder session 支持不受工程派发退役影响。
+工程子任务见[原生委派入口](../agent-runtime.md#原生-subagent-委派)。

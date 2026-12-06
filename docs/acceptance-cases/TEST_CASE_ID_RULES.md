@@ -27,20 +27,24 @@
 
 | 模块缩写 | 完整模块名 | 归属文件 |
 |---|---|---|
-| `SOURCE` | 数据源解析 | `features/DATA_SOURCES.md` |
-| `INDEX` | 索引器 | `features/DATA_INDEX.md` |
-| `PRESENTER` | Presenter 层 | `features/DATA_PRESENTERS.md` |
-| `DASHBOARD` | Dashboard 页面 | `features/UI_DASHBOARD.md` |
-| `SESSIONS` | 会话列表页 | `features/UI_SESSIONS_LIST.md` |
-| `SD` | 会话详情页 | `features/UI_SESSION_DETAIL.md` |
-| `PROJECTS` | 项目页 | `features/UI_PROJECTS.md` |
-| `GLOSSARY` | 术语表页 | `features/UI_GLOSSARY.md` |
-| `VISUAL` | 全局视觉契约 | `features/UI_GLOBAL_VISUAL.md` |
-| `INTERACTION` | 跨页面交互 | `features/UI_INTERACTIONS.md` |
-| `HARNESS` | Hook/Harness | `features/HOOK_HARNESS.md` |
-| `API` | 路由与 API | `features/ROUTES_AND_API.md` |
+| `SOURCE` | 数据源解析 | [用例表](features/DATA_SOURCES.md#验收用例) |
+| `INDEX` | 索引器 | [验证范围](features/DATA_INDEX.md) |
+| `PRESENTER` | Presenter 层 | [用例表](features/DATA_PRESENTERS.md#验收用例) |
+| `DASHBOARD` | Dashboard 页面 | [用例表](features/UI_DASHBOARD.md#验收用例) |
+| `SESSIONS` | 会话列表页 | [用例表](features/UI_SESSIONS_LIST.md#验收用例) |
+| `SD` | 会话详情页 | [用例表](features/UI_SESSION_DETAIL.md#验收用例) |
+| `PROJECTS` | 项目页 | [用例表](features/UI_PROJECTS.md#验收用例) |
+| `GLOSSARY` | 术语表页 | [用例表](features/UI_GLOSSARY.md#验收用例) |
+| `VISUAL` | 全局视觉契约 | [用例表](features/UI_GLOBAL_VISUAL.md#验收用例) |
+| `INTERACTION` | 跨页面交互 | [用例表](features/UI_INTERACTIONS.md#验收用例) |
+| `HARNESS` | Hook/Harness | [用例表](features/HOOK_HARNESS.md#验收用例) |
+| `API` | 路由与 API | [用例表](features/ROUTES_AND_API.md#验收用例) |
 
 ## 绑定方式
+
+先用用例表里的代码位置找到当前测试。追踪检查在仓库的 `scripts/tests/` 和 `java/` 源文件中查找同一个 ID，
+再核对活跃自动化用例所声明的文件存在。运行测试按对应的原生检查入口，由
+[验收总账](README.md#与-gate-的关系)连接交付 Gate。
 
 ### pytest marker
 
@@ -67,6 +71,12 @@ Playwright 测试标题可以包含契约 ID：
 ```js
 test('UI-SD-003: Trace tab can expand a round', async () => { ... });
 ```
+
+### JUnit 源码
+
+在实际测试类或测试方法的说明中写入对应 ID。例如
+[`SessionApiHandlerTest.java`](../../java/web/src/test/java/com/feipi/session/browser/web/api/SessionApiHandlerTest.java)
+记录了 `ROUTE-API-012` 和 `UI-INTERACTION-003`。
 
 ## 硬规则
 

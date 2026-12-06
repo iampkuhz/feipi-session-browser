@@ -1,28 +1,25 @@
-# Harness 机器契约
+# Harness 维护入口
 
-`harness/` 只维护四个静态、机器可读的仓库级 owner：
+本目录的 manifest 和 registry 只定义项目自己的机器约定：
 
-- `manifest.yaml`：公开命令与仓库级约定。
-- `agent-runtime.manifest.yaml`：客户端拥有生命周期、显式验证与平台入口的最小契约。
-- `agent-policy.manifest.yaml`：策略、隐私、结果语义与 subagent protocol。
-- `skill-registry.yaml`：跨平台 Skill registry。
+- [`manifest.yaml`](manifest.yaml)：公开命令与仓库级约定。
+- [`agent-runtime.manifest.yaml`](agent-runtime.manifest.yaml)：受维护平台与领域 Agent 的入口登记。
+- [`agent-policy.manifest.yaml`](agent-policy.manifest.yaml)：Agent 文档字节预算与受保护路径。
+- [`skill-registry.yaml`](skill-registry.yaml)：项目共享 Skill registry。
 
-仓库不通过平台事件维护开发状态。人类说明见 `docs/agent-runtime.md`；公开命令从
-`scripts/README.md` 开始。
+## 按当前动作选入口
 
-## 人类阅读路线
+| 当前动作 | 查阅位置 |
+|---|---|
+| 确认客户端实际加载了什么 | [Codex 与 Claude 启动入口](../docs/agent-runtime.md#未调用-mode-的启动路径) |
+| 初始化规约或排查 Mode 缺失 | [Feitato Mode 与项目安装副本](../docs/agent-runtime.md#feitato-mode) |
+| 做局部修改、选择快速反馈 | [日常小改](../docs/development/README.md#日常小改) |
+| 执行交付验收 | [根规约](../AGENTS.md)与[最终交付验证](../docs/development/README.md#最终交付验证) |
+| 查看 Gate 为何选中、失败或失效 | [Gate 输入与触发](../docs/gates/gate-control-plane.md#输入与触发规则)和[按凭证定位问题](../docs/gates/gate-control-plane.md#按凭证定位问题) |
+| 查某项验收用例及其绑定 | [验收用例总账](../docs/acceptance-cases/README.md) |
+| 准备交接简报、核对字段和会话证据 | [共享交接契约与样例](../skills/authoring/feipi-openspec-orchestrate-change/references/subagent-contract.md) |
+| 诊断角色配置或查 Gate 实现 | [原生委派入口](../docs/agent-runtime.md#原生-subagent-委派) |
+| 操作 Multica 或排查其临时尾块 | [Multica 版本协作](../docs/development/multica.md) |
+| 维护 Harness/Gate 的实现或机器约定 | 先查实际消费者，再读 [Gate 架构](../docs/gates/gate-control-plane.md#架构与触发流程)与[脚本维护地图](../scripts/README.md) |
 
-1. **日常开发与验证：** 先读 `scripts/README.md`，只记产品入口和 incremental/full Gate；环境与性能维护才
-   显式运行 `python3 scripts/gates/cli.py health`。
-2. **定位一个失败 Gate：** 先用 Gate CLI 的 `list/explain/plan`，再查
-   [`docs/gates/gate-control-plane.md`](../docs/gates/gate-control-plane.md)，按 Catalog 中的 RecipeStep 路由到 Java rule、Python Check、
-   Gradle task、tool 或固定 suite。
-3. **修改 Agent/Harness 约束：** 先读本目录对应 manifest，再按 `skill-registry.yaml` 进入唯一 skill
-   真源；不要从客户端目录反向推断共享规则。
-
-本目录不保存 Gate matrix，也不保存运行状态、历史结果或当前 Session 进度。Gate 清单只在
-`scripts/gates/catalog/` 声明：incremental 由 ChangeSnapshot 匹配 Gate Trigger，full 选择全部 Gate；
-TargetPreset 只供维护者显式选择一组 Gate。单次运行证据位于不可覆盖的 `tmp/quality/runs/<run-id>/`。
-
-Harness doctor 是 standalone 只读诊断，并由显式 health 流程调用；它不属于 Gate Catalog，普通
-incremental/full、Hook 与 Stop/handoff 都不会隐式运行 doctor 或 health。
+这些入口按任务读取。Harness 体检通过显式 [`health`](../docs/gates/gate-control-plane.md#命令入口) 调用。

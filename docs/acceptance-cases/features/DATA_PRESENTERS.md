@@ -5,11 +5,13 @@
 | 项 | 内容 |
 |---|---|
 | 模块 | Presenter 层（数据→视图模型转换） |
-| 关联源码 | `src/session_browser/web/presenters/`（sessions, dashboard, projects, session_detail） |
-| 关联测试 | `tests/web/test_sessions_presenter.py`、`test_dashboard_presenter.py`、`test_projects_presenter.py`、`web/test_make_round.py`、`web/test_round_signals.py` 等 |（历史 Python 路径，当前验证使用 `java/` 对应模块测试与 `./scripts/session-browser.sh test`，不作为现行文件入口。）
+| 关联源码 | Java [页面处理器](../../../java/web/src/main/java/com/feipi/session/browser/web/page/)与[视图模型](../../../java/web/src/main/java/com/feipi/session/browser/web/model/) |
+| 验证入口 | [页面模块测试](../../../java/web/src/test/java/com/feipi/session/browser/web/page/)，按[开发手册](../../development/README.md#日常小改)运行相邻用例 |
 | 主要风险 | presenter 数据模型与模板期望不匹配；分页计算错误；token 归一化丢失精度 |
 
 ## 验收用例
+
+表中旧 Python 方法名用于追溯用例来源。已绑定行按「代码位置」验证；待补行仍须建立实际测试绑定。
 
 | 用例 ID | 优先级 | 分层 | 场景 | 怎么测 | 必须断言 | 测试类型 | 关联检查 | 代码位置 |
 |---|---:|---|---|---|---|---|---|---|

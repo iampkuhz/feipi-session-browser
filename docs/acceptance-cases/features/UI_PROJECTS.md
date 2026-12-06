@@ -5,8 +5,8 @@
 | 项 | 内容 |
 |---|---|
 | 模块 | 项目列表页 + 项目详情页 |
-| 关联源码 | `src/session_browser/web/presenters/projects.py`、`src/session_browser/web/templates/projects.html`、`project_detail.html` |
-| 关联测试 | `java/tests/playwright/ui-contract.spec.ts`、`java/tests/playwright/ui-contract.spec.ts`、`java/tests/playwright/ui-contract.spec.ts`、`java/tests/playwright/ui-contract.spec.ts`、`java/web/src/test/java/com/feipi/session/browser/web/api/ProjectsResourceApiTest.java`、`java/web/src/test/java/com/feipi/session/browser/web/api/ProjectsResourceApiTest.java`、`java/tests/playwright/ui-contract.spec.ts` |
+| 关联源码 | [ProjectsPage](../../../java/web/src/main/java/com/feipi/session/browser/web/page/ProjectsPage.java)、[项目列表模板](../../../java/web/src/main/resources/templates/projects.html)、[项目详情模板](../../../java/web/src/main/resources/templates/project.html) |
+| 关联测试 | [浏览器页面契约](../../../java/tests/playwright/ui-contract.spec.ts)、[ProjectsResourceApiTest](../../../java/web/src/test/java/com/feipi/session/browser/web/api/ProjectsResourceApiTest.java) |
 | 主要风险 | 项目详情页缺少交互测试；多视口截图基线过时；项目统计聚合不正确 |
 
 ## 验收用例

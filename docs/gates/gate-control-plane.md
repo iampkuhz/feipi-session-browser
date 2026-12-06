@@ -3,26 +3,10 @@
 本文回答四个问题：**本次检查哪些文件、哪些 Gate 会被选中、实际会启动什么命令、结果保存在哪里**。
 唯一公开入口是 `scripts/gates/cli.py`，Gate 规则目录是唯一声明真源。
 
-## 术语
-
-下表先用业务含义解释术语；括号中的英文是代码类型或公开名称，用于后续查代码和读 JSON。
-
-| 术语 | 含义 | 例子 |
-|---|---|---|
-| 运行范围（`incremental` / `full`） | 决定根据变更文件选 Gate，还是检查整个仓库 | 提交前通常用 `incremental`，人工全量检查用 `full` |
-| Gate | 用户可见的一道逻辑质量门，负责回答一个质量问题 | `javaBuildVerification` 回答 Java build 是否完整通过 |
-| 触发条件（`Trigger`） | 路径匹配规则，说明某个变更为什么需要某个 Gate | 修改 `java/web/**` 会选中 Web 相关 Gate |
-| 人工分组（`TargetPreset`） | 方便人工一次选择一组 Gate；只表示分组，不表示执行强度或耗时 | `web-interface` |
-| Gate 检查步骤（`RecipeStep`） | 一个 Gate 内由某类工具负责的一项检查动作 | 运行 Ruff、一个 Python Check、一组 Playwright 测试或 Gradle task |
-| 系统命令（`CommandInvocation`） | Gate 实际启动的一个 OS 进程 | scan smoke 只启动 smoke 命令，由公开 launcher 自行准备运行所需产物 |
-| 执行计划（`GatePlan`） | 本次运行唯一的冻结清单，包含输入、选择原因、Gate、检查步骤和系统命令 | `plan --format json` 的主体 |
-| 步骤结果（`StepResult`） | 一个 Gate 检查步骤的综合结果 | Python Check 完成后得到 PASS/BLOCKED/FAIL |
-| Gate 结果（`GateResult`） | 一个 Gate 下全部步骤合并后的结果 | 任一步 FAIL，则该 Gate FAIL |
-| 运行凭证（`RunReceipt`） | 一次 `run` 的不可覆盖证据，保存输入、命令、日志、结果和精确重跑命令 | `tmp/quality/runs/<run-id>/summary.json` |
-| Python 规则（`Check`） | 仅指 `scripts/gates/checks/` 中的 Python 领域规则，是一种检查步骤 owner | `privacy.credential-leak` |
-| `NOT_TRIGGERED` | Gate 没被选入本次计划的选择状态，不是执行结果 | 没有路径命中某个 Gate 的 Trigger |
-
 ## 命令入口
+
+常规改动先按[开发手册](../development/README.md#日常小改)做相邻反馈。交付走[根规约](../../AGENTS.md)规定的整个工作区增量运行。
+需要解释选择、诊断失败或维护 Gate 时，读本页的对应章节。
 
 | 命令 | 回答的问题 | 是否执行 Gate owner | 是否写运行凭证 |
 |---|---|---:|---:|
@@ -50,6 +34,116 @@ python3 scripts/gates/cli.py run --mode full --target agent-governance
 python3 scripts/gates/cli.py health
 python3 scripts/gates/cli.py health --format json
 ```
+
+## 输入与触发规则
+
+### 输入从哪里来
+
+| 调用方式 | 冻结的输入 |
+|---|---|
+| `--mode incremental` | 当前 Git staged、working、untracked 文件 |
+| `--mode incremental --base <commit>` | `<commit>...HEAD` 的 changed files |
+| `--mode full` | 全部 Gate；记录 HEAD，不携带 changed-files 列表 |
+
+`plan` 输出中的 `snapshot.source`、`snapshot.files` 和
+`contentFingerprint` 共同证明计划使用了哪一份输入。
+
+### Gate 怎么被选中
+
+1. `full` 且没有 selector：选择全部验证能力；根 `check` 已承接的 Web Java 测试不另起进程。
+2. 指定 `--gate`：只选择该 Gate；指定 `--target`：按规则目录展开该人工分组。
+3. 普通 `incremental`：根据 changed file 与 Trigger pattern 匹配 Gate。
+4. 每条命中保存为 `file → pattern → Gate`；未选中的 Gate 记录具体原因，例如
+   `no-trigger-pattern-matched` 或 `excluded-by-selector`。
+5. 没有变更时，普通 incremental `plan` 可以返回空计划，普通 incremental `run` 则记录
+   `FAIL reason=input-empty`，没有执行检查。在干净工作区需要执行指定检查时，用
+   `run --mode full --gate <id>` 或 `run --mode full --target <preset>`，不用 incremental selector。
+
+同一计划同时选中 `webResourceContracts` 和 `javaBuildVerification` 时，前者记为
+`covered-by-javaBuildVerification`，不是一个独立的 PASS；结果取决于本轮根 `check`。
+没有根 `check` 时，Web 资源契约执行 `:java:web:webResourceContractTest`；
+静态资源不启动详情页 SSR 测试，模板或未限定范围的专项仍运行它。浏览器触发规则不变。
+
+启动重步骤前，所选 Java 构建校验 JDK 25 的 `jmods/java.base.jmod`；
+所选浏览器验证锁定的 headless Chromium 能启动，且临时目录可写并有至少 2 GiB 可用。
+前置失败不代表任何已选测试通过，不自动重跑断言或清理既有产物。
+
+## 状态、进度与证据
+
+| 状态 | 含义 |
+|---|---|
+| `PASS` | required 检查完整执行且全部通过 |
+| `BLOCKED` | 检查完整执行并发现源码、规则或测试问题，通常是 `reason=verification-failed` |
+| `FAIL` | 输入、依赖、运行时、停滞、中断或结果不可判定，导致检查未能有效完成 |
+
+合并规则：任一 Gate 为 FAIL，则整次运行 FAIL；否则任一 Gate 为 BLOCKED，则整次运行 BLOCKED；全部
+`StepResult` 和 `GateResult` 为 PASS，整次运行才是 PASS。`NOT_TRIGGERED` 只说明没有执行，不参与状态合并。
+
+运行期间 stderr 事件固定为 `PLAN / START / HEARTBEAT / STALL / RESULT / DONE`。长步骤每 30 秒输出 heartbeat；
+日志 120 秒没有增长时报告 STALL，并记录不可清除的停滞事实。即使后续日志恢复、进程以 0 退出或 owner
+报告 PASS，该命令仍归为 `FAIL reason=process-stalled`，并向步骤、Gate、整次运行及凭证传播；CLI 返回 2。
+显式中断、信号终止或启动失败保留其更具体的运行失败原因。STALL 不自动终止进程，也不自动重试；显式中断
+会清理受管进程组。HEARTBEAT 只表示仍在等待，本身不改变执行状态。
+
+`run` 将输入快照、触发原因、HEAD/base、内容指纹、系统命令、类型化结果、日志和 canonical rerun 保存到新的
+`tmp/quality/runs/<run-id>/`。run-id 目录不可覆盖，`latest.json` 只用于导航。
+
+### 按凭证定位问题
+
+1. 打开本轮 `summary.json`。先检查 `inputValidation`；输入漂移时按[下节](#输入漂移与写入冲突)处理，
+   不把原步骤结果当本轮验证证据。
+2. 输入有效时，定位首个相关失败的 Gate、步骤和调用日志。对 `BLOCKED` 重现日志中的具体违规；对 `FAIL`
+   先恢复相关输入或执行条件。例：`agentConfigurationPolicy` 下的 `agentEntrypoints` 是静态角色检查，
+   不代表已经派工，见[原生委派入口](../agent-runtime.md#原生-subagent-委派)。
+3. 按[共享修复闭环](../../skills/authoring/feipi-quality-gate-diagnosis/references/repair-loop.md#选择与流转)
+   做单点复验、相关回归和完整交付检查。其他获准且不受影响的工作可以继续。
+
+### 输入漂移与写入冲突
+
+- 输入在验证期间变化时，凭证保留 `inputValidation` 为 `FAIL`、前后指纹与 `changedPaths`。重采样无法读取时
+  查 `unavailablePaths`，此时 `afterFingerprint=null`。Git 等故障没有具体路径时按空清单处理。
+  原步骤结果仅供诊断，稳定输入后再跑交付 Gate。快照是前后观测，覆盖不到中途还原的内容及 ignored 产物。
+- 有重叠写入证据时，先定位涉及的路径。必要时用 `ps -axo pid,ppid,comm` 看进程元数据，再用
+  `lsof -a -p <PID> -d cwd -Fn` 核对目录。只查看相关可写 FD 元数据，避开命令行、环境和会话正文。
+  无可写 FD 不能证明期间无人写入。
+  按[共享 checkout 边界](../development/README.md#共享-checkout-的实际写入边界)保护其他工作的差异。
+
+### 执行环境诊断
+
+- 浏览器 fixture 将构建后的发行产物复制到临时目录，声明 ready 前检查页面同源 JS/CSS 的状态、MIME 和内容；
+  复制完成后的替换得到隔离，构建和复制期间仍须核对共享产物。如果多个交互失败共用 HTTP 500、错误 MIME 或
+  缺失资源，先用已有 readiness 合成用例和相邻消费者确认共因，再运行相关回归。各断言及其要求保持有效。
+- Git、模拟 Node 子进程和浏览器一起变慢时，核对负载、压缩及换页增量，再看宿主传递的 macOS QoS。
+  已占用的 swap 容量不能判断当前是否在换页，CPU 时间和墙钟等待分别观察。
+  后台可能使用 `BACKGROUND`（主线程 `qos_class_self()` 为 `0x9`）。可对本次自启的同步测试，用
+  `taskpolicy -a <原命令>` 与原命令作对照，固定 JDK、fixture、workers、断言与 trace，排除缓存预热。
+  交付若使用该条件，记录实际前缀和环境；其他进程和系统设置不参与对照。
+
+### Owner 运行约定
+
+- Python 依赖审计沿用调用进程配置的代理、代理绕过列表和 TLS 证书；网络不可达或证书错误返回
+  `FAIL reason=network-unavailable`，没有完成审计就不能判定依赖安全。Gate 不修改系统网络配置。
+- Java 重复审计保持全源精确匹配与逐文件归一化匹配两种范围；一次任务复用隔离的 PMD CLI 加载，
+  逐次分析使用独立参数与报告，结束后恢复运行上下文。重复发现为 BLOCKED，解析或工具故障为 FAIL。
+
+## 术语
+
+下表先用业务含义解释术语；括号中的英文是代码类型或公开名称，用于后续查代码和读 JSON。
+
+| 术语 | 含义 | 例子 |
+|---|---|---|
+| 运行范围（`incremental` / `full`） | 决定根据变更文件选 Gate，还是检查整个仓库 | 提交前通常用 `incremental`，人工全量检查用 `full` |
+| Gate | 用户可见的一道逻辑质量门，负责回答一个质量问题 | `javaBuildVerification` 回答 Java build 是否完整通过 |
+| 触发条件（`Trigger`） | 路径匹配规则，说明某个变更为什么需要某个 Gate | 修改 `java/web/**` 会选中 Web 相关 Gate |
+| 人工分组（`TargetPreset`） | 方便人工一次选择一组 Gate；只表示分组，不表示执行强度或耗时 | `web-interface` |
+| Gate 检查步骤（`RecipeStep`） | 一个 Gate 内由某类工具负责的一项检查动作 | 运行 Ruff、一个 Python Check、一组 Playwright 测试或 Gradle task |
+| 系统命令（`CommandInvocation`） | Gate 实际启动的一个 OS 进程 | scan smoke 只启动 smoke 命令，由公开 launcher 自行准备运行所需产物 |
+| 执行计划（`GatePlan`） | 本次运行唯一的冻结清单，包含输入、选择原因、Gate、检查步骤和系统命令 | `plan --format json` 的主体 |
+| 步骤结果（`StepResult`） | 一个 Gate 检查步骤的综合结果 | Python Check 完成后得到 PASS/BLOCKED/FAIL |
+| Gate 结果（`GateResult`） | 一个 Gate 下全部步骤合并后的结果 | 任一步 FAIL，则该 Gate FAIL |
+| 运行凭证（`RunReceipt`） | 一次 `run` 的不可覆盖证据，保存输入、命令、日志、结果和精确重跑命令 | `tmp/quality/runs/<run-id>/summary.json` |
+| Python 规则（`Check`） | 仅指 `scripts/gates/checks/` 中的 Python 领域规则，是一种检查步骤 owner | `privacy.credential-leak` |
+| `NOT_TRIGGERED` | Gate 没被选入本次计划的选择状态，不是执行结果 | 没有路径命中某个 Gate 的 Trigger |
 
 ## 架构与触发流程
 
@@ -105,76 +199,8 @@ endlegend
 @enduml
 ```
 
-### 图中步骤说明
-
-- **S1**：操作者选择 `plan`、`run` 或 `health`，并明确 `incremental`/`full` 范围。
-- **S2–S5**：`health` 校验全部声明和适配能力，只执行一个 Harness doctor，然后直接展示体检结果。
-- **S6**：规则目录提供“有哪些 Gate、何时触发、每个 Gate 包含哪些检查步骤”。
-- **S7**：计划阶段先冻结输入，再保存每条 `文件 → pattern → Gate` 的命中原因。
-- **S8**：把选中的 Gate 展开为检查步骤，再把每个步骤适配为可执行的系统命令；到这里 `plan` 已完成。
-- **S9**：只有 `run` 进入执行阶段；每个命令完成后按 Python Check、pytest、Playwright 或 Gradle 的证据规则判定。
-- **S10**：合并步骤/Gate 状态，复制日志并保存运行凭证；终端只展示凭证摘要和重跑入口。
-
 依赖只能沿图中主干向下：规则目录 → 计划 → 执行 → 证据/展示。`maintenance/` 只走图中的 health 旁路；
 禁止用跨目录 `support.py`、`utils.py` 或同名 helper 绕过边界。
-
-## 输入与触发规则
-
-### 输入从哪里来
-
-| 调用方式 | 冻结的输入 |
-|---|---|
-| `--mode incremental` | 当前 Git staged、working、untracked 文件 |
-| `--mode incremental --base <commit>` | `<commit>...HEAD` 的 changed files |
-| `--mode full` | 全部 Gate；记录 HEAD，不携带 changed-files 列表 |
-
-`plan` 输出中的 `snapshot.source`、`snapshot.files` 和
-`contentFingerprint` 共同证明计划使用了哪一份输入。
-
-### Gate 怎么被选中
-
-1. `full` 且没有 selector：选择全部验证能力；根 `check` 已承接的 Web Java 测试不另起进程。
-2. 指定 `--gate`：只选择该 Gate；指定 `--target`：按规则目录展开该人工分组。
-3. 普通 `incremental`：根据 changed file 与 Trigger pattern 匹配 Gate。
-4. 每条命中保存为 `file → pattern → Gate`；未选中的 Gate 记录具体原因，例如
-   `no-trigger-pattern-matched` 或 `excluded-by-selector`。
-
-同一计划同时选中 `webResourceContracts` 和 `javaBuildVerification` 时，前者记为
-`covered-by-javaBuildVerification`，不是一个独立的 PASS；结果取决于本轮根 `check`。
-没有根 `check` 时，Web 资源契约执行 `:java:web:webResourceContractTest`；
-静态资源不启动详情页 SSR 测试，模板或未限定范围的专项仍运行它。浏览器触发规则不变。
-
-启动重步骤前，所选 Java 构建校验 JDK 25 的 `jmods/java.base.jmod`；
-所选浏览器验证锁定的 headless Chromium 能启动，且临时目录可写并有至少 2 GiB 可用。
-前置失败不代表任何已选测试通过，不自动重跑断言或清理既有产物。
-5. `incremental` selector 需要非空输入；没有变更但需要人工执行时使用 `full --gate/--target`。
-
-## 状态、进度与证据
-
-| 状态 | 含义 |
-|---|---|
-| `PASS` | required 检查完整执行且全部通过 |
-| `BLOCKED` | 检查完整执行并发现源码、规则或测试问题，通常是 `reason=verification-failed` |
-| `FAIL` | 输入、依赖、运行时、停滞、中断或结果不可判定，导致检查未能有效完成 |
-
-合并规则：任一 Gate 为 FAIL，则整次运行 FAIL；否则任一 Gate 为 BLOCKED，则整次运行 BLOCKED；全部
-`StepResult` 和 `GateResult` 为 PASS，整次运行才是 PASS。`NOT_TRIGGERED` 只说明没有执行，不参与状态合并。
-
-运行期间 stderr 事件固定为 `PLAN / START / HEARTBEAT / STALL / RESULT / DONE`。长步骤每 30 秒输出 heartbeat；
-日志 120 秒没有增长时报告 STALL，并记录不可清除的停滞事实。即使后续日志恢复、进程以 0 退出或 owner
-报告 PASS，该命令仍归为 `FAIL reason=process-stalled`，并向步骤、Gate、整次运行及凭证传播；CLI 返回 2。
-显式中断、信号终止或启动失败保留其更具体的运行失败原因。STALL 不自动终止进程，也不自动重试；显式中断
-会清理受管进程组。HEARTBEAT 只表示仍在等待，本身不改变执行状态。
-
-`run` 将输入快照、触发原因、HEAD/base、内容指纹、系统命令、类型化结果、日志和 canonical rerun 保存到新的
-`tmp/quality/runs/<run-id>/`。run-id 目录不可覆盖，`latest.json` 只用于导航。
-
-### Owner 运行约定
-
-- Python 依赖审计沿用调用进程配置的代理、代理绕过列表和 TLS 证书；网络不可达或证书错误返回
-  `FAIL reason=network-unavailable`，没有完成审计就不能判定依赖安全。Gate 不修改系统网络配置。
-- Java 重复审计保持全源精确匹配与逐文件归一化匹配两种范围；一次任务复用隔离的 PMD CLI 加载，
-  逐次分析使用独立参数与报告，结束后恢复运行上下文。重复发现为 BLOCKED，解析或工具故障为 FAIL。
 
 ## 代码导航：排查某一步时看哪里
 

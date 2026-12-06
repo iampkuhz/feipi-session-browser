@@ -52,6 +52,17 @@ def test_explain_requires_one_subject(capsys) -> None:
     assert 'requires exactly one' in capsys.readouterr().err
 
 
+def test_explain_points_to_the_registered_check_implementation(capsys) -> None:
+    arguments = ['explain', '--gate', 'agentConfigurationPolicy']
+    assert cli.main([*arguments, '--format', 'json']) == 0
+    steps = json.loads(capsys.readouterr().out)['recipeSteps']
+    implementation = 'scripts/gates/checks/agent/check_documentation.py:check'
+    assert steps[1]['checkId'] == 'agent.documentation'
+    assert steps[1]['implementation'] == implementation
+    assert cli.main(arguments) == 0
+    assert f'check=agent.documentation implementation={implementation}' in capsys.readouterr().out
+
+
 @pytest.mark.usefixtures('synthetic_project_python')
 def test_plan_reports_match_and_process_count(tmp_path: Path, monkeypatch, capsys) -> None:
     _init_repo(tmp_path)

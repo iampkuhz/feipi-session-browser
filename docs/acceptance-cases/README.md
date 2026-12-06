@@ -1,35 +1,16 @@
 # 验收用例总账
 
-本目录是跨 Pytest、JUnit 和 Playwright 维护验收用例 ID、人类验收说明与自动化测试
-绑定的唯一位置。它是“用例管理总账”，**不是 Gate Target，也不负责执行测试**。
-
-```text
-docs/acceptance-cases/
-├── README.md
-├── TEST_CASE_ID_RULES.md
-└── features/
-    ├── DATA_SOURCES.md
-    ├── DATA_INDEX.md
-    ├── DATA_PRESENTERS.md
-    ├── ROUTES_AND_API.md
-    ├── UI_DASHBOARD.md
-    ├── UI_SESSIONS_LIST.md
-    ├── UI_SESSION_DETAIL.md
-    ├── UI_PROJECTS.md
-    ├── UI_GLOSSARY.md
-    ├── UI_GLOBAL_VISUAL.md
-    ├── UI_INTERACTIONS.md
-    └── HOOK_HARNESS.md
-```
+活跃的 `DATA`、`UI`、`ROUTE` 和 `HOOK` 验收用例集中在 [`features/`](features/)。用 [ID 与模块映射](TEST_CASE_ID_RULES.md#模块缩写)
+定位单个功能用例，再从该行「代码位置」读取实际测试。页面行为以[页面规格](../page-ui-specs/README.md)为准。
+历史实现描述只解释用例来源；标记为「待补充」的行没有现成验证证据。
 
 ## 维护规则
 
-- 每个验收用例 ID 必须在 `features/*.md` 的“验收用例”表中定义。
-- 每个 `features/*.md` 至少包含两个 markdown 表格：上方“范围”表和下方“验收用例”表。
+- 本总账中的每个用例 ID 必须在对应模块的“验收用例”表中定义。新增或维护用例表时，保留上方“范围”表和下方
+  “验收用例”表。[数据索引验收范围](features/DATA_INDEX.md)只指向现行 Java 与扫描验证，不另列已退役的绑定。
 - “验收用例”表格行必须包含用例 ID、优先级、分层、场景、怎么测、必须断言、测试类型、关联检查和代码位置。
-- 测试里的 `@pytest.mark.contract_case(...)` marker 应能在本目录找到对应用例定义。
-- 自动化用例的代码位置指向真实测试文件，表格行和测试绑定使用同一 ID。
-- 页面行为细节仍以 `docs/page-ui-specs/` 为真源；本目录维护验收用例 ID 与验收说明。
+- 按[绑定方式](TEST_CASE_ID_RULES.md#绑定方式)在实际 Pytest、JUnit 或 Playwright 测试中保留对应 ID，
+  并在用例行写明真实测试文件。
 
 ## 与 Gate 的关系
 
@@ -38,3 +19,9 @@ docs/acceptance-cases/
   `acceptanceTraceability` 由它自己的 `trigger.paths` 直接选中。
 - 测试源码同时会触发它所属的 Pytest、Gradle 或 Playwright Gate；映射 Gate 不替代这些执行 Gate。
 - TargetPreset 仅是人工调用的 Gate 分组；本目录不注册也不需要 `acceptance-cases` TargetPreset。
+
+发行验收另见 [DS-010 发行契约](ds-010-distribution-contract.md)。
+对照 Python 到 Java 的切换时，可读 [QA-010 查询边界](qa-010-query-application.md)、
+[WEB-010 Web 与安全边界](web-010-http-route-template-asset-security.md)、
+[AC-010 产物切换](features/AC_ARTIFACT_CUTOVER.md)和 [AC-020 Python Bridge](features/AC_JAVA_BRIDGE.md)。
+QA-010 和 WEB-010 列出现行入口；AC-010 和 AC-020 记录历史设计，其 ID 不属于追踪检查。

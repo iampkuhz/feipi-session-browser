@@ -13,6 +13,7 @@ tool_output_token_limit = 12000
 web_search = "disabled"
 
 [features]
+multi_agent_v2 = true
 apps = false
 memories = false
 multi_agent = true

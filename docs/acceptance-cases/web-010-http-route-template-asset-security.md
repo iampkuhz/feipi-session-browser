@@ -1,19 +1,13 @@
 # WEB-010 HTTP、Route、Template、Asset 与安全契约冻结
 
-## 审计范围
+## 当前实现与验证入口
 
-逐 function 审计以下 Python web 模块，冻结 Java Web 行为和安全边界：
-
-- `src/session_browser/web/routes.py` (HTTP handler: 11 page routes + 5 API routes)
-- `src/session_browser/web/template_env.py` (Jinja2 environment: 30+ filters)
-- `src/session_browser/web/safe_render.py` (XSS 防护: 3 safe filters)
-- `src/session_browser/web/mhtml.py` (MHTML export: CSS/JS bundling)
-- `src/session_browser/web/view_models.py` (8 TypedDict contracts)
-- `src/session_browser/web/presenters/` (4 presenter modules)
-- `src/session_browser/web/renderers/` (markdown + llm_blocks)
-- `src/session_browser/web/session_detail/` (7 sub-modules)
-- `src/session_browser/web/templates/` (29 HTML templates)
-- `src/session_browser/web/static/` (52 static assets)
+下文是 Python 到 Java 切换时冻结的行为和安全检查清单。查现行实现时，从 Java 的
+[页面处理器](../../java/web/src/main/java/com/feipi/session/browser/web/page/)和
+[会话 API 路由](../../java/web/src/main/java/com/feipi/session/browser/web/api/SessionApiRouter.java)追到
+[模板](../../java/web/src/main/resources/templates/)和[同源静态资源](../../java/web/src/main/resources/static/)。
+Markdown 安全渲染见 [SafeMarkdownRenderer](../../java/web/src/main/java/com/feipi/session/browser/web/template/SafeMarkdownRenderer.java)，
+导出要求见[会话导出契约](../session-export-contract.md)，现行用例和测试绑定见[路由与 API 总账](features/ROUTES_AND_API.md)。
 
 ## HTTP Route 清单
 

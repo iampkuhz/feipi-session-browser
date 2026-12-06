@@ -13,6 +13,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
 from scripts.gates.catalog.gate_contracts import Gate, GateCatalog, TargetPreset
+from scripts.gates.checks.check_protocol import CHECK_ENTRYPOINT
+from scripts.gates.checks.check_registry import get_check
 
 if TYPE_CHECKING:
     from scripts.gates.planning import GatePlan
@@ -143,6 +145,10 @@ def render_explanation(
     _require_format(output_format)
     if isinstance(subject, Gate):
         payload = {'kind': 'gate', **_gate_payload(subject)}
+        for step in payload['recipeSteps']:
+            if step['checkId']:
+                module = get_check(step['checkId']).module
+                step['implementation'] = f"{module.replace('.', '/')}.py:{CHECK_ENTRYPOINT}"
         if output_format == 'json':
             return _render_json(payload)
         lines = [
@@ -157,9 +163,13 @@ def render_explanation(
             f'full:{subject.recipe.duration_expectations.full}'
         )
         lines.extend(
-            f'recipeStep={step.name} kind={step.kind.value}'
-            + (f' check={step.check_id}' if step.check_id else '')
-            for step in subject.recipe.steps
+            f"recipeStep={step['name']} kind={step['kind']}"
+            + (
+                f" check={step['checkId']} implementation={step['implementation']}"
+                if step['checkId']
+                else ''
+            )
+            for step in payload['recipeSteps']
         )
         return '\n'.join(lines)
 

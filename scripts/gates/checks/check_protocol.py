@@ -17,6 +17,8 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
+CHECK_ENTRYPOINT = 'check'
+
 
 class CheckStatus(StrEnum):
     """定义 Python Check 对 Execution adapter 输出的三态结论。"""
@@ -101,7 +103,7 @@ def invoke(spec: CheckSpec, arguments: list[str]) -> CheckResult:
     stdout, stderr = io.StringIO(), io.StringIO()
     try:
         with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
-            function = vars(importlib.import_module(spec.module)).get('check')
+            function = vars(importlib.import_module(spec.module)).get(CHECK_ENTRYPOINT)
             if not callable(function):
                 raise TypeError(f'{spec.module}.check is not callable')
             result = function(arguments)

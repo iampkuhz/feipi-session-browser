@@ -4,7 +4,7 @@
 
 ### Requirement: 当前 Agent 原生委派
 
-工程任务 SHALL 直接使用当前 Agent 提供的原生 subagent 能力。主线程 SHALL 负责目标拆分、范围、独立复核与集成。重要实现、复杂分析及验证 SHALL 使用 `gpt-6.2-sol`，轻量定位 SHALL 使用 `gpt-6-luna`；调用 SHALL 遵守宿主原生 API 的模型与上下文约束。原生能力受限时 SHALL 如实说明，由主线程接管或调整范围，不新增替代调度框架。工程任务 SHALL NOT 要求 Qoder CLI 或工程 `.qoder/` 开发入口。
+工程任务 SHALL 直接使用当前 Agent 提供的原生 subagent 能力。主线程 SHALL 负责目标拆分、范围、独立复核与集成，并按[共享交接契约](../../../skills/authoring/feipi-openspec-orchestrate-change/references/subagent-contract.md)选择模型。原生能力受限时 SHALL 如实说明，由主线程接管或调整范围，不新增替代调度框架。工程任务 SHALL NOT 要求 Qoder CLI 或工程 `.qoder/` 开发入口。
 
 #### Scenario: 单次复杂任务或多项交付
 
@@ -15,12 +15,12 @@
 
 - **Given** 当前 Agent 能直接派发原生 subagent
 - **When** 主线程拆分重要实现及轻量定位任务
-- **Then** 分别使用 `gpt-6.2-sol` 和 `gpt-6-luna`，显式传递必要上下文，使用宿主原生生命周期
+- **Then** 按共享契约选用相应模型，显式传递必要上下文，使用宿主原生生命周期
 - **And** 不调用 qodercli、不启动仓库 worker/callback/watchdog、不要求新 receipt
 
 ### Requirement: 复用共享 handoff 与证据隔离
 
-每个原生子任务 SHALL 包含 Goal、Task id、Task source、Allowed files/directories、Forbidden files/directories、Required context files、Expected output、Validation command、Failure policy。每实例 SHALL 有唯一 Task id/agent_id 或等价身份；修改型任务 SHALL 使用不重叠写范围，不回滚他人修改。结果 SHALL 包含 Status、Changed files、Validation、Effect checks、Risks，Status SHALL 为 PASS、FAIL 或 BLOCKED。主线程 SHALL 仅聚合同 client/session_id 的证据；FAIL/BLOCKED SHALL 被处理而非静默跳过。
+派工简报及回传 SHALL 填写[共享交接契约的相应字段](../../../skills/authoring/feipi-openspec-orchestrate-change/references/subagent-contract.md#简报与回传样例)。每实例 SHALL 有唯一任务或 Agent 实例身份；修改型任务 SHALL 使用不重叠写范围，不回滚他人修改。主线程 SHALL 仅聚合同 client/session_id 的证据，遇到 FAIL 或 BLOCKED SHALL 明确处理。
 
 #### Scenario: 两个修改型子任务
 
@@ -28,6 +28,13 @@
 - **When** 主线程派发并接收结果
 - **Then** handoff 标明互斥写范围、必要上下文及独立身份，结果归属当前 client/session
 - **And** 主线程串行集成，独立运行交付 required checks，不把子任务 PASS 当作整体验收
+
+#### Scenario: 本轮使用会话级 OpenSpec 记录
+
+- **Given** 项目入口返回本轮的会话或 Agent 专属 active-change 路径，共享路径属于另一项任务
+- **When** 主线程派发本轮任务
+- **Then** 主线程与受派者 SHALL 核对 handoff 指定的记录、checkout、任务及适用的客户端和会话身份
+- **And** 有效专属记录 SHALL 可用于派工。绑定缺失或失配只暂停依赖该绑定的工作，其他任务的记录保留
 
 ### Requirement: 权限和验证真实性保持
 
@@ -38,6 +45,16 @@
 - **Given** 子任务完成修改但 required check 尚未运行或出现 skipped
 - **When** 主线程汇总结果
 - **Then** 明确报告未完成/失败范围，不通过删除正向断言、降低检查或提高权限使结果变绿
+
+### Requirement: 角色入口与实际派工分别验证
+
+Codex 角色入口检查 SHALL 验证可解析的 TOML、有效的角色元数据与指令、已登记的共享 Skill 引用和适用的模型及 sandbox 约束。交接字段、验证和回执在实际派工中按共享协议执行。
+
+#### Scenario: 项目安装使用等价规约的角色
+
+- **Given** 项目能加载该角色及其所需入口
+- **When** 角色使用等价措辞或引用共享协议
+- **Then** 角色入口检查 SHALL 接受该表达，派工仍 SHALL 满足项目的共享协议
 
 ### Requirement: Qoder 专属工程调度契约退役
 

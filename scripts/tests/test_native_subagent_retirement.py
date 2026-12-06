@@ -70,25 +70,9 @@ def test_qoder_local_tree_is_ignored_and_has_no_remaining_tracked_entries() -> N
     )
 
 
-def test_native_contract_replaces_the_default_dispatch_policy() -> None:
+def test_retired_dispatch_policy_has_no_active_entry() -> None:
     policy = _manifest('agent-policy.manifest.yaml')
     assert 'qoder_delegation' not in policy
-    native = policy['native_delegation']
-    text = yaml.safe_dump(native, allow_unicode=True)
-    assert native['implementation'] == 'current-agent-native-subagents'
-    assert native['model_routing'] == {
-        'important_implementation': 'gpt-6.2-sol',
-        'complex_analysis': 'gpt-6.2-sol',
-        'independent_validation': 'gpt-6.2-sol',
-        'lightweight_lookup': 'gpt-6-luna',
-    }
-    assert 'subagent_instance_protocol' in policy
-    assert 'bypass_permissions' not in native
-    permissions = '\n'.join(native['permissions'])
-    assert '保持当前环境权限' in permissions
-    assert '不继承 Qoder bypass_permissions' in permissions
-    assert '不因失败升级权限' in permissions
-    assert not any(token in text for token in ('qodercli', 'qoder_task.py'))
     for relative in ('AGENTS.md', '.codex/model-instructions.md'):
         current = (ROOT / relative).read_text(encoding='utf-8')
         assert 'qoder_delegation' not in current
