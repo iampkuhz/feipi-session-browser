@@ -6,6 +6,15 @@ Session 状态，也不要求平台事件先完成初始化。机器契约见
 [`docs/gates/gate-control-plane.md`](../docs/gates/gate-control-plane.md)。自动增量规划由 changed path 直接匹配每个 Gate
 的 Trigger；TargetPreset 只是人工选择的 Gate 分组，不参与自动规划。
 
+## Feitato Mode
+
+显式调用 `$feitato-mode` 时，从当前 checkout 的 `.agents/skills/feitato-mode/SKILL.md` 进入，按同版 Playbook
+或专项 Skill 选路。套件未就绪时，用 Feipi Agent Kit 的 `workbench install feitato <checkout>` 安装，并从该目录
+开启新会话。入口或依赖缺失时，说明具体缺项，继续已获准且独立可做的调查和修复。
+
+Feitato 维护通用调查、设计、派工和验证流程。项目的 OpenSpec、委派协议、Git 权限、产品验收和发布要求以本仓库为准。
+提交或交接仍按 [AGENTS.md](../AGENTS.md) 运行整个待交付工作区的增量 Gate。
+
 ## 生命周期与 Git 边界
 
 - Session 的启动、恢复和结束由客户端负责；仓库配置不绑定平台事件矩阵。
@@ -33,6 +42,9 @@ Session 状态，也不要求平台事件先完成初始化。机器契约见
 委派前必须读取共享 [subagent contract](../skills/authoring/feipi-openspec-orchestrate-change/references/subagent-contract.md)，
 按 manifest 中的字段、模型路由、身份隔离和结果语义执行。客户端只保留读取入口，不复制协议正文；
 修改交接要求时维护共享契约和 manifest，再运行 `agent.documentation` 检查及对应回归，不逐个平台改副本。
+
+`agent.entrypoints` 检查角色配置、登记的共享 Skill 引用和静态权限。角色可以通过共享入口引用交接要求。
+派工时由父会话给齐必需字段，受派者按项目协议验证并回报。只在必需输入或权限缺失所影响的动作前停下。
 
 Qoder 工程派发已退役：旧 Qoder PASS 不能充当原生验收证据；旧 callback 到来仅识别为已退役，
 不恢复或重新执行旧链。产品 Qoder session 的发现、解析、展示及导出仍受支持；通用安全保护不删除。

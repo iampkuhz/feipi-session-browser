@@ -39,6 +39,16 @@
 - **When** 主线程汇总结果
 - **Then** 明确报告未完成/失败范围，不通过删除正向断言、降低检查或提高权限使结果变绿
 
+### Requirement: 角色入口与实际派工分别验证
+
+Codex 角色入口检查 SHALL 验证可解析的 TOML、有效的角色元数据与指令、已登记的共享 Skill 引用和适用的模型及 sandbox 约束。交接字段、验证和回执在实际派工中按共享协议执行。
+
+#### Scenario: 项目安装使用等价规约的角色
+
+- **Given** 项目能加载该角色及其所需入口
+- **When** 角色使用等价措辞或引用共享协议
+- **Then** 角色入口检查 SHALL 接受该表达，派工仍 SHALL 满足项目的共享协议
+
 ### Requirement: Qoder 专属工程调度契约退役
 
 `openspec/specs/qoder-subtask-cli/spec.md` 的工程要求 SHALL 退役，包含 Qoder 默认实现、CLI start/resume/status/result、独立 run、父回调、watchdog、ack、supersession、Qoder 权限模式与派发详情卡。对应脚本、专属测试、文档和活跃命令登记 SHALL 移除，SHALL NOT 以新 CLI、队列、callback、watchdog、receipt 或仓库状态机重新实现。
