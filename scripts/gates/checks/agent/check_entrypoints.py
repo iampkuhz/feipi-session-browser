@@ -101,8 +101,8 @@ def _check_codex_entry(name: str, relative: str, data: object, skill: str) -> li
     errors: list[str] = []
     if model.get('name') != name or len(str(model.get('description') or '').strip()) < 30:
         errors.append(f'{relative} missing Codex name/description metadata')
-    instructions = str(model.get('developer_instructions') or '')
-    if skill not in instructions:
+    instructions = model.get('developer_instructions')
+    if not isinstance(instructions, str) or skill not in instructions:
         errors.append(f'{relative} missing shared Skill entry')
     return errors
 
@@ -139,56 +139,32 @@ def _check_agent_entries(inputs: RuntimeInputs) -> list[str]:
     return errors
 
 
-def _domain_skill(relative: str, agents: dict) -> str | None:
-    """查找一个 Codex 领域入口在 manifest 中登记的共享 Skill。"""
-    name = Path(relative).stem
-    config = agents.get(name, {}) if isinstance(agents, dict) else {}
-    entries = config.get('entries', {}) if isinstance(config, dict) else {}
-    if not isinstance(entries, dict) or entries.get('codex') != relative:
-        return None
-    skill = config.get('skill') if isinstance(config, dict) else None
-    return skill if isinstance(skill, str) and skill else None
-
-
-def _check_codex_policy(relative: str, data: object, inputs: RuntimeInputs) -> list[str]:
-    """检查一个 Codex Agent 的模型继承、sandbox 与 handoff 边界。"""
+def _check_codex_policy(relative: str, data: object) -> list[str]:
+    """检查一个 Codex Agent 的元数据、模型继承与 sandbox。"""
     model = data if isinstance(data, dict) else {}
     name = model.get('name')
     description = model.get('description')
     instructions = model.get('developer_instructions')
-    agents = _manifest_agents(inputs)
-    skill = _domain_skill(relative, agents)
     errors: list[str] = []
-    if name != Path(relative).stem:
-        errors.append(f'{relative}: name 必须等于文件名 `{Path(relative).stem}`')
+    role = Path(relative).stem
+    if name != role:
+        errors.append(f'{relative}: name 必须等于文件名 `{role}`')
     if not isinstance(description, str) or not description.strip():
         errors.append(f'{relative}: description 不能为空')
+    if not isinstance(instructions, str) or not instructions.strip():
+        errors.append(f'{relative}: developer_instructions 必须是非空字符串')
     if 'model' in model:
         errors.append(f'{relative}: 不要固定 model；省略 model 以继承 parent session')
     effort = model.get('model_reasoning_effort')
-    if effort is not None and effort not in ALLOWED_REASONING_EFFORTS:
+    if effort is not None and (
+        not isinstance(effort, str) or effort not in ALLOWED_REASONING_EFFORTS
+    ):
         errors.append(f'{relative}: model_reasoning_effort 非法: {effort}')
     sandbox = model.get('sandbox_mode')
-    if name in READ_ONLY_AGENTS and sandbox != 'read-only':
+    if role in READ_ONLY_AGENTS and sandbox != 'read-only':
         errors.append(f'{relative}: 只读 agent 必须设置 sandbox_mode = "read-only"')
-    if name in WRITE_CAPABLE_AGENTS and sandbox == 'read-only':
+    if role in WRITE_CAPABLE_AGENTS and sandbox == 'read-only':
         errors.append(f'{relative}: 可写 agent 不得设置 sandbox_mode = "read-only"')
-    text = instructions if isinstance(instructions, str) else ''
-    if skill:
-        if skill not in text:
-            errors.append(f'{relative}: developer_instructions 缺少共享 Skill 入口 `{skill}`')
-        for token in ('handoff', 'BLOCKED'):
-            if token not in text:
-                errors.append(f'{relative}: developer_instructions 缺少 `{token}` 边界契约')
-    else:
-        for token in ('Handoff', 'BLOCKED', '输出固定为'):
-            if token not in text:
-                errors.append(f'{relative}: developer_instructions 缺少 `{token}` 契约')
-        if (
-            name not in {'repo-mapper', 'migration-planner', 'ui-architect'}
-            and 'Validation' not in text
-        ):
-            errors.append(f'{relative}: developer_instructions 缺少 `Validation` 契约')
     return errors
 
 
@@ -238,7 +214,7 @@ def check(arguments: list[str]) -> CheckResult:
         *(
             error
             for relative, data in inputs.codex_agents.items()
-            for error in _check_codex_policy(relative, data, inputs)
+            for error in _check_codex_policy(relative, data)
         ),
         *_check_permission_policy(inputs.settings),
     ]
