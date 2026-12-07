@@ -44,7 +44,7 @@ class CallUsageProvenanceTest {
   }
 
   @Test
-  void qoderMaxMergeKeepsComponentEvidenceAndDoesNotLetEmptyZeroEraseMeasuredZero() {
+  void qoderUsesLatestMeasuredSnapshotWithReportedZeroAndMissingComponents() {
     var first =
         record(
             0,
@@ -63,22 +63,29 @@ class CallUsageProvenanceTest {
         record(
             1,
             "shared",
-            new SourceRecordUsage(0, 0, 0, 9, Map.of("outputTokenPrecision", "provider_reported")));
+            new SourceRecordUsage(
+                0,
+                0,
+                0,
+                0,
+                Map.of(
+                    "freshInputTokenPrecision", "unavailable",
+                    "outputTokenPrecision", "provider_reported")));
     var empty = record(2, "shared", SourceRecordUsage.empty());
     var artifact =
         new NormalizationEngine()
             .normalize(NormalizedAgent.QODER, List.of(first, second, empty), List.of(), List.of());
     assertThat(artifact.calls()).hasSize(1);
     var call = artifact.calls().getFirst();
-    assertThat(call.usage().output()).isEqualTo(9);
+    assertThat(call.usage().total()).isZero();
     assertThat(call.usageSource())
-        .containsEntry("freshInputTokenPrecision", "provider_reported")
+        .containsEntry("freshInputTokenPrecision", "unavailable")
         .containsEntry("outputTokenPrecision", "provider_reported")
-        .containsEntry("cacheReadTokenPrecision", "unknown");
+        .containsEntry("usageSnapshotEventIndex", "1");
   }
 
   @Test
-  void qoderEqualPositiveEvidenceConflictRemainsMixedAndClaudeRetainsAdjudicatedUsage() {
+  void qoderKeepsUnspecifiedProvenanceAndClaudeRetainsAdjudicatedUsage() {
     var first =
         record(
             0,
@@ -90,7 +97,8 @@ class CallUsageProvenanceTest {
         new NormalizationEngine()
             .normalize(NormalizedAgent.QODER, List.of(first, second), List.of(), List.of());
     assertThat(qoder.calls().getFirst().usageSource())
-        .containsEntry("freshInputTokenPrecision", "mixed");
+        .doesNotContainKey("freshInputTokenPrecision")
+        .containsEntry("usageSnapshotEventIndex", "1");
     var claude =
         new NormalizationEngine()
             .normalize(NormalizedAgent.CLAUDE_CODE, List.of(first, second), List.of(), List.of());

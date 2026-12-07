@@ -340,7 +340,8 @@ public final class JsonSourceRecordMapper {
     return Optional.empty();
   }
 
-  private static SourceRecordUsage extractUsage(JsonNode event) {
+  /** 读取源事件的 token 分量与精度。 */
+  public static SourceRecordUsage extractUsage(JsonNode event) {
     if (event == null) {
       return SourceRecordUsage.empty();
     }

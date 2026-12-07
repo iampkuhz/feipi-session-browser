@@ -82,7 +82,7 @@ class QoderUsageProvenanceTest {
   }
 
   @Test
-  void conflictingReportedUsageRetainsExistingMaximumNumbersAndReportedSource() throws IOException {
+  void conflictingReportedSnapshotsRemainSeparateAtTheSource() throws IOException {
     Path file =
         write(
             """
@@ -99,20 +99,21 @@ class QoderUsageProvenanceTest {
   }
 
   @Test
-  void partialUsageAtTheWinningZeroRetainsUnavailableEvidence() throws IOException {
+  void latestPartialUsageSeparatesReportedZeroFromOmittedFields() throws IOException {
     Map<String, String> metadata =
         new QoderSourceAdapter()
             .singleFileMetadata(
                 write(
                     """
-        {"type":"assistant","message":{"id":"a","content":"partial","usage":{"output_tokens":0}}}
-        """
-                        + STREAM));
+        {"type":"assistant","message":{"id":"a","content":"first","usage":{"input_tokens":12,"cache_read_input_tokens":9,"cache_creation_input_tokens":8,"output_tokens":3}}}
+        {"type":"runtime-config","content":"ignored synthetic metadata"}
+        {"type":"assistant","message":{"id":"a","content":"partial","usage":{"outputTokens":0}}}
+        """));
     assertThat(metadata)
-        .containsEntry("freshInputTokenPrecision", "provider_reported")
+        .containsEntry("freshInputTokenPrecision", "unavailable")
         .containsEntry("outputTokenPrecision", "provider_reported")
-        .containsEntry("cacheReadTokenPrecision", "mixed")
-        .containsEntry("cacheWriteTokenPrecision", "mixed")
+        .containsEntry("cacheReadTokenPrecision", "unavailable")
+        .containsEntry("cacheWriteTokenPrecision", "unavailable")
         .containsEntry("tokenContainsUnavailable", "true");
   }
 

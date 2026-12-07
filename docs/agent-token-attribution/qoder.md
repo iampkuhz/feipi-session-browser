@@ -19,7 +19,7 @@
 | 规则 | Qoder 行为 |
 |---|---|
 | 有效关闭 | 带可用 token/credit 数据的 grouped assistant message 或 usage fragment 关闭一次 `LLM call`。 |
-| Fragment merge | 同一逻辑 assistant message 的 usage fragments 必须先合并，再归一化 token fields。 |
+| Usage snapshot | 同一逻辑 assistant response 使用最后一条有计量的源记录。四个分量及其精度来自同一份快照。 |
 | `active_message_id` | 只作为 fragment correlation key，不是 token accounting field。 |
 | raw body 缺失 | 从 transcript 和本地 context 重建可见 call-scoped input；不得编造 hidden broker prompt text。 |
 | Credit events | 有稳定证据时附着到同一逻辑 call；否则 credit attribution 保持 unavailable。 |
@@ -111,6 +111,10 @@ credits are separate billing metadata
 ```
 
 Qoder 可能同时暴露 token 和 credit usage。Token candidates 映射到 accounting fields；credit attribution 映射到 billing summaries。
+
+同响应的后续记录可以修正先前快照，例如将缓存读取从 120 修正为 90。文本和工具分片仍合成一个 Model Call。快照中的显式零为 `provider_reported`，缺少的分量为 `unavailable`。只有内容、没有计量的后续分片保留上一份快照。
+
+归一化制品的 `usage_source.usageSnapshotEventIndex` 是选中记录在解析输入中的零基事件序号。普通扫描读取源文件，隔离导入可能先过滤辅助元数据，因此两条路径的序号可以不同。隔离导入的序号对应其原始事件目录 `#raw[index]`。该字段只存序号，不存本机路径或正文。
 
 ## 8. 适配器非目标
 

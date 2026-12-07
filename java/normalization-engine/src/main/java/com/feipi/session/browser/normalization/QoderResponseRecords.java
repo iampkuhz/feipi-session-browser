@@ -33,7 +33,7 @@ import java.util.Optional;
  * <ul>
  *   <li>文本内容按顺序拼接
  *   <li>工具声明按 toolCallId 去重后合并，保持首次出现顺序；后片非空 input 覆盖前片空 input
- *   <li>usage 取各分片中的分量最大值（不叠加）
+ *   <li>usage 与精度一起取自最后一条有计量的源记录
  *   <li>turnId 和 callId 使用稳定唯一标识，保证不同逻辑响应产生不同 round 且不碰撞
  *   <li>不伪造时间
  * </ul>
@@ -61,6 +61,12 @@ final class QoderResponseRecords {
    */
   static List<SourceRecord> merge(List<SourceRecord> records) {
     if (records == null || records.size() <= 1) {
+      if (records != null
+          && !records.isEmpty()
+          && "assistant".equals(records.getFirst().eventType())) {
+        SourceRecord record = records.getFirst();
+        return List.of(copy(record, record.turnId(), record.callId(), snapshotUsage(record)));
+      }
       return records;
     }
     List<SourceRecord> result = new ArrayList<>();
@@ -183,20 +189,23 @@ final class QoderResponseRecords {
     }
     int count = identityUsageCount.merge(baseId, 1, Integer::sum);
     String uniqueId = ID_PREFIX + baseId + "$" + count;
-    return withTurnIdAndCallId(record, uniqueId, uniqueId);
+    return copy(record, Optional.of(uniqueId), Optional.of(uniqueId), snapshotUsage(record));
   }
 
-  private static SourceRecord withTurnIdAndCallId(
-      SourceRecord record, String newTurnId, String newCallId) {
+  private static SourceRecord copy(
+      SourceRecord record,
+      Optional<String> turnId,
+      Optional<String> callId,
+      SourceRecordUsage usage) {
     return new SourceRecord(
         record.locator(),
         record.eventIndex(),
         record.eventType(),
-        Optional.of(newCallId),
+        callId,
         record.model(),
         record.timestamp(),
-        Optional.of(newTurnId),
-        record.usage(),
+        turnId,
+        usage,
         record.toolCalls(),
         record.toolUseId(),
         record.toolName(),
@@ -207,7 +216,10 @@ final class QoderResponseRecords {
         record.responseStopReason(),
         record.timing(),
         record.metaContext(),
-        record.messageRole());
+        record.messageRole(),
+        record.toolObservation(),
+        record.readingEvidence(),
+        record.collaboration());
   }
 
   private static SourceRecord mergeGroup(
@@ -238,8 +250,12 @@ final class QoderResponseRecords {
       }
     }
 
-    // Usage: 分量最大值
-    SourceRecordUsage mergedUsage = mergeUsage(group);
+    SourceRecordUsage mergedUsage =
+        group.reversed().stream()
+            .filter(record -> record.usage().hasMeasurement())
+            .findFirst()
+            .map(QoderResponseRecords::snapshotUsage)
+            .orElse(first.usage());
 
     // 确定最后一片的 stop_reason（如果有）
     Optional<String> lastStopReason = Optional.empty();
@@ -274,26 +290,22 @@ final class QoderResponseRecords {
         lastStopReason,
         first.timing(),
         first.metaContext(),
-        first.messageRole());
+        first.messageRole(),
+        first.toolObservation(),
+        first.readingEvidence(),
+        first.collaboration());
   }
 
-  private static SourceRecordUsage mergeUsage(List<SourceRecord> group) {
-    long maxInput = 0;
-    long maxCacheRead = 0;
-    long maxCacheWrite = 0;
-    long maxOutput = 0;
-    for (SourceRecord record : group) {
-      SourceRecordUsage usage = record.usage();
-      maxInput = Math.max(maxInput, usage.inputTokens());
-      maxCacheRead = Math.max(maxCacheRead, usage.cacheReadInputTokens());
-      maxCacheWrite = Math.max(maxCacheWrite, usage.cacheCreationInputTokens());
-      maxOutput = Math.max(maxOutput, usage.outputTokens());
-    }
+  private static SourceRecordUsage snapshotUsage(SourceRecord record) {
+    SourceRecordUsage usage = record.usage();
+    if (!usage.hasMeasurement()) return usage;
+    Map<String, String> provenance = new LinkedHashMap<>(usage.provenance());
+    provenance.put("usageSnapshotEventIndex", Integer.toString(record.eventIndex()));
     return new SourceRecordUsage(
-        maxInput,
-        maxCacheRead,
-        maxCacheWrite,
-        maxOutput,
-        TokenAccountant.maxUsageProvenance(group.stream().map(SourceRecord::usage).toList()));
+        usage.inputTokens(),
+        usage.cacheReadInputTokens(),
+        usage.cacheCreationInputTokens(),
+        usage.outputTokens(),
+        provenance);
   }
 }

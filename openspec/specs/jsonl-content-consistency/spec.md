@@ -40,3 +40,17 @@ SourceAdapter SHALL 定义本来源合法消息、辅助元数据及未知记录
 #### Scenario: 小制品轮次来源状态
 - **WHEN** 小制品调用带有 provider_reported 来源状态
 - **THEN** 扫描及导入 rounds SHALL 转发同范围既有状态，不因 DTO 默认值降为 unknown。
+
+### Requirement: Qoder 单次模型调用的计量快照
+
+同一逻辑 Qoder 响应的 Model Call SHALL 使用源顺序中最后一条有计量的快照。四个分量、来源精度与快照序号 SHALL 对应该记录。普通扫描和隔离导入 SHALL 保留同一份计量证据，沿用各自解析输入的事件序号。已有的调用、正文、工具执行和原文引用 SHALL 保持可读。
+
+#### Scenario: 较晚快照修正缓存用量
+
+- **WHEN** 同一响应的两条源快照为 `(100,120,1,2)` 与 `(100,90,10,20)`，按新鲜输入、缓存读取、缓存写入、输出排列
+- **THEN** 一个调用 SHALL 保留第二条的四个分量，总计 220。两条路径的汇总也 SHALL 使用 220。
+
+#### Scenario: 显式零与缺测
+
+- **WHEN** 最后一条有计量的快照只报告缓存读取为零，其后还有无计量分片
+- **THEN** 缓存读取 SHALL 为 `provider_reported`，其余缺测分量 SHALL 为 `unavailable`。已有数值字段用 0 表示缺测分量，精度取自选中快照。
