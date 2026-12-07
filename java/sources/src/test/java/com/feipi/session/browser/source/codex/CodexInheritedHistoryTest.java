@@ -3,6 +3,7 @@ package com.feipi.session.browser.source.codex;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.feipi.session.browser.domain.source.SourceReadingEvidence;
 import com.feipi.session.browser.domain.source.SourceRecord;
 import com.feipi.session.browser.source.spi.Candidate;
 import com.feipi.session.browser.source.spi.ParseSeverity;
@@ -70,6 +71,31 @@ class CodexInheritedHistoryTest {
         .contains("child config")
         .doesNotContain("copied parent config");
     assertThat(records).noneMatch(record -> record.eventType().startsWith("codex_context_"));
+  }
+
+  @Test
+  void childOnlyReceivesCompactionMeasurementFromItsOwnActiveEvents() throws Exception {
+    var child = paginated();
+    String inherited =
+        """
+        {"type":"compacted","payload":{"replacement_history":[{"type":"message","role":"user","content":"synthetic parent summary"}]}}
+        """
+            .strip();
+    child.set(1, inherited);
+    appendOwn(child, true);
+    String own =
+        """
+        {"type":"compacted","payload":{"replacement_history":[{"type":"message","role":"user","content":"abcdefgh"}]}}
+        """
+            .strip();
+    child.add(2, own);
+    var records = parse(child);
+    assertThat(records.getFirst().eventIndex()).isEqualTo(2);
+    assertThat(records)
+        .flatExtracting(SourceRecord::readingEvidence)
+        .filteredOn(evidence -> evidence.kind().startsWith("compaction_"))
+        .containsExactly(new SourceReadingEvidence("compaction_user", "1:8:2"));
+    assertThat(records.stream().mapToLong(record -> record.usage().total()).sum()).isZero();
   }
 
   @Test

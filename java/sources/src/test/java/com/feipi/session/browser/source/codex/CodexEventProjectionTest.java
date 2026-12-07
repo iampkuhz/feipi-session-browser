@@ -3,8 +3,11 @@ package com.feipi.session.browser.source.codex;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.feipi.session.browser.domain.source.SourceReadingEvidence;
+import com.feipi.session.browser.domain.source.SourceRecord;
 import com.feipi.session.browser.source.common.JsonlReader;
 import com.feipi.session.browser.source.common.JsonlReaderConfig;
+import com.feipi.session.browser.source.spi.Candidate;
 import com.feipi.session.browser.source.spi.SourceResult;
 import java.io.File;
 import java.net.URLClassLoader;
@@ -12,6 +15,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.LinkedHashSet;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;
@@ -90,6 +94,7 @@ class CodexEventProjectionTest {
   void largeCompactionRetainsOnlyPresenceAndNeverTrustsAnInjectedProjectionMarker()
       throws Exception {
     String marker = CodexEventProjection.PROJECTED_HISTORY_FIELD;
+    String measurement = CodexEventProjection.PROJECTED_HISTORY_MEASUREMENTS;
     Path file =
         Files.writeString(
             directory.resolve("compaction.jsonl"),
@@ -98,7 +103,9 @@ class CodexEventProjectionTest {
                 + "\"]}}\n"
                 + "{\"type\":\"compacted\",\"payload\":{\""
                 + marker
-                + "\":true}}\n");
+                + "\":true,\""
+                + measurement
+                + "\":{\"compaction_user\":\"1:8:2\"}}}\n");
     var projected =
         CodexEventProjection.read(new JsonlReader(new JsonlReaderConfig(100, 200, 40)), file);
     assertThat(projected.events()).hasSize(2);
@@ -106,6 +113,60 @@ class CodexEventProjectionTest {
     assertThat(actual.path(marker).booleanValue()).isTrue();
     assertThat(actual.has("replacement_history")).isFalse();
     assertThat(projected.events().getLast().path("payload").has(marker)).isFalse();
+    assertThat(projected.events().getLast().path("payload").has(measurement)).isFalse();
+  }
+
+  @Test
+  void recordedReplacementHistoryEmitsTextCategoryMeasurementsWithoutNewUsage() throws Exception {
+    String content =
+        """
+        {"ordinal":0,"type":"session_meta","payload":{"id":"synthetic","base_instructions":{"text":"abcdefgh"},"instructions":"ijklmnop","dynamic_tools":[{"name":"registered"}]}}
+        {"ordinal":1,"type":"response_item","payload":{"type":"message","role":"user","content":"synthetic prior question"}}
+        {"ordinal":2,"type":"token_usage_record","payload":{"response_id":"before","usage":{"input_tokens":10,"output_tokens":2}}}
+        {"ordinal":3,"type":"compacted","payload":{"replacement_history":[{"type":"message","role":"developer","content":[{"type":"input_text","text":"abcdefgh"},{"type":"input_text","text":"qrstuvwx"}]},{"type":"message","role":"system","content":"ijklmnop"},{"type":"message","role":"user","content":[{"type":"input_text","text":"synthetic compacted summary"}]},{"type":"message","role":"assistant","content":[{"type":"output_text","text":"12345678"}]},{"type":"reasoning","summary":[{"type":"text","text":"synthetic reasoning excluded"}],"encrypted_content":"synthetic opaque excluded"},{"type":"function_call","call_id":"tool-historical","arguments":"12345678"},{"type":"function_call_output","call_id":"tool-historical","output":[{"type":"input_text","text":"abcd"},{"type":"input_image","text":"not a textual result"}]},{"type":"function_call_output","id":"snapshot-item","name":"Read","output":"efghijkl"},{"type":"function_call_output","id":"snapshot-item","name":"Read","output":"repeated item excluded"},{"type":"function_call_output","id":"incomplete-item","output":"unnamed entry excluded"},{"type":"function_call_output","output":"orphan excluded"},{"type":"additional_tools","tools":[{"name":"registered"}]},{"type":"future_type","content":"future excluded"}],"message":"not counted again"}}
+        {"ordinal":4,"type":"response_item","payload":{"type":"message","role":"user","content":"synthetic following question"}}
+        {"ordinal":5,"type":"token_usage_record","payload":{"response_id":"after","usage":{"input_tokens":20,"output_tokens":3}}}
+        """;
+    Path file = Files.writeString(directory.resolve("snapshot.jsonl"), content);
+    var projection = CodexEventProjection.read(new JsonlReader(), file);
+    var snapshot = projection.events().get(3).path("payload");
+    assertThat(snapshot.has("replacement_history")).isFalse();
+    assertThat(snapshot.toString())
+        .doesNotContain(
+            "synthetic compacted summary", "synthetic reasoning excluded", "not a textual result");
+    assertThat(
+            projection
+                .events()
+                .get(2)
+                .path("payload")
+                .has(CodexEventProjection.PROJECTED_HISTORY_MEASUREMENTS))
+        .isFalse();
+    var adapter = new CodexSourceAdapter();
+    try (var result =
+        (SourceResult.Success)
+            adapter.parse(
+                new Candidate(adapter.fingerprint(file), "codex:synthetic", "", Map.of()), null)) {
+      var records = result.records();
+      assertThat(records.stream().mapToLong(record -> record.usage().total()).sum()).isEqualTo(35);
+      assertThat(records)
+          .filteredOn(record -> record.eventIndex() == 3)
+          .singleElement()
+          .satisfies(
+              record ->
+                  assertThat(record.readingEvidence())
+                      .containsExactly(
+                          new SourceReadingEvidence("boundary", "replacement_history_measured"),
+                          new SourceReadingEvidence("compaction_instructions", "1:8:2"),
+                          new SourceReadingEvidence("compaction_user", "1:27:7"),
+                          new SourceReadingEvidence("compaction_assistant", "1:8:2"),
+                          new SourceReadingEvidence("compaction_tool_input", "1:8:2"),
+                          new SourceReadingEvidence("compaction_tool_result", "2:12:3")));
+      assertThat(records)
+          .filteredOn(record -> record.eventIndex() != 3)
+          .flatExtracting(SourceRecord::readingEvidence)
+          .noneMatch(evidence -> evidence.kind().startsWith("compaction_"));
+    }
+    assertThat(Files.readString(file)).isEqualTo(content);
   }
 
   @Test

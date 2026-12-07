@@ -132,6 +132,7 @@ public final class ApiResponses {
    * @param skillNames 当时记录的技能清单名称
    * @param toolResult 结果对应的工具发起与执行器观测证据
    * @param responseTools 当前响应中有唯一归属的工具声明及原文可用状态
+   * @param wireTrace 匹配本机 Codex 记录的请求证据；未验证时为空
    */
   public record PayloadResponse(
       String payloadId,
@@ -151,7 +152,8 @@ public final class ApiResponses {
       Map<String, Long> tokens,
       List<String> skillNames,
       ToolResultEvidence toolResult,
-      List<ResponseToolEvidence> responseTools) {
+      List<ResponseToolEvidence> responseTools,
+      @JsonInclude(JsonInclude.Include.NON_NULL) RequestWireTrace wireTrace) {
 
     /**
      * 紧凑构造器，验证不变量。
@@ -169,6 +171,26 @@ public final class ApiResponses {
       responseTools = List.copyOf(responseTools);
     }
   }
+
+  /**
+   * 已确认的本机 Codex 请求字段统计。预备上下文和发送内容分开，不提供原文或定位符。
+   *
+   * @param wire 传输请求体中的分类统计
+   * @param prepared Codex 预备上下文的分类统计
+   * @param continuation 传输请求带有续接身份，可能只发送增量
+   */
+  public record RequestWireTrace(
+      List<WireTraceCategory> wire, List<WireTraceCategory> prepared, boolean continuation) {}
+
+  /**
+   * 单类实际字段统计，不表示服务商 Token 计量。
+   *
+   * @param kind 字段分类
+   * @param count 分类的项目计数
+   * @param characters 分类中的字符数
+   * @param estimatedTokens 可读片段的本地 Token 估算，不是服务商计量
+   */
+  public record WireTraceCategory(String kind, int count, long characters, long estimatedTokens) {}
 
   /**
    * 直接由响应载荷提供的证据目录，不依赖另外的 Token 归因请求。

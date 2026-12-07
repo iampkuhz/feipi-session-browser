@@ -299,8 +299,8 @@ val jlinkImage = tasks.register("jlinkImage") {
     group = "distribution"
     description = "使用 jlink 创建包含最小必要 JDK 模块的自包含 runtime image。"
 
-    // 只包含真实归档所需模块：Jetty 运行时使用 JNDI 与 ZIP 文件系统。
-    val modules = listOf("java.base", "java.logging", "java.naming", "java.net.http", "java.sql", "jdk.zipfs")
+    // Codex Trace 使用的 Zstandard 解码库依赖 jdk.unsupported。
+    val modules = listOf("java.base", "java.logging", "java.naming", "java.net.http", "java.sql", "jdk.unsupported", "jdk.zipfs")
     val imageDir = runtimeLayout.map { it.dir("runtime") }
     val jlinkExecutable = distributionJdk.map { it.resolve("bin/jlink") }
 

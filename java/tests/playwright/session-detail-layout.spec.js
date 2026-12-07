@@ -140,7 +140,7 @@ test.describe('正文弹框内的归因布局', () => {
     const disclosure = modal.locator('[data-payload-attribution="response"]');
     await expect(modal).toBeVisible();
     await expect(disclosure).toHaveAttribute('data-attribution-call', /.+/);
-    await expect(disclosure.locator('.sd-kv').first()).toBeVisible();
+    await expect(disclosure.locator('[data-attribution-identity]')).toBeVisible();
     return { modal, disclosure };
   }
 
@@ -149,7 +149,8 @@ test.describe('正文弹框内的归因布局', () => {
     const summary = disclosure.locator(':scope > .sd-reading-usage-heading');
     const grid = disclosure.locator('.sd-attribution-summary-grid');
     await expect(summary).toHaveText(/^输出用量明细 · 来源报告 [\d,]+ tokens · 推理等非正文用量未单列$/);
-    await expect(grid.locator('.sd-kv > span:first-child')).toHaveText(['调用', '已记录工具指令']);
+    await expect(grid.locator('[data-attribution-identity]')).toBeVisible();
+    await expect(grid.locator('[data-attribution-counter]')).toHaveText(/已记录工具调用：\d+ 条/);
     await expect(grid.locator('.sd-reading-usage-part > span:first-child')).toHaveText('服务商输出');
     await expect(grid.locator('.sd-reading-usage-band')).toHaveCount(0);
     const reading = modal.locator('.sd-content-block').first();
@@ -160,7 +161,7 @@ test.describe('正文弹框内的归因布局', () => {
     const composition = modal.locator('.sd-reading-composition');
     const visibleNoteBox = await composition.boundingBox();
     const panelBox = await modal.locator('.sd-modal-panel').boundingBox();
-    expect(visibleNoteBox.y + visibleNoteBox.height).toBeLessThanOrEqual(summaryBox.y);
+    expect(meterBox.y + meterBox.height).toBeLessThanOrEqual(visibleNoteBox.y);
     const usageGroupBox = await modal.locator('.sd-reading-panel').boundingBox();
     expect(usageGroupBox.x).toBeCloseTo(readingBox.x, 0);
     expect(usageGroupBox.width).toBeCloseTo(readingBox.width, 0);
@@ -174,17 +175,18 @@ test.describe('正文弹框内的归因布局', () => {
   });
 
   for (const width of [1440, 1024]) {
-    test(`[UI-SD-LAYOUT-003] 已记录工具指令的标签和值不重叠 (${width}px)`, async ({ page }) => {
+    test(`[UI-SD-LAYOUT-003] 工具调用数量在一行显示 (${width}px)`, async ({ page }) => {
       const { modal, disclosure } = await openAttribution(page, width);
-      const toolCount = disclosure.locator('.sd-kv').filter({ has: page.getByText('已记录工具指令', { exact: true }) });
+      const toolCount = disclosure.locator('[data-attribution-counter]');
       await expect(toolCount).toBeVisible();
-      await expect(toolCount.locator('span').last()).toHaveText(/^\d+$/);
-      const [label, value] = await toolCount.locator('span').evaluateAll(spans => spans.map(span => {
-        const { left, right, top, bottom } = span.getBoundingClientRect();
-        return { left, right, top, bottom };
-      }));
-      expect(value.right).toBeLessThanOrEqual(width);
-      expect(label.right <= value.left + 1 || label.bottom <= value.top + 1).toBe(true);
+      await expect(toolCount).toHaveText(/已记录工具调用：\d+ 条/);
+      const { lineCount, right } = await toolCount.evaluate(node => {
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        return { lineCount: range.getClientRects().length, right: range.getBoundingClientRect().right };
+      });
+      expect(lineCount).toBe(1);
+      expect(right).toBeLessThanOrEqual(width);
       expect(await modal.locator('.sd-modal-panel').evaluate(panel => panel.scrollLeft)).toBe(0);
     });
   }

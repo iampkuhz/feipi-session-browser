@@ -105,4 +105,30 @@ class JsonlPreprojectionTest {
     assertThat(result.events()).isEmpty();
     assertThat(result.diagnostics()).isEqualTo(reader.read(file).diagnostics());
   }
+
+  @Test
+  void boundedArrayExceptionKeepsOnlyArraysThatFitTheRecordBudget() throws Exception {
+    String small =
+        """
+        {"type":"known","opaque":["text"]}
+        {"type":"known","opaque":{"content":"not an array"}}
+        {"type":"future","opaque":{"content":"another event"}}
+        """;
+    Path file =
+        Files.writeString(
+            directory.resolve("retained-array.jsonl"),
+            small + "{\"type\":\"known\",\"opaque\":[\"" + "字".repeat(80) + "\"]}\n");
+    var result =
+        new JsonlReader(new JsonlReaderConfig(20, 300, 40))
+            .readPreprojected(
+                file,
+                List.of(JsonlPreprojection.Rule.retainBoundedArray("opaque", "known", 500)),
+                UnaryOperator.identity());
+    assertThat(result.events()).hasSize(4);
+    assertThat(result.events().get(0).path("opaque").get(0).asText()).isEqualTo("text");
+    assertThat(result.events().get(1).path("opaque").isNull()).isTrue();
+    assertThat(result.events().get(2).path("opaque").path("content").asText())
+        .isEqualTo("another event");
+    assertThat(result.events().get(3).path("opaque").isNull()).isTrue();
+  }
 }

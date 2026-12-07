@@ -49,13 +49,7 @@ final class CodexReadingEvidence {
           usage(last.isObject() ? last : payload.path("last_token_usage"), owner, evidence);
         }
       }
-      case "compacted" ->
-          add(
-              evidence,
-              "boundary",
-              payload.path(CodexEventProjection.PROJECTED_HISTORY_FIELD).asBoolean()
-                  ? "replacement_history"
-                  : "compacted");
+      case "compacted" -> compaction(payload, evidence);
       case "response_item" -> {
         String type = payload.path("type").asText();
         String role = payload.path("role").asText();
@@ -77,6 +71,23 @@ final class CodexReadingEvidence {
         }
       }
       default -> {}
+    }
+  }
+
+  private static void compaction(JsonNode payload, List<SourceReadingEvidence> evidence) {
+    var measurements = payload.path(CodexEventProjection.PROJECTED_HISTORY_MEASUREMENTS);
+    if (!measurements.isEmpty()) {
+      add(evidence, "boundary", "replacement_history_measured");
+      measurements
+          .properties()
+          .forEach(part -> add(evidence, part.getKey(), part.getValue().asText()));
+    } else {
+      add(
+          evidence,
+          "boundary",
+          payload.path(CodexEventProjection.PROJECTED_HISTORY_FIELD).asBoolean()
+              ? "replacement_history"
+              : "compacted");
     }
   }
 

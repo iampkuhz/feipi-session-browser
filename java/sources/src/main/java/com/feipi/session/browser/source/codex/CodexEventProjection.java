@@ -1,6 +1,7 @@
 package com.feipi.session.browser.source.codex;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.MissingNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.feipi.session.browser.source.common.JsonlPreprojection;
 import com.feipi.session.browser.source.common.JsonlReader;
@@ -21,12 +22,15 @@ import java.util.function.UnaryOperator;
 /** 仅投影 Codex 当前不消费的非文本和历史快照字段；原始来源按 locator 保留。 */
 final class CodexEventProjection implements UnaryOperator<JsonNode> {
   static final String PROJECTED_HISTORY_FIELD = "_feipi_replacement_history_present";
+  static final String PROJECTED_HISTORY_MEASUREMENTS = "_feipi_replacement_history_measurements";
+  private static final int MAX_REPLACEMENT_BYTES = 4 * 1024 * 1024;
   private static final Set<String> IMAGE_TYPES =
       Set.of("input_image", "output_image", "image", "image_url");
 
   private int removedImages;
   private int removedStructures;
   private int ordinal;
+  private JsonNode ownHeader = MissingNode.getInstance();
   private final CodexInnerCommand innerCommand = new CodexInnerCommand();
 
   static JsonlReaderResult read(JsonlReader reader, Path path) throws IOException {
@@ -38,8 +42,8 @@ final class CodexEventProjection implements UnaryOperator<JsonNode> {
     var projection = new CodexEventProjection();
     var result =
         sink == null
-            ? reader.readPreprojected(path, preparseRules(), projection)
-            : reader.readPreprojectedTo(path, preparseRules(), projection, sink);
+            ? reader.readPreprojected(path, preparseRules(true), projection)
+            : reader.readPreprojectedTo(path, preparseRules(true), projection, sink);
     if (projection.removedImages == 0 && projection.removedStructures == 0) {
       return result;
     }
@@ -66,9 +70,17 @@ final class CodexEventProjection implements UnaryOperator<JsonNode> {
   }
 
   static List<JsonlPreprojection.Rule> preparseRules() {
+    return preparseRules(false);
+  }
+
+  private static List<JsonlPreprojection.Rule> preparseRules(boolean measureReplacement) {
     var rules = new ArrayList<JsonlPreprojection.Rule>();
     rules.add(
-        new JsonlPreprojection.Rule("payload.replacement_history", "compacted", "", Set.of()));
+        measureReplacement
+            ? JsonlPreprojection.Rule.retainBoundedArray(
+                "payload.replacement_history", "compacted", MAX_REPLACEMENT_BYTES)
+            : new JsonlPreprojection.Rule(
+                "payload.replacement_history", "compacted", "", Set.of()));
     rules.add(
         new JsonlPreprojection.Rule(
             "payload.item",
@@ -102,11 +114,17 @@ final class CodexEventProjection implements UnaryOperator<JsonNode> {
     String type = event.path("type").asText();
     String subtype = payload.path("type").asText();
     innerCommand.project(type, subtype, payload, index);
+    if (index == 0 && "session_meta".equals(type)) ownHeader = payload;
     if ("compacted".equals(type)) {
       payload.remove(PROJECTED_HISTORY_FIELD);
-      boolean present = payload.has("replacement_history");
-      removeStructure(payload, "replacement_history");
-      if (present) payload.put(PROJECTED_HISTORY_FIELD, true);
+      payload.remove(PROJECTED_HISTORY_MEASUREMENTS);
+      JsonNode snapshot = payload.remove("replacement_history");
+      if (snapshot != null) {
+        removedStructures++;
+        payload.put(PROJECTED_HISTORY_FIELD, true);
+        var measurements = CodexCompactionEvidence.measure(snapshot, ownHeader);
+        if (!measurements.isEmpty()) payload.set(PROJECTED_HISTORY_MEASUREMENTS, measurements);
+      }
     } else if ("event_msg".equals(type) && "item_completed".equals(subtype)) {
       removeStructure(payload, "item");
     } else if ("response_item".equals(type)) {

@@ -30,6 +30,7 @@ import com.feipi.session.browser.web.api.SessionApiService.SessionDataException;
 import io.javalin.http.Context;
 import io.javalin.http.HttpStatus;
 import java.io.IOException;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -65,6 +66,7 @@ public final class SessionApiHandler {
   private static final String ATTRIBUTION_KIND_RESPONSE = "response";
 
   private final SessionApiService apiService;
+  private final SessionRequestWireTrace wireTrace;
 
   /**
    * 创建 API 处理器。
@@ -72,7 +74,26 @@ public final class SessionApiHandler {
    * @param apiService 会话 API 数据服务
    */
   public SessionApiHandler(SessionApiService apiService) {
+    this(apiService, Optional.empty());
+  }
+
+  /**
+   * 创建个人会话处理器，独立导入不装配本机请求证据。
+   *
+   * @param apiService 从个人索引加载会话的数据服务
+   * @param root 显式配置的本机 Codex Trace 根
+   * @return 个人会话处理器
+   */
+  public static SessionApiHandler forPersonalSessions(
+      SessionApiService apiService, Optional<Path> root) {
+    return new SessionApiHandler(
+        apiService,
+        root.map(path -> (thread, response) -> CodexWireTrace.read(path, thread, response)));
+  }
+
+  SessionApiHandler(SessionApiService apiService, Optional<SessionRequestWireTrace.Lookup> lookup) {
     this.apiService = Objects.requireNonNull(apiService, "apiService 不得为 null");
+    this.wireTrace = new SessionRequestWireTrace(lookup);
   }
 
   /**
@@ -107,7 +128,7 @@ public final class SessionApiHandler {
                   ctx, HttpStatus.NOT_FOUND, ERROR_NOT_FOUND, MESSAGE_SESSION_NOT_FOUND);
               return;
             }
-            SessionLocalResultPayload.send(ctx, context.get(), payloadId);
+            SessionLocalResultPayload.send(ctx, context.get(), payloadId, this::encodePayload);
             return;
           }
           Optional<SessionApiContext> ctxOpt = loadContextOrSend(ctx, agent, sessionId);
@@ -136,15 +157,32 @@ public final class SessionApiHandler {
             return;
           }
 
-          ctx.json(
-              payloadResponse(
-                  sessionCtx, entryOpt.get(), reader == null ? null : reader.roundIndex()));
+          var response =
+              encodePayload(
+                  sessionCtx, entryOpt.get(), reader == null ? null : reader.roundIndex());
+          if (response.wireTrace() != null) ctx.header("Cache-Control", "no-store");
+          ctx.json(response);
         });
+  }
+
+  private PayloadResponse encodePayload(
+      SessionApiContext session, PayloadLookup.PayloadEntry entry, ContentRoundIndex roundIndex)
+      throws IOException {
+    return payloadResponse(session, entry, roundIndex, wireTrace.read(session, entry, roundIndex));
   }
 
   /** 保持非 opt-in 与显式结果视图的原文、Copy 和安全阅读合同一致。 */
   static PayloadResponse payloadResponse(
       SessionApiContext sessionCtx, PayloadLookup.PayloadEntry entry, ContentRoundIndex roundIndex)
+      throws IOException {
+    return payloadResponse(sessionCtx, entry, roundIndex, null);
+  }
+
+  private static PayloadResponse payloadResponse(
+      SessionApiContext sessionCtx,
+      PayloadLookup.PayloadEntry entry,
+      ContentRoundIndex roundIndex,
+      ApiResponses.RequestWireTrace requestWireTrace)
       throws IOException {
     boolean available = !entry.content().isEmpty();
     ApiResponses.ToolResultEvidence toolResult = null;
@@ -218,7 +256,8 @@ public final class SessionApiHandler {
         tokens,
         evidence.map(CallReadingEvidence.View::skillNames).orElse(List.of()),
         toolResult,
-        responsePayloadTools(sessionCtx, entry));
+        responsePayloadTools(sessionCtx, entry),
+        requestWireTrace);
   }
 
   private static ApiResponses.DeclaringResponse resultDeclaringResponse(

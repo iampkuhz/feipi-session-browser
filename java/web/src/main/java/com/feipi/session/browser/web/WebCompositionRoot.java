@@ -33,11 +33,14 @@ import io.javalin.http.Context;
 import io.javalin.http.HttpStatus;
 import io.javalin.http.staticfiles.Location;
 import java.io.IOException;
+import java.nio.file.InvalidPathException;
+import java.nio.file.Path;
 import java.time.Instant;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.slf4j.Logger;
@@ -367,7 +370,8 @@ public final class WebCompositionRoot {
         "/api/sessions/{agent}/{sessionId}/payloads",
         snapshot.wrap(sessionDetailApiHandler::handlePayloads));
 
-    SessionApiHandler apiHandler = new SessionApiHandler(apiService);
+    SessionApiHandler apiHandler =
+        SessionApiHandler.forPersonalSessions(apiService, configuredCodexTraceRoot());
     SessionApiRouter apiRouter = new SessionApiRouter(apiHandler);
 
     javalinConfig.routes.get("/api/sessions/*", snapshot.wrap(apiRouter::route));
@@ -377,6 +381,19 @@ public final class WebCompositionRoot {
           ctx.status(HttpStatus.NOT_FOUND);
           ctx.json(new ApiErrorResponse("not_found", "资源不存在"));
         });
+  }
+
+  private static Optional<Path> configuredCodexTraceRoot() {
+    String configured = System.getenv("FEIPI_CODEX_TRACE_ROOT");
+    if (configured == null || configured.isBlank()) return Optional.empty();
+    try {
+      Path root = Path.of(configured);
+      if (root.isAbsolute()) return Optional.of(root);
+    } catch (InvalidPathException invalid) {
+      // 配置路径可能包含本机私有信息，不记录异常原文。
+    }
+    LOG.warn("FEIPI_CODEX_TRACE_ROOT 不是有效的绝对目录；不读取 Codex Trace");
+    return Optional.empty();
   }
 
   /** 注册异常和错误 handler。 */

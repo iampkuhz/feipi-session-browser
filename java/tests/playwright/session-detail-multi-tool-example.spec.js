@@ -28,9 +28,13 @@ for (const width of [1024, 1440]) test(`同一条合成回复的两次工具调�
     for (const id of ids) {
       await expect(modal.locator(`[data-payload-id="tool:result:${id}"]`)).toBeVisible();
     }
+    await expect(modal).toContainText('本地记录包含工具调用，未记录可见的助手文字。');
+    await expect(modal.getByRole('button', { name: '查看 Read 参数', exact: true })).toHaveAttribute('data-payload-id', 'tool:input:tool_read_001');
+    await expect(modal.getByRole('button', { name: '查看 Grep 结果', exact: true })).toHaveAttribute('data-payload-id', 'tool:result:tool_grep_001');
     await modal.locator(`[data-payload-id="tool:result:${ids[0]}"]`).click();
     await expect(modal.locator('[data-result-command] pre')).toContainText('src/test.spec.ts');
-    await expect(modal.locator('[data-payload-subtitle]')).toHaveText(/发起时间（声明记录） \d{2}:\d{2}:\d{2} · 耗时 未记录/);
+    await expect(modal.locator('[data-result-command] .sd-card-title')).toHaveText('Read · 工具参数');
+    await expect(modal.locator('[data-payload-subtitle]')).toHaveText(/模型声明时间 \d{2}:\d{2}:\d{2} · 工具执行耗时 未记录/);
     await expect(modal.locator('[data-reading-category="result"] pre')).toHaveText('// test file content');
     await modal.getByRole('button', { name: /^返回 .+ · C2 · Response$/ }).click();
     await expect(modal.locator(`[data-payload-id="tool:result:${ids[0]}"]`)).toBeVisible();

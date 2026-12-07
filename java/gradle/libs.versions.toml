@@ -4,6 +4,7 @@ picocli = "4.7.6"
 
 # JSON
 jackson = "2.18.2"
+aircompressor = "2.0.3"
 
 # Testing
 junit-jupiter = "5.11.3"
@@ -50,6 +51,7 @@ picocli-processor = { module = "info.picocli:picocli-codegen", version.ref = "pi
 # JSON - Jackson
 jackson-databind = { module = "com.fasterxml.jackson.core:jackson-databind", version.ref = "jackson" }
 jackson-datatype-jsr310 = { module = "com.fasterxml.jackson.datatype:jackson-datatype-jsr310", version.ref = "jackson" }
+aircompressor = { module = "io.airlift:aircompressor", version.ref = "aircompressor" }
 
 # Testing - JUnit Jupiter
 junit-jupiter = { module = "org.junit.jupiter:junit-jupiter", version.ref = "junit-jupiter" }

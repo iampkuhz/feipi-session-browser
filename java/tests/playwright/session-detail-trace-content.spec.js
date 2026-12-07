@@ -164,7 +164,7 @@ test('a child command anomaly stays distinct from an outer tool failure in Trace
   await expect(observation.locator('.sd-time-duration')).toHaveAttribute('data-clock-label', '子命令耗时');
   await observation.getByRole('button', { name: 'Result', exact: true }).click();
   const modal = page.locator('dialog.payload-modal');
-  await expect(modal.locator('[data-payload-subtitle]')).toContainText('外层工具耗时 未记录');
+  await expect(modal.locator('[data-payload-subtitle]')).toContainText('工具执行耗时 未记录');
   await expect(modal.locator('[data-tool-inner-evidence]')).toContainText('子命令退出码 1 · 子命令耗时 7208 ns');
   await expect(modal.locator('[data-reading-category="result"]')).toContainText('合成输出');
   await closeContent(modal);
@@ -202,7 +202,7 @@ test('payload opens the current result reference and reply before usage, with co
   await expect(modal.locator('[data-reading-category="current"] strong')).toHaveText('合成最终回复');
   await expect(modal.locator('[data-reading-category="current"] strong')).toBeInViewport();
   await expect(modal.locator('[data-payload-raw]')).not.toHaveAttribute('open');
-  await expect(modal.locator('.sd-reading-composition')).toContainText('推理（来源报告）');
+  await expect(modal.locator('[data-payload-attribution="response"]')).toContainText('其中推理7');
 });
 
 async function openToolPair(tool) {
@@ -253,12 +253,12 @@ for (const scenario of [
     await expect(modal).toContainText('仅展示本地记录，不等同于完整发送载荷；未公开推理范围未知。');
     if (scenario.empty) {
       await expect(modal.locator('.sd-payload-empty')).toHaveText(scenario.empty);
-      await expect(modal.locator('.sd-reading-composition .sd-reading-token-note').first()).toContainText('总 Token 未知，比例与余量未计算');
+      await expect(modal.locator('.sd-reading-composition')).toContainText('没有可用于分类估算的本地文本');
       await expect(modal.locator('.sd-reading-token-meter')).toHaveCount(0);
     } else {
       await expect(modal.locator('.sd-payload-empty')).toHaveCount(0);
       await expect(modal).toContainText('Synthetic request prose');
-      await expect(modal.locator('.sd-reading-composition [data-token-part="current"] strong')).toHaveText('约 6 tokens');
+      await expect(modal.locator('.sd-reading-composition [data-token-part="current"] strong')).toHaveText('约 5–7 tokens');
     }
     const original = modal.locator('[data-payload-raw]');
     await expect(original).toHaveCount(scenario.raw ? 1 : 0);
@@ -271,7 +271,7 @@ for (const scenario of [
   });
 }
 
-test('Request and Response visible estimates exclude raw and do not invent shares without a measured total', async ({ page }) => {
+test('Request and Response visible estimates exclude raw and do not invent shares', async ({ page }) => {
   const row = await installTraceFixture(page, { callCount: 1 });
   await page.route(`**${API}/payload/*`, route => {
     const id = decodeURIComponent(new URL(route.request().url()).pathname.split('/payload/')[1]);
@@ -287,13 +287,16 @@ test('Request and Response visible estimates exclude raw and do not invent share
   for (const title of ['Request', 'Response']) {
     await row.getByRole('button', { name: title, exact: true }).click();
     const modal = page.locator('dialog.payload-modal');
-    await expect(modal.locator('.sd-reading-composition .sd-reading-token-note').first()).toContainText('可见文本约 6 tokens');
-    await expect(modal.locator('.sd-reading-composition .sd-reading-token-note').first()).toContainText('原始记录与本机参考不计入');
+    await expect(modal.locator('.sd-reading-composition')).toContainText('按本地文本估算');
+    await expect(modal.locator('.sd-reading-composition')).not.toContainText('Repeated raw body');
+    if (title === 'Request') {
+      await expect(modal.locator('[data-request-trace="unavailable"]')).toContainText('未取得当次 API 请求证据');
+    }
     const legend = modal.locator('.sd-reading-composition li strong');
-    await expect(legend).toHaveText(['约 6 tokens']);
+    await expect(legend).toHaveText(['约 5–7 tokens']);
     await expect(modal.locator('.sd-reading-usage-band')).toHaveCount(0);
     await modal.locator('[data-payload-raw] summary').click();
-    await expect(legend).toHaveText(['约 6 tokens']);
+    await expect(legend).toHaveText(['约 5–7 tokens']);
     await closeContent(modal);
   }
 });
@@ -313,13 +316,13 @@ test('reading blocks show full character counts and scroll with the keyboard wit
   await expect(blocks).toHaveCount(2);
   const instruction = modal.locator('[data-reading-category="instructions"]');
   const current = modal.locator('[data-reading-category="current"]');
-  await expect(current.locator('.sd-reading-block-measure')).toHaveText('3 字符 · 约 2 tokens');
+  await expect(current.locator('.sd-reading-block-measure')).toHaveText('3 字符 · 约 1–3 tokens');
   await expect(instruction).toBeHidden();
   await modal.locator('[data-reading-context] > summary').press('Enter');
-  await expect(instruction.locator('.sd-reading-block-measure')).toHaveText('366 字符 · 约 92 tokens');
+  await expect(instruction.locator('.sd-reading-block-measure')).toHaveText('366 字符 · 约 80–104 tokens');
   const legend = modal.locator('li[data-token-part="instructions"]');
   await expect(legend.locator('small')).toHaveText('366 字符');
-  await expect(legend.locator('strong')).toHaveText('约 92 tokens');
+  await expect(legend.locator('strong')).toHaveText('约 80–104 tokens');
   await expect(modal.getByRole('button', { name: /展开全文|收起全文/ })).toHaveCount(0);
   const body = instruction.getByRole('region', { name: 'Request · long' });
   expect(await body.evaluate(el => el.scrollHeight - el.clientHeight)).toBeGreaterThan(100);
@@ -383,28 +386,28 @@ test('[UI-SD-044] side-specific attribution is linked to the expanded record; to
   await expect(output).toHaveAttribute('data-attribution-call', 'synthetic-call-8');
   await expect(output.locator(':scope > .sd-reading-usage-heading')).toContainText('来源报告 890 tokens');
   await expect(output.locator(':scope > .sd-reading-usage-heading')).toContainText('推理等非正文用量未单列');
-  await expect(response.locator('.sd-reading-composition')).toContainText('不等于可见正文');
+  await expect(response).toContainText('本地记录包含工具调用，未记录可见的助手文字。');
   await expect(output.locator('.sd-reading-usage-band')).toHaveCount(0);
-  await expect(response.locator('.sd-reading-usage-band')).toHaveCount(1);
+  await expect(response.locator('.sd-reading-usage-band')).toHaveCount(0);
   await expect(output).not.toContainText('4,567');
   await expect(response.locator('.sd-payload-empty')).toHaveCount(0);
   const tool = response.locator('.sd-payload-tool-link');
   await expect(tool.locator('strong')).toHaveText('Bash');
   await expect(tool.locator('code')).toHaveText('printf synthetic');
-  await expect(tool.getByRole('button', { name: / · Result$/ })).toHaveAttribute('data-payload-id', 'tool:result:tool-b');
-  await tool.getByRole('button', { name: / · C8 · Result$/ }).click();
+  await expect(tool.getByRole('button', { name: '查看 Bash 结果', exact: true })).toHaveAttribute('data-payload-id', 'tool:result:tool-b');
+  await tool.getByRole('button', { name: '查看 Bash 结果', exact: true }).click();
   const result = response;
   await expect(result.locator('[data-reading-category="result"] pre')).toHaveText('synthetic result for tool-b');
   await result.getByRole('button', { name: '读取完整参数', exact: true }).click();
   await expect(result.locator('[data-result-command] pre')).toHaveText(INPUTS['tool-b']);
-  await expect(result.locator('.sd-reading-composition')).toContainText('工具结果不计为独立模型调用');
-  await expect(result.locator('.sd-reading-usage-band')).toBeVisible();
-  await expect(result.locator('.sd-reading-composition')).toContainText('可读返回正文总量：约 7 tokens');
-  await expect(result.locator('.sd-reading-composition li[data-token-part="result"] strong')).toHaveText('约 7 tokens · 100%');
+  await expect(result.locator('.sd-reading-composition')).toContainText('这是本地正文估算，不是模型用量');
+  await expect(result.locator('.sd-reading-usage-band')).toHaveCount(0);
+  await expect(result.locator('.sd-reading-composition')).toContainText('可读返回正文总量：约 6–8 tokens');
+  await expect(result.locator('.sd-reading-composition')).not.toContainText('100%');
   await expect(result.locator('[data-payload-attribution]')).toHaveCount(0);
   await result.getByRole('button', { name: /^返回 .+ · C8 · Response$/ }).click();
   await expect(output).toHaveAttribute('data-attribution-call', 'synthetic-call-8');
-  await openContent(page, response.getByRole('button', { name: / · Input$/ }), 'Input', INPUTS['tool-b']);
+  await openContent(page, response.getByRole('button', { name: '查看 Bash 参数', exact: true }), 'Input', INPUTS['tool-b']);
   expect(attributionRequests).toEqual(['synthetic-call-8', 'synthetic-call-8', 'synthetic-call-8']);
 });
 
@@ -456,8 +459,8 @@ for (const scope of ['main', 'subagent']) test(`recorded ${scope} Response tool 
   const modal = page.locator('dialog.payload-modal');
   const a = modal.locator('[data-reading-category="toolCall"][data-tool-call-id="tool-b"]');
   const b = modal.locator('[data-reading-category="toolCall"][data-tool-call-id="tool-missing"]');
-  const input = a.getByRole('button', { name: / · Input$/ });
-  const result = a.getByRole('button', { name: / · Result$/ });
+  const input = a.getByRole('button', { name: /查看 .+ #1 参数/ });
+  const result = a.getByRole('button', { name: /查看 .+ #1 结果/ });
   try {
     await origin.click();
     await waiting;
@@ -576,7 +579,7 @@ test('unconfirmed Result ownership does not guess a Response from an expanded ro
   }
 });
 
-test('default composition separates 900 input tokens from cache and preserves an output without text', async ({ page }, testInfo) => {
+test('Request keeps provider totals and cache separate from historical local estimates', async ({ page }, testInfo) => {
   const row = await installTraceFixture(page);
   let hasResponseText = true;
   await page.route(`**${API}/payload/*`, route => {
@@ -606,29 +609,36 @@ test('default composition separates 900 input tokens from cache and preserves an
   const modal = page.locator('dialog.payload-modal');
   const composition = modal.locator('.sd-reading-composition');
   await call.getByRole('button', { name: 'Request', exact: true }).click();
-  await expect(composition.locator('li strong')).toHaveText([
-    '约 5 tokens · 0.6%', '约 535 tokens · 59.4%', '约 90 tokens · 10%', '约 270 tokens · 30%',
-  ]);
-  await expect(composition).toContainText('有依据的分项覆盖约 70%');
-  await expect(composition).toContainText('最大可见项：历史上下文');
-  await expect(modal.locator('.sd-reading-cache-ratio li strong')).toHaveText([
+  await expect(modal.locator('[data-payload-attribution="request"]')).toContainText('900 tokens');
+  await expect(modal.getByRole('button', { name: /Response$/ })).toHaveCount(0);
+  await expect(composition.locator('li strong')).toHaveText(['约 4–6 tokens', '约 460–610 tokens', '约 78–102 tokens']);
+  await expect(modal.locator('[data-request-trace="unavailable"]')).toContainText('未取得当次 API 请求证据');
+  await expect(composition).not.toContainText(/未识别|核对目标|占已报告输入/);
+  const cache = modal.locator('.sd-reading-cache-ratio');
+  await expect(cache.locator('li strong')).toHaveText([
     '200 tokens · 22.2%', '700 tokens · 77.8%',
   ]);
+  await expect(cache).toContainText('未命中 700 = 新鲜输入 700 + 缓存写入 0 tokens');
   await captureDiagnosticScreenshot(modal.locator('.sd-modal-panel'), { path: testInfo.outputPath('payload-request-default.png') });
-  await modal.getByRole('button', { name: / · C8 · Response$/ }).click();
-  await expect(composition.locator('li strong')).toHaveText(['约 40 tokens · 40%', '30 tokens · 30%', '约 30 tokens · 30%']);
-  await expect(composition).toContainText('有依据的分项覆盖约 70%');
+  await closeContent(modal);
+  await call.getByRole('button', { name: 'Response', exact: true }).click();
+  const output = modal.locator('[data-payload-attribution="response"]');
+  await expect(output).toContainText('来源报告 100 tokens');
+  await expect(output).toContainText('其中推理30');
+  await expect(composition.locator('li strong')).toHaveText(['约 35–45 tokens']);
   await expect(modal.locator('.sd-reading-cache-ratio')).toHaveCount(0);
   await captureDiagnosticScreenshot(modal.locator('.sd-modal-panel'), { path: testInfo.outputPath('payload-response-default.png') });
   await closeContent(modal);
   hasResponseText = false;
   await call.getByRole('button', { name: 'Response', exact: true }).click();
   await expect(modal.locator('.sd-payload-empty')).toHaveText('Response 正文未记录');
-  await expect(composition.locator('li strong')).toHaveText(['100 tokens · 100%']);
-  await expect(composition.locator('li span')).toHaveText(['未识别']);
+  await expect(output).toContainText('来源报告 100 tokens');
+  await expect(output).toContainText('推理等非正文用量未单列');
+  await expect(composition.locator('li')).toHaveCount(0);
+  await expect(composition).not.toContainText('100%');
 });
 
-test('one Token bar per direction separates visible categories, reported reasoning, and residual', async ({ page }) => {
+test('classified ranges exclude configuration without using the provider input total as a denominator', async ({ page }) => {
   const row = await installTraceFixture(page);
   let input = 320000;
   const kinds = ['skills', 'instructions', 'agents', 'tools', 'conversation', 'conversation'];
@@ -663,52 +673,116 @@ test('one Token bar per direction separates visible categories, reported reasoni
   const modal = page.locator('dialog.payload-modal');
   const composition = modal.locator('.sd-reading-composition');
   const legend = composition.locator('li');
-  await expect(legend.locator('span')).toHaveText(['Skills 列表', 'Instructions', 'AGENTS.md', 'Tools', '历史上下文', '本次内容', '未识别']);
+  const categoryNames = ['Skills 列表', 'Instructions', 'AGENTS.md', 'Tools', '历史上下文', '本次内容'];
+  await expect(legend.locator('span')).toHaveText(categoryNames);
   await expect(modal.locator('[data-reading-category="skills"] .sd-card-title')).toHaveText('Skills 列表及使用说明');
-  await expect(modal.locator('[data-reading-category="skills"] .sd-reading-block-measure')).toHaveText('400 字符 · 约 100 tokens');
+  await expect(modal.locator('[data-reading-category="skills"] .sd-reading-block-measure')).toHaveText('400 字符 · 约 80–120 tokens');
   await expect(legend.locator('small')).toHaveText(['400 字符', '800 字符', '1,200 字符', '1,600 字符', '3,200 字符', '16,000 字符']);
-  await expect(legend.last()).toContainText('约 314,200 tokens · 98.2%');
-  await expect(composition.locator('p').first()).toContainText('可见文本约 5,800 tokens');
+  await expect(legend.last()).toContainText('约 3,500–4,500 tokens');
+  await expect(composition).not.toContainText(/核对目标|占已报告输入/);
   const reference = modal.locator('details').filter({ hasText: '历史会话配置参考（未计入 Token）' });
   await expect(reference).not.toHaveAttribute('open');
   await reference.locator('summary').click();
   await expect(reference).toContainText('synthetic configuration');
   await expect(reference.locator('.sd-reading-block-measure')).toHaveText('23 字符');
   await expect(reference).toContainText('不是本机当前配置');
-  await expect(legend.last()).toContainText('约 314,200 tokens · 98.2%');
+  await expect(legend.last()).toContainText('约 3,500–4,500 tokens');
+  const metadata = modal.locator('details').filter({ has: page.getByText('来源与记录详情', {exact: true}) });
+  await expect(metadata).not.toHaveAttribute('open');
+  await metadata.locator('summary').click();
   await expect(modal.locator('.sd-payload-metadata dt')).toHaveText(['记录来源', '记录入口类型', '客户端标识', 'CLI 版本']);
   await expect(modal.locator('.sd-payload-metadata dd')).toHaveText(['claude_code', 'fixture-entry', 'fixture-cli', '1.2.3']);
-  const bar = modal.locator('.sd-reading-usage-band');
-  await expect(bar).toHaveCount(1);
-  await expect(bar).toBeVisible();
-  const segments = bar.locator('rect');
-  await expect(segments).toHaveCount(7);
-  await expect(segments.first()).toHaveAttribute('width', '0.03125');
-  await expect(segments.last()).toHaveAttribute('width', '98.1875');
   const legendColors = await legend.evaluateAll(nodes => nodes.map(el => getComputedStyle(el).borderInlineStartColor));
-  expect(new Set(legendColors).size).toBe(7);
-  expect(await segments.evaluateAll(nodes => nodes.map(el => getComputedStyle(el).fill))).toEqual(legendColors);
+  expect(new Set(legendColors).size).toBe(6);
   await expect(modal.locator('meter')).toHaveCount(0);
   const raw = modal.locator('[data-payload-raw]');
-  const navigation = modal.getByRole('navigation', { name: '载荷导航' }).getByRole('button', { name: / · C8 · Response$/ });
+  const call = page.locator('#round-1-detail [data-call-tools="synthetic-call-8"]');
+  await closeContent(modal);
+  await call.getByRole('button', { name: 'Response', exact: true }).click();
+  const navigation = modal.getByRole('navigation', { name: '载荷导航' })
+    .getByRole('button', { name: /查看对应 Request/ });
   await expect(navigation).toBeVisible();
   for (const property of ['backgroundColor', 'borderTopColor']) {
     const style = await navigation.evaluate((el, property) => getComputedStyle(el)[property], property);
     expect(await raw.evaluate((el, property) => getComputedStyle(el)[property], property)).not.toBe(style);
   }
+  const measured = modal.locator('[data-payload-attribution="response"]');
+  await expect(measured).toContainText('来源报告 8,000 tokens');
+  await expect(measured).toContainText('包含已计入的推理，不等于可见正文');
+  await expect(measured).toContainText('其中推理50');
+  await expect(legend.last()).toContainText('约 80–120 tokens');
   await navigation.click();
-  await expect(composition.locator('p').first()).toContainText('本次Response来源报告总量：8,000 tokens');
-  await expect(composition.locator('p').first()).toContainText('包含已计入的推理，不等于可见正文');
-  await expect(legend.filter({ hasText: '推理（来源报告）' })).toContainText('50 tokens');
-  await expect(legend.last()).toContainText('约 7,850 tokens');
-  await expect(bar).toHaveCount(1);
+  await expect(modal.locator('[data-payload-attribution="request"]')).toBeVisible();
   await closeContent(modal);
 
-  input = 500;
-  await action.click();
-  await expect(composition.locator('p').first()).toContainText('超过总量，不计算比例或负余量');
-  await expect(bar).toHaveCount(0);
-  await expect(legend.locator('span')).toHaveText(['Skills 列表', 'Instructions', 'AGENTS.md', 'Tools', '历史上下文', '本次内容']);
+  for (const [reported, label] of [[500, '500 tokens'], [7000, '7,000 tokens']]) {
+    input = reported;
+    await action.click();
+    await expect(modal.locator('[data-payload-attribution="request"]')).toContainText(label);
+    await expect(legend.locator('span')).toHaveText(categoryNames);
+    await expect(legend.last()).toContainText('约 3,500–4,500 tokens');
+    await expect(composition).not.toContainText(/覆盖|核对目标|占已报告输入/);
+    await closeContent(modal);
+  }
+});
+
+test('Request distinguishes wire fields from prepared context without showing them in Response', async ({ page }) => {
+  const row = await installTraceFixture(page);
+  let wireTrace = {
+    wire: [{ kind: 'toolResult', count: 1, characters: 22, estimatedTokens: 6 }],
+    prepared: [
+      { kind: 'instructions', count: 2, characters: 321 },
+      { kind: 'attachment', count: 1, characters: 0 },
+    ],
+    continuation: true,
+  };
+  await page.route(`**${API}/payload/*`, route => {
+    const request = decodeURIComponent(route.request().url()).includes(':req:');
+    return fulfillIndexedJson(route, {
+      kind: request ? 'llm_request' : 'llm_response',
+      tokens: request ? { input: 900 } : { output: 100 },
+      reading: [{ kind: 'conversation', source: 'current', text: 'Synthetic local prose' }],
+      wireTrace,
+    });
+  });
+  await row.locator('[data-action="toggle-round"]').click();
+  const call = page.locator('#round-1-detail [data-call-tools="synthetic-call-8"]');
+  const modal = page.locator('dialog.payload-modal');
+  const request = call.getByRole('button', { name: 'Request', exact: true });
+  await request.click();
+  const evidence = modal.locator('[data-request-trace="verified"]');
+  const wire = evidence.locator('[data-request-trace-view="wire"]');
+  const prepared = evidence.locator('[data-request-trace-view="prepared"]');
+  await expect(evidence.getByRole('heading', { name: '当次 API 请求证据' })).toBeVisible();
+  await expect(wire).toContainText('续接此前响应；这里仅统计本次请求体包含的项目');
+  await expect(wire.locator('[data-request-trace-kind]')).toHaveCount(1);
+  await expect(wire.locator('[data-request-trace-kind="toolResult"] dd')).toContainText('1 项 · 22 字符');
+  await expect(wire.locator('[data-request-trace-kind="toolResult"] small')).toContainText('本地估算 约 5–7 tokens');
+  await expect(prepared.locator('[data-request-trace-kind="instructions"] dd')).toHaveText('2 项 · 321 字符');
+  await expect(prepared.locator('[data-request-trace-kind="attachment"] dd')).toHaveText('1 项');
+  await expect(prepared).toContainText('不代表服务商最终处理的上下文');
+  await expect(evidence).not.toContainText(/900 tokens|%/);
+  await expect(modal.locator('[data-payload-attribution="request"]')).toContainText('900 tokens');
+  await expect(modal.locator('.sd-reading-composition')).toContainText('按本地文本估算');
+  await expect(modal.locator('[data-payload-usage-fallback]')).toHaveCount(0);
+  await expect(modal.getByRole('button', { name: /Response$/ })).toHaveCount(0);
+  await closeContent(modal);
+
+  await call.getByRole('button', { name: 'Response', exact: true }).click();
+  await expect(modal.locator('[data-payload-attribution="response"]')).toContainText('100 tokens');
+  await expect(modal.locator('[data-request-trace]')).toHaveCount(0);
+  await closeContent(modal);
+
+  wireTrace = { wire: [], prepared: [], continuation: false };
+  await request.click();
+  await expect(wire).toContainText('项目来自本次请求体');
+  await expect(prepared).toContainText('未记录可分类的项目');
+  await closeContent(modal);
+
+  wireTrace = { ...wireTrace, wire: [{ kind: 'attachment', count: -1, characters: 0 }] };
+  await request.click();
+  await expect(modal.locator('[data-request-trace="unavailable"]')).toContainText('未取得当次 API 请求证据');
+  await expect(evidence).toHaveCount(0);
 });
 
 test('a round header uses scoped payload only when its sole member identity and scope are explicit', async ({ page }) => {
@@ -1071,8 +1145,8 @@ test('real Codex import keeps R1/R2 summaries, times and same-name tool payloads
           for (const id of ids) {
             const tool = modal.locator(`[data-reading-category="toolCall"][data-tool-call-id="${id}"]`);
             await expect(tool.locator('.sd-reading-preview')).toContainText(`printf synthetic-${id}`);
-            await expect(tool.getByRole('button', { name: / · Input$/ })).toHaveAttribute('data-payload-id', 'tool:input:' + id);
-            const resultAction = tool.getByRole('button', { name: / · Result$/ });
+            await expect(tool.getByRole('button', { name: / 参数$/ })).toHaveAttribute('data-payload-id', 'tool:input:' + id);
+            const resultAction = tool.getByRole('button', { name: / 结果$/ });
             if (id === 'missing') {
               await expect(resultAction).toHaveCount(0);
               await expect(tool).toContainText('结果未记录');
@@ -1131,9 +1205,9 @@ test('Side Chat bootstrap and post-compaction user text are kept on separate cal
   await expect(members).toHaveCount(2);
   const modal = page.locator('dialog.payload-modal');
   await members.first().click();
-  await expect(modal.locator('.sd-reading-composition li[data-token-part] > span')).toHaveText(['基础指令', 'Side Chat 启动上下文', '未识别']);
+  await expect(modal.locator('.sd-reading-composition li[data-token-part] > span')).toHaveText(['基础指令', 'Side Chat 启动上下文']);
   await expect(modal.locator('[data-reading-category="side"]')).toBeHidden();
-  await expect(modal.locator('[data-reading-category="side"] .sd-reading-block-measure')).toHaveText('19 字符 · 约 5 tokens');
+  await expect(modal.locator('[data-reading-category="side"] .sd-reading-block-measure')).toHaveText('19 字符 · 约 4–6 tokens');
   await expect(modal).toContainText('不是用户提问');
   await expect(modal.locator('.sd-reading-compression')).toHaveCount(0);
   await expect(modal).not.toContainText('synthetic first question');
@@ -1141,7 +1215,7 @@ test('Side Chat bootstrap and post-compaction user text are kept on separate cal
   await members.last().click();
   await expect(modal.locator('.sd-reading-compression')).toContainText('替换快照未展开');
   await expect(modal.locator('[data-reading-category="current"] .sd-card-title')).toHaveText('用户原话');
-  await expect(modal.locator('.sd-reading-composition li[data-token-part] > span')).toHaveText(['基础指令', '本次内容', '未识别']);
+  await expect(modal.locator('.sd-reading-composition li[data-token-part] > span')).toHaveText(['基础指令', '本次内容']);
   await expect(modal).not.toContainText('synthetic bootstrap');
 });
 
@@ -1205,16 +1279,16 @@ test('observed Side Chat response without assistant text still shows output evid
   await expect(modal.locator('.sd-reading-turn dd')).toHaveText(['4,000 tokens', '100 tokens', '4,100 tokens', '6,100 tokens']);
   await expect(modal.locator('[data-reading-category]')).toHaveCount(0);
   await expect(modal.locator('[data-payload-raw]')).toHaveCount(0);
-  await expect(modal.locator('.sd-reading-composition li strong')).toHaveText('100 tokens · 100%');
-  await expect(modal.locator('li[data-token-part="compaction"]')).toContainText('压缩响应输出');
-  await expect(modal.locator('.sd-reading-composition')).toContainText('推理：来源显式上报为 0 tokens');
+  await expect(modal.locator('[data-payload-attribution="response"]')).toContainText('其中推理0');
+  await expect(modal.locator('.sd-reading-composition')).toContainText('压缩响应输出：100 tokens');
+  await expect(modal.locator('.sd-reading-composition')).not.toContainText('100%');
   await closeContent(modal);
   await round.getByRole('button', {name:'Request',exact:true}).first().click();
   const cache = modal.locator('.sd-reading-cache-ratio');
   await expect(cache).toBeVisible();
   await expect(cache.locator('li strong')).toHaveText(['1,000 tokens · 25%', '3,000 tokens · 75%']);
-  await expect(modal.locator('.sd-reading-usage-band')).toHaveCount(1);
-  await expect(modal.locator('li[data-token-part="fork_tool_result"]')).toContainText('约 2,500 tokens · 62.5%');
+  await expect(modal.locator('.sd-reading-usage-band')).toHaveCount(0);
+  await expect(modal.locator('li[data-token-part="fork_tool_result"]')).toContainText('约 2,100–2,900 tokens');
   await expect(modal.locator('.sd-reading-panel')).toContainText('不代表实际传输的逐项 Token');
   await expect(modal.locator('[data-reading-category^="fork_"]')).toHaveCount(0);
 });
@@ -1237,13 +1311,39 @@ test('a standalone compression response preserves unknown output shares and meas
   const modal = page.locator('dialog.payload-modal');
   await row.getByRole('button', {name:'Response',exact:true}).click();
   await expect(modal.locator('[data-response-evidence]')).toContainText('份额未知');
-  await expect(modal.locator('.sd-reading-composition li[data-token-part]')).toHaveCount(1);
-  await expect(modal.locator('li[data-token-part="remainder"]')).toContainText('100 tokens · 100%');
+  await expect(modal.locator('[data-payload-usage-fallback]')).toContainText('来源报告输出：100 tokens');
+  await expect(modal.locator('.sd-reading-composition')).not.toContainText('来源报告输出');
+  await expect(modal.locator('.sd-reading-composition li[data-token-part]')).toHaveCount(0);
   await expect(modal.locator('.sd-reading-composition')).not.toContainText('显式上报为 0');
   await closeContent(modal);
   await row.getByRole('button', {name:'Request',exact:true}).click();
   await expect(modal).toContainText('Request 正文未记录');
-  await expect(modal.locator('li[data-token-part="remainder"]')).toContainText('4,000 tokens · 100%');
+  await expect(modal.locator('[data-request-trace="unavailable"]')).toContainText('未取得当次 API 请求证据');
+  await expect(modal.locator('[data-payload-usage-fallback]')).toContainText('来源报告输入：4,000 tokens');
+  await expect(modal.locator('.sd-reading-composition')).not.toContainText('来源报告输入');
+  await expect(modal.locator('.sd-reading-composition li[data-token-part]')).toHaveCount(0);
+});
+
+test('Request counts a replacement snapshot once, without old fork evidence or a diagnostic note', async ({ page }) => {
+  const row = await installTraceFixture(page);
+  await page.route(`**${API}/payload/*`, route => fulfillIndexedJson(route, {
+    kind: 'llm_request',
+    tokens: {input: 1000, fork_assistant: 800, fork_assistant_chars: 3200,
+      compaction_tool_result: 810, compaction_tool_result_chars: 3240},
+    reading: [
+      {kind: 'conversation', label: 'User', source: 'current', text: 'Inspect synthetic history'},
+      {kind: 'context_snapshot', text: 'Synthetic compression boundary for the request', tokenEstimate: 1234},
+    ],
+  }));
+  await row.locator('[data-action="toggle-round"]').click();
+  await page.locator('#round-1-detail').getByRole('button', {name:'Request',exact:true}).first().click();
+  const modal = page.locator('dialog.payload-modal');
+  const estimated = modal.locator('.sd-reading-composition');
+  await expect(modal.locator('.sd-reading-compression')).toContainText('Synthetic compression boundary');
+  await expect(estimated.locator('li > span')).toHaveText(['本次内容', '压缩快照 · 工具结果']);
+  await expect(estimated.locator('li').last()).toContainText('约 700–920 tokens');
+  await expect(estimated).not.toContainText(/核对目标|占已报告输入/);
+  await expect(estimated).not.toContainText('Synthetic compression boundary');
 });
 
 test('local result inclusion opts in only exact supported identities and keeps round request attribution', async ({ page }) => {

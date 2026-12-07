@@ -64,6 +64,56 @@ class CodexForkReadingEvidenceTest {
     assertThat(CodexForkReadingEvidence.declaredParent(event)).isEmpty();
   }
 
+  @Test
+  void reconstructsAValidatedParentPrefixLargerThan64MiB() throws Exception {
+    var sources = Files.createDirectories(folder.toRealPath().resolve("sessions/2021/01/01"));
+    var parent = sources.resolve("rollout-" + PARENT + ".jsonl");
+    var child = Files.createFile(sources.resolve("rollout-" + CHILD + ".jsonl"));
+    String filler = "x".repeat(1024 * 1024);
+    try (var writer = Files.newBufferedWriter(parent, StandardCharsets.UTF_8)) {
+      writer.write(
+          """
+          {"ordinal":0,"type":"session_meta","payload":{"id":"%s"}}
+          """
+              .formatted(PARENT));
+      for (int i = 1; i <= 64; i++) {
+        writer.write("{\"ordinal\":" + i + ",\"type\":\"unrelated\",\"payload\":{\"body\":\"");
+        writer.write(filler);
+        writer.write("\"}}\n");
+      }
+      writer.write(
+          """
+          {"ordinal":65,"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"abcdefgh"}]}}
+          """);
+    }
+    assertThat(CodexForkReadingEvidence.read(child, metadata(66, (int) Files.size(parent)), null))
+        .containsExactly(new SourceReadingEvidence("fork_assistant", "1:8:2"));
+  }
+
+  @Test
+  void doesNotCountExactChildHeaderMirrorsAsInheritedEvidence() throws Exception {
+    var sources = Files.createDirectories(folder.toRealPath().resolve("sessions/2021/01/01"));
+    var parent = sources.resolve("rollout-" + PARENT + ".jsonl");
+    var child = Files.createFile(sources.resolve("rollout-" + CHILD + ".jsonl"));
+    String prefix =
+        """
+        {"ordinal":0,"type":"session_meta","payload":{"id":"%s"}}
+        {"ordinal":1,"type":"response_item","payload":{"type":"message","role":"system","content":[{"type":"input_text","text":"same base"},{"type":"input_text","text":"same session"},{"type":"input_text","text":"abcdefgh"}]}}
+        {"ordinal":2,"type":"response_item","payload":{"type":"additional_tools","tools":[{"name":"shared"}]}}
+        {"ordinal":3,"type":"response_item","payload":{"type":"additional_tools","tools":[{"name":"extra"}]}}
+        """
+            .formatted(PARENT);
+    Files.writeString(parent, prefix);
+    var event = metadata(4, prefix.getBytes(StandardCharsets.UTF_8).length);
+    var header = (com.fasterxml.jackson.databind.node.ObjectNode) event.path("payload");
+    header.put("instructions", "same session");
+    header.set("dynamic_tools", JSON.readTree("[{\"name\":\"shared\"}]"));
+    assertThat(CodexForkReadingEvidence.read(child, event, null))
+        .containsExactly(
+            new SourceReadingEvidence("fork_instructions", "1:8:2"),
+            new SourceReadingEvidence("fork_tool_definitions", "1:18:5"));
+  }
+
   private static com.fasterxml.jackson.databind.JsonNode metadata(int ordinal, int offset)
       throws Exception {
     return JSON.readTree(

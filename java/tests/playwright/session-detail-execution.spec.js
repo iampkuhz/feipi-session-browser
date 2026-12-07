@@ -316,7 +316,7 @@ test('local result inclusion manual bounded references and exact late window', a
     expect(requests[1].searchParams.get('cursor')).toBe('synthetic-offset-one');
     expect(requests[1].searchParams.get('occurrence')).toBe('synthetic-occurrence');
     await expect(modal.locator('.sd-local-target')).toHaveCount(1);
-    const last = modal.getByRole('button', { name: '查看已载入引用 45', exact: true });
+    const last = modal.getByRole('button', { name: '查看 Request 中的引用 45', exact: true });
     await modal.locator('[data-tool-result-original] > summary').first().click();
     await last.focus();
     const savedScroll = await modal.locator('[data-payload-body]').evaluate(node => node.scrollTop);
@@ -369,7 +369,7 @@ for (const status of [500, 400, 409]) test(`local result inclusion target HTTP $
       }
     });
     await trigger.click(); const modal = page.locator('dialog.payload-modal[open]');
-    await modal.getByRole('button', { name: '查看准确引用', exact: true }).click();
+    await modal.getByRole('button', { name: '查看引用此结果的 Request', exact: true }).click();
     if (status === 500) {
       await modal.getByRole('button', { name: 'Retry', exact: true }).click();
       await expect(modal.locator('[data-local-reference]')).toContainText('SYNTHETIC_EXACT_REFERENCE_0');
@@ -488,7 +488,7 @@ test('local result inclusion rejects a target from another API scope without fal
       targetPreview: relation([{ ...target(), apiUrl: '/api/imports/synthetic-other-scope/payload/synthetic-input' }]),
     })]) }));
     await trigger.click(); const modal = page.locator('dialog.payload-modal[open]');
-    await modal.getByRole('button', { name: '查看准确引用', exact: true }).click();
+    await modal.getByRole('button', { name: '查看引用此结果的 Request', exact: true }).click();
     await expect(modal).toContainText('此入口不属于当前范围'); expect(requests).toHaveLength(1);
     await expect(modal).toContainText('SYNTHETIC_SCOPED_RESULT');
   });
@@ -504,7 +504,7 @@ for (const status of [500, 409]) test(`local result inclusion delayed attributio
     await page.route('**' + api + attributionPath, async route => { arrived(); await gate; await route.fulfill({ status, json: { message: 'Synthetic attribution failure' } }); });
     try {
       await trigger.click(); const modal = page.locator('dialog.payload-modal[open]');
-      await modal.getByRole('button', { name: '查看准确引用', exact: true }).click(); await waiting;
+      await modal.getByRole('button', { name: '查看引用此结果的 Request', exact: true }).click(); await waiting;
       const close = modal.getByRole('button', { name: 'Close', exact: true }); await close.focus();
       const completed = page.waitForResponse(r => r.url().endsWith(attributionPath)); release(); await completed;
       await expect(close).toBeFocused();
@@ -534,7 +534,7 @@ test('local result inclusion input pagination keeps pending attribution and its 
     });
     try {
       await trigger.click(); const modal = page.locator('dialog.payload-modal[open]');
-      await modal.getByRole('button', { name: '查看准确引用', exact: true }).click(); await waiting;
+      await modal.getByRole('button', { name: '查看引用此结果的 Request', exact: true }).click(); await waiting;
       await modal.getByRole('button', { name: '继续读取结果记录', exact: true }).click();
       await expect(modal.locator('[data-local-reference]')).toHaveCount(2);
       const close = modal.getByRole('button', { name: 'Close', exact: true }); await close.focus();
@@ -571,7 +571,7 @@ test('local result inclusion result page Retry retains current rows and original
     await expect(modal.locator('[data-local-result]')).toHaveCount(2);
     await expect(modal).toContainText('SYNTHETIC_PAGE_ONE'); await expect(modal).toContainText('SYNTHETIC_PAGE_TWO'); expect(pages[0]).toBe(pages[1]);
     await expect(composition).toContainText('可读返回正文总量');
-    await expect(composition.locator('.sd-reading-usage-band')).toBeVisible();
+    await expect(composition.locator('.sd-reading-usage-band')).toHaveCount(0);
   });
 });
 
@@ -616,11 +616,11 @@ test('local result inclusion tool-level truncation stays explicit without changi
     body.payload.truncated = true; body.payload.content = 'SYNTHETIC_RECORDED_RAW_PREFIX';
     await page.route('**' + rootPath + '?**', route => route.fulfill({ json: body }));
     await trigger.click(); const modal = page.locator('dialog.payload-modal[open]');
-    await expect(modal.getByText('工具级全文已截断；各结果正文状态见下方分项。', { exact: true })).toBeVisible();
+    await expect(modal.getByText('工具级全文已截断；各条结果另标状态。', { exact: true })).toBeVisible();
     await captureDiagnosticScreenshot(modal, { path: testInfo.outputPath('local-result-truncated-first-1024.png') });
     await expect(modal.locator('[data-local-result]')).not.toContainText('正文已截断');
     const original = modal.locator('[data-tool-result-original]').first();
-    await expect(original.locator('summary').first()).toHaveText('工具级全文、包装说明与原始载荷（已截断）');
+    await expect(original.locator('summary').first()).toHaveText('原始工具记录（已截断）');
     await original.locator('summary').first().click(); await modal.getByRole('button', { name: 'Copy', exact: true }).click();
     expect(await page.evaluate(() => window.syntheticResultCopies)).toEqual(['SYNTHETIC_RECORDED_RAW_PREFIX']);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
@@ -636,7 +636,7 @@ test('local result inclusion expired target recovery cannot reopen an old ID in 
       ? route.fulfill({ json: result([item('SYNTHETIC_ORIGINAL_SCOPE')]) }) : route.fulfill({ status: 400, json: { message: 'Synthetic expired target' } }));
     await page.route('**' + otherApi + '/payload/**', route => { crossed.push(route.request().url()); return route.fulfill({ json: result([item('SYNTHETIC_WRONG_SCOPE')]) }); });
     await trigger.click(); const modal = page.locator('dialog.payload-modal[open]');
-    await modal.getByRole('button', { name: '查看准确引用', exact: true }).click();
+    await modal.getByRole('button', { name: '查看引用此结果的 Request', exact: true }).click();
     const recovery = modal.getByRole('button', { name: '重新读取原结果', exact: true }); await expect(recovery).toBeVisible();
     await page.locator('meta[name="payload-api-base"]').evaluate((meta, value) => meta.setAttribute('content', value), otherApi);
     await recovery.click();

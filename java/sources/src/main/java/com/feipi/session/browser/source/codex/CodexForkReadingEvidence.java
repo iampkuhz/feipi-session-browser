@@ -26,8 +26,7 @@ import java.util.regex.Pattern;
 
 /** 按来源明确的分叉截止点读取类别估算和用量锚点，绝不复制父级正文。 */
 final class CodexForkReadingEvidence {
-  private static final long MAX_READING_BYTES = 64L * 1024 * 1024;
-  private static final long MAX_COUNTER_BYTES = 128L * 1024 * 1024;
+  private static final long MAX_PREFIX_BYTES = 128L * 1024 * 1024;
   private static final int MAX_LINE = 8 * 1024 * 1024;
   private static final int MAX_ORDINAL = 100_000;
   private static final Pattern THREAD =
@@ -45,7 +44,7 @@ final class CodexForkReadingEvidence {
 
   static List<SourceReadingEvidence> read(
       Path child, JsonNode metaEvent, CancellationSignal cancellation) {
-    var cut = cut(metaEvent, MAX_READING_BYTES);
+    var cut = cut(metaEvent, MAX_PREFIX_BYTES);
     if (cut == null) return List.of();
     var parts = new EnumMap<Kind, Counter>(Kind.class);
     return visitPrefix(child, cut, cancellation, event -> collect(event, cut, parts))
@@ -55,7 +54,7 @@ final class CodexForkReadingEvidence {
 
   /** 父历史中最后一个现代与旧式累计锚点，只读精确分叉前缀。 */
   static List<JsonNode> counters(Path child, JsonNode metaEvent, CancellationSignal cancellation) {
-    var cut = cut(metaEvent, MAX_COUNTER_BYTES);
+    var cut = cut(metaEvent, MAX_PREFIX_BYTES);
     if (cut == null) return List.of();
     JsonNode[] counters = new JsonNode[2];
     boolean complete =
@@ -96,8 +95,7 @@ final class CodexForkReadingEvidence {
         || !limit.equals(meta.path("forked_from_ordinal_exclusive"))
         || !limit.equals(metaEvent.path("ordinal"))
         || !positiveBound(bytes, maxBytes)) return null;
-    return new Cut(
-        id, limit.asInt(), bytes.asLong(), meta.path("base_instructions").path("text").asText(""));
+    return new Cut(id, limit.asInt(), bytes.asLong(), meta);
   }
 
   private static boolean visitPrefix(
@@ -190,15 +188,15 @@ final class CodexForkReadingEvidence {
         var snapshot = payload.path("replacement_history");
         if (!snapshot.isArray()) return false;
         parts.clear();
-        snapshot.forEach(item -> project(parts, item, cut.sharedBase()));
+        snapshot.forEach(item -> project(parts, item, cut.childHeader()));
       }
-      case "response_item" -> project(parts, payload, cut.sharedBase());
+      case "response_item" -> project(parts, payload, cut.childHeader());
       default -> {}
     }
     return true;
   }
 
-  private static void project(Map<Kind, Counter> parts, JsonNode item, String sharedBase) {
+  private static void project(Map<Kind, Counter> parts, JsonNode item, JsonNode childHeader) {
     switch (item.path("type").asText()) {
       case "message" -> {
         if ("user".equals(item.path("role").asText()) && item.path("content").isArray()) {
@@ -209,7 +207,7 @@ final class CodexForkReadingEvidence {
                     ? Kind.USER
                     : Kind.INSTRUCTIONS;
             String value = CodexSourceAdapter.responseText(content.get(index));
-            if (kind != Kind.INSTRUCTIONS || !value.equals(sharedBase)) add(parts, kind, value);
+            addUnlessShared(parts, kind, value, childHeader);
           }
           return;
         }
@@ -220,31 +218,41 @@ final class CodexForkReadingEvidence {
               case "assistant" -> Kind.ASSISTANT;
               default -> null;
             };
-        if (kind != null) text(parts, kind, item.path("content"), sharedBase);
+        if (kind != null) text(parts, kind, item.path("content"), childHeader);
       }
       case "function_call" -> add(parts, Kind.TOOL_INPUT, item.path("arguments").asText(""));
       case "custom_tool_call" -> add(parts, Kind.TOOL_INPUT, item.path("input").asText(""));
       case "function_call_output", "custom_tool_call_output" ->
-          text(parts, Kind.TOOL_RESULT, item.path("output"), "");
+          text(parts, Kind.TOOL_RESULT, item.path("output"), childHeader);
       case "additional_tools" -> {
         var tools = item.path("tools");
-        if (tools.isArray() && !tools.isEmpty())
+        if ((tools.isArray() || tools.isObject())
+            && !tools.isEmpty()
+            && !tools.equals(childHeader.path("dynamic_tools"))
+            && !tools.equals(childHeader.path("additional_tools")))
           add(parts, Kind.TOOL_DEFINITIONS, tools.toString());
       }
       default -> {}
     }
   }
 
-  private static void text(Map<Kind, Counter> parts, Kind kind, JsonNode data, String sharedBase) {
-    if (data.isTextual() && !data.textValue().equals(sharedBase))
-      add(parts, kind, data.textValue());
+  private static void text(
+      Map<Kind, Counter> parts, Kind kind, JsonNode data, JsonNode childHeader) {
+    if (data.isTextual()) addUnlessShared(parts, kind, data.textValue(), childHeader);
     if (!data.isArray()) return;
     for (var fragment : data) {
       if (List.of("input_text", "output_text", "text").contains(fragment.path("type").asText())) {
-        String value = fragment.path("text").asText("");
-        if (kind != Kind.INSTRUCTIONS || !value.equals(sharedBase)) add(parts, kind, value);
+        addUnlessShared(parts, kind, fragment.path("text").asText(""), childHeader);
       }
     }
+  }
+
+  private static void addUnlessShared(
+      Map<Kind, Counter> parts, Kind kind, String value, JsonNode childHeader) {
+    if (kind == Kind.INSTRUCTIONS
+        && (value.equals(childHeader.path("base_instructions").path("text").asText(""))
+            || value.equals(childHeader.path("instructions").asText("")))) return;
+    add(parts, kind, value);
   }
 
   private static void add(Map<Kind, Counter> parts, Kind kind, String text) {
@@ -264,9 +272,9 @@ final class CodexForkReadingEvidence {
    * @param thread 父会话身份
    * @param ordinal 不包含的事件序号
    * @param bytes 不包含的文件字节位置
-   * @param sharedBase 当前会话已单列的基础指令
+   * @param childHeader 子会话已单列的指令和工具定义所在的历史头
    */
-  private record Cut(String thread, int ordinal, long bytes, String sharedBase) {}
+  private record Cut(String thread, int ordinal, long bytes, JsonNode childHeader) {}
 
   /** 历史角色和工具载荷分别计数。 */
   private enum Kind {

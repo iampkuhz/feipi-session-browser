@@ -18,6 +18,8 @@ import java.util.regex.Pattern;
 /** 仅重放请求调用所属作用域的历史，保持原始载荷不变。 */
 public final class CallReadingEvidence {
   private static final String PREFIX = "codex_context_";
+  private static final List<String> HISTORY_PARTS =
+      List.of("instructions", "user", "assistant", "tool_input", "tool_result", "tool_definitions");
   private static final Pattern HOST_SKILLS =
       Pattern.compile(
           "(?m)^<skills_instructions>[ \\t]*\\R(?:(?:[ \\t]*\\R)*## Host skills[ \\t]*\\R)?"
@@ -96,7 +98,7 @@ public final class CallReadingEvidence {
     }
     if (request) {
       replay.configuration();
-      replay.tokens.putAll(replay.forkMeasurements);
+      replay.tokens.putAll(replay.historyMeasurements);
     } else {
       replay.declarations(selected, "current");
       replay.observedResponse();
@@ -127,6 +129,13 @@ public final class CallReadingEvidence {
     return null;
   }
 
+  /** 历史继承和压缩替换互斥，避免同一前缀被两套估算重复计入。 */
+  private enum HistoryEpoch {
+    INITIAL,
+    COMPACTED,
+    MEASURED_REPLACEMENT
+  }
+
   /** 收集同一作用域的证据，并在压缩处清除历史对话。 */
   private static final class Replay {
     private final boolean request;
@@ -136,13 +145,14 @@ public final class CallReadingEvidence {
     private final Map<String, Long> tokens = new LinkedHashMap<>();
     private final LinkedHashSet<String> dedup = new LinkedHashSet<>();
     private final LinkedHashSet<Block> stable = new LinkedHashSet<>();
-    private final LinkedHashSet<String> baseInstructions = new LinkedHashSet<>();
-    private final LinkedHashSet<String> toolResults = new LinkedHashSet<>();
+    private final LinkedHashSet<String> sessionInstructions = new LinkedHashSet<>();
+    private final LinkedHashSet<String> toolResultOccurrences = new LinkedHashSet<>();
     private final LinkedHashSet<String> toolDeclarations = new LinkedHashSet<>();
     private boolean currentUserRecorded;
     private boolean responseUsage;
     private String responseCompaction = "";
-    private final Map<String, Long> forkMeasurements = new LinkedHashMap<>();
+    private final Map<String, Long> historyMeasurements = new LinkedHashMap<>();
+    private HistoryEpoch historyEpoch = HistoryEpoch.INITIAL;
     private String latestConfiguration = "";
     private String configurationSource = "";
 
@@ -179,25 +189,32 @@ public final class CallReadingEvidence {
         } else if (request && !Boolean.TRUE.equals(unit.get("isMeta"))) {
           String source = target ? "current" : "reconstructed";
           if ("user".equals(role) && PayloadCallContentExtractor.isToolResult(type)) {
-            String id = PayloadCallContentExtractor.toolResultId(unit);
-            if (!id.isEmpty() && resultIds.contains(id) && toolResults.add(id)) {
-              addTool("tool_result", id, source, text, id);
-            }
+            toolResult(unit, resultIds, source, text);
           } else if ("user".equals(role)
               || (!target
                   && "assistant".equals(role)
                   && List.of("assistant", "response_item").contains(type))) {
-            currentUserRecorded |= target && "user".equals(role);
             String agents =
                 "user".equals(role) ? PayloadCallContentExtractor.projectInstructions(text) : "";
             add("agents", "AGENTS.md", source, agents);
             var visible = new PayloadCallContentExtractor.ReadingText("user".equals(role));
             visible.add(text);
+            currentUserRecorded |= target && "user".equals(role) && !visible.text().isBlank();
             add("conversation", "user".equals(role) ? "User" : "Assistant", source, visible.text());
           }
         }
       }
       if (request && !target) declarations(call, "reconstructed");
+    }
+
+    private void toolResult(
+        Map<String, Object> unit, Set<String> resultIds, String source, String text) {
+      String id = PayloadCallContentExtractor.toolResultId(unit);
+      if (id.isEmpty() || text.isBlank() || !resultIds.contains(id)) return;
+      Object rawKey = unit.get("result_source_unit_key");
+      String occurrence =
+          rawKey instanceof String key && key.startsWith("tool-result:") ? dedupKey(id, key) : id;
+      if (toolResultOccurrences.add(occurrence)) addTool("tool_result", id, source, text, id);
     }
 
     private static int sideContextLength(String text) {
@@ -219,7 +236,13 @@ public final class CallReadingEvidence {
 
     private void context(String type, String text, boolean current) {
       if (type.startsWith("fork_")) {
-        if (request) forkMeasurement(type.substring(5), text);
+        if (request && historyEpoch == HistoryEpoch.INITIAL)
+          historyMeasurement(type, "fork_", text);
+        return;
+      }
+      if (type.startsWith("compaction_")) {
+        if (request && historyEpoch == HistoryEpoch.MEASURED_REPLACEMENT)
+          historyMeasurement(type, "compaction_", text);
         return;
       }
       String field =
@@ -264,25 +287,7 @@ public final class CallReadingEvidence {
       }
       String source = current ? "current" : "reconstructed";
       if ("boundary".equals(type)) {
-        forkMeasurements.clear();
-        blocks.removeIf(block -> !stable.contains(block));
-        dedup.clear();
-        stable.forEach(block -> dedup.add(dedupKey(block.kind(), block.text())));
-        toolResults.clear();
-        toolDeclarations.clear();
-        if (current) {
-          String snapshot =
-              "replacement_history".equals(text)
-                  ? "源记录含 replacement_history 字段；替换快照未展开。"
-                  : "此记录未提供 replacement_history 字段。";
-          add(
-              "context_snapshot",
-              "上下文压缩边界",
-              source,
-              "源记录包含 Codex 上下文压缩边界（compacted）。压缩前的对话不再拼接。"
-                  + snapshot
-                  + "请比较两次调用各自的输入总量，不用任务累计；无法仅凭这个边界解释完整差额。");
-        }
+        replaceHistory(source, text);
         return;
       }
       switch (type) {
@@ -291,10 +296,13 @@ public final class CallReadingEvidence {
           configurationSource = source;
         }
         case "base" -> {
-          baseInstructions.add(text);
+          sessionInstructions.add(text.strip());
           instructions("Base instructions", text, source, true);
         }
-        case "session" -> instructions("Session instructions", text, source, true);
+        case "session" -> {
+          if (sessionInstructions.add(text.strip()))
+            instructions("Session instructions", text, source, true);
+        }
         case "developer" -> developerInstructions(text, source);
         case "system" -> instructions("System instructions", text, source, false);
         case "session_dynamic_tools" -> sessionTools("Dynamic tools", source, text);
@@ -305,21 +313,45 @@ public final class CallReadingEvidence {
       }
     }
 
-    private void forkMeasurement(String category, String evidence) {
-      if (!List.of(
-                  "instructions",
-                  "user",
-                  "assistant",
-                  "tool_input",
-                  "tool_result",
-                  "tool_definitions")
-              .contains(category)
+    private void replaceHistory(String source, String marker) {
+      historyEpoch =
+          "replacement_history_measured".equals(marker)
+              ? HistoryEpoch.MEASURED_REPLACEMENT
+              : HistoryEpoch.COMPACTED;
+      historyMeasurements.clear();
+      blocks.removeIf(block -> !stable.contains(block));
+      dedup.clear();
+      stable.forEach(block -> dedup.add(dedupKey(block.kind(), block.text())));
+      toolResultOccurrences.clear();
+      toolDeclarations.clear();
+      currentUserRecorded = false;
+      String snapshot =
+          switch (marker) {
+            case "replacement_history_measured" -> "按源记录的 replacement_history 估算可辨识片段，不等同于服务商分项。";
+            case "replacement_history" -> "源记录含 replacement_history 字段；无可用的替换快照分项。";
+            default -> "此记录未提供 replacement_history 字段。";
+          };
+      add(
+          "context_snapshot",
+          "上下文压缩边界",
+          source,
+          "源记录包含 Codex 上下文压缩边界（compacted）。压缩前的对话不再拼接。"
+              + snapshot
+              + "请比较两次调用各自的输入总量，不用任务累计；无法仅凭这个边界解释完整差额。");
+    }
+
+    private void historyMeasurement(String key, String prefix, String evidence) {
+      if (!HISTORY_PARTS.contains(key.substring(prefix.length()))
+          || historyMeasurements.containsKey(key)
           || !evidence.matches("[0-9]{1,9}:[0-9]{1,9}:[0-9]{1,9}")) return;
-      String key = "fork_" + category;
       String[] fields = evidence.split(":");
-      forkMeasurements.put(key + "_items", Long.parseLong(fields[0]));
-      forkMeasurements.put(key + "_chars", Long.parseLong(fields[1]));
-      forkMeasurements.put(key, Long.parseLong(fields[2]));
+      long items = Long.parseLong(fields[0]);
+      long chars = Long.parseLong(fields[1]);
+      long estimated = Long.parseLong(fields[2]);
+      if (items == 0 || estimated < items || estimated > chars) return;
+      historyMeasurements.put(key + "_items", items);
+      historyMeasurements.put(key + "_chars", chars);
+      historyMeasurements.put(key, estimated);
     }
 
     private void observedResponse() {
@@ -372,7 +404,7 @@ public final class CallReadingEvidence {
     }
 
     private void developerInstructions(String text, String source) {
-      if (baseInstructions.contains(text)) return;
+      if (sessionInstructions.contains(text.strip())) return;
       var envelope = LOADED_SKILL.matcher(text.strip());
       if (envelope.matches()
           && !envelope.group(2).contains("<skill>")

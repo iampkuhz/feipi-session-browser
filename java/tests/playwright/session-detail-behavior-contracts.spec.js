@@ -18,7 +18,7 @@ test('inline tool result distinguishes a recorded empty body from truncation', a
   let truncated = false;
   await page.route('**/api/sessions/**/payload/*', route => {
     const url = new URL(route.request().url());
-    if (!decodeURIComponent(url.pathname).includes('/payload/tool:result:') || url.search) {
+    if (!decodeURIComponent(url.pathname).endsWith('/payload/tool:result:tool_ls_001') || url.search) {
       return route.continue();
     }
     return fulfillIndexedJson(route, {
@@ -29,8 +29,9 @@ test('inline tool result distinguishes a recorded empty body from truncation', a
   async function openInline() {
     await page.goto(SESSION_PATH);
     await expect(page.locator('body')).toHaveAttribute('data-session-api-hydrated', 'true');
-    await page.getByRole('button', { name: 'Expand all', exact: true }).click();
-    const pair = page.locator('[data-tool-payload-pair][data-result-observed="true"]').first();
+    const row = page.locator('[data-trace-round-row][data-round="2"]');
+    await row.getByRole('button', { name: 'Toggle round 2' }).click();
+    const pair = page.locator('#round-2-detail [data-tool-payload-pair][data-tool-id="tool_ls_001"][data-result-observed="true"]');
     await pair.locator(':scope > summary').click();
     return pair.locator('.sd-tool-payload-grid > section').filter({ hasText: 'Tool Result' });
   }
@@ -398,7 +399,7 @@ async function openAttribution(page, kind) {
   const disclosure = modal.locator(`[data-payload-attribution="${kind}"]`);
   await expect(disclosure).toHaveAttribute('data-attribution-call', callId);
   await expect(disclosure.locator(':scope > .sd-reading-usage-heading')).toBeVisible();
-  await expect(disclosure.locator('.sd-kv').first()).toBeVisible();
+  await expect(disclosure.locator('[data-attribution-identity]')).toBeVisible();
   return { modal, disclosure, payload };
 }
 
@@ -453,7 +454,7 @@ test('[UI-SD-036] real Java attribution API returns the current call identity an
       expect(typeof payload.data[field], `Java API field ${field} must be numeric`).toBe('number');
     }
     await expect(disclosure).toHaveAttribute('data-attribution-scope', payload.data.scope);
-    await expect(disclosure.locator('.sd-kv').first()).toContainText(payload.data.callKey || payload.data.callId);
+    await expect(disclosure.locator('[data-attribution-identity]')).toContainText(payload.data.callKey || payload.data.callId);
     await expect(modal.locator('[data-payload-attribution]')).toHaveCount(1);
     await page.keyboard.press('Escape');
     await expect(modal).toBeHidden();
@@ -473,17 +474,13 @@ for (const viewport of ATTRIBUTION_VIEWPORTS) {
       await expect(disclosure.locator(':scope > .sd-reading-usage-heading')).toHaveText(request
         ? '输入用量明细 · 来源报告 150 tokens'
         : '输出用量明细 · 来源报告 90 tokens · 推理等非正文用量未单列');
-      await expect(disclosure.locator('.sd-kv > span:first-child')).toHaveText([
-        '调用', request ? '已记录工具结果' : '已记录工具指令',
-      ]);
-      await expect(disclosure.locator('.sd-kv > span:last-child')).toHaveText([
-        'fixture-attribution-key · 主会话', request ? '3' : '2',
-      ]);
+      await expect(disclosure.locator('[data-attribution-identity]')).toContainText('fixture-attribution-key · 主会话');
+      await expect(disclosure.locator('[data-attribution-counter]')).toHaveText(request ? '本地工具结果：3 条' : '已记录工具调用：2 条');
       const parts = disclosure.locator('.sd-attribution-summary-grid .sd-reading-usage-part');
       await expect(parts.locator('span:first-child')).toHaveText(request ? ['新鲜输入', '缓存读取', '缓存写入'] : ['服务商输出']);
       await expect(parts.locator('strong')).toHaveText(request ? ['120', '30', '0'] : ['90']);
       await expect(disclosure.locator('.sd-reading-usage-band')).toHaveCount(0);
-      await expect(modal.locator('.sd-reading-usage-band')).toHaveCount(1);
+      await expect(modal.locator('.sd-reading-usage-band')).toHaveCount(0);
       const bounds = await modal.boundingBox();
       const grid = await disclosure.locator('.sd-attribution-summary-grid').boundingBox();
       expect(grid.x).toBeGreaterThanOrEqual(bounds.x - 2);

@@ -36,6 +36,7 @@ public final class JsonlPreprojection implements AutoCloseable {
    * @param parentTypes 字段直接父对象允许的类型；空集合表示不限
    * @param retainedObjectType 只有此对象类型可不投影，空字符串表示无例外
    * @param retainedBytes 例外的最大 UTF-8 字节数
+   * @param retainedArray 是否允许保留不超过例外上限及事件预算一半的数组
    */
   public record Rule(
       String path,
@@ -43,10 +44,27 @@ public final class JsonlPreprojection implements AutoCloseable {
       String payloadType,
       Set<String> parentTypes,
       String retainedObjectType,
-      int retainedBytes) {
+      int retainedBytes,
+      boolean retainedArray) {
     /** 不保留例外的字段投影。 */
     public Rule(String path, String rootType, String payloadType, Set<String> parentTypes) {
-      this(path, rootType, payloadType, parentTypes, "", 0);
+      this(path, rootType, payloadType, parentTypes, "", 0, false);
+    }
+
+    /** 只保留指定类型且大小受限的对象。 */
+    public Rule(
+        String path,
+        String rootType,
+        String payloadType,
+        Set<String> parentTypes,
+        String retainedObjectType,
+        int retainedBytes) {
+      this(path, rootType, payloadType, parentTypes, retainedObjectType, retainedBytes, false);
+    }
+
+    /** 只保留大小受限的数组，其余类型仍提前投影。 */
+    public static Rule retainBoundedArray(String path, String rootType, int retainedBytes) {
+      return new Rule(path, rootType, "", Set.of(), "", retainedBytes, true);
     }
 
     /** 对规则中的父类型集合建立不可变快照。 */
@@ -82,7 +100,7 @@ public final class JsonlPreprojection implements AutoCloseable {
                           .newDecoder()
                           .onMalformedInput(CodingErrorAction.REPORT)
                           .onUnmappableCharacter(CodingErrorAction.REPORT)))) {
-        new Scanner(input, output, List.copyOf(rules), Math.max(1, budget / 64)).scan();
+        new Scanner(input, output, List.copyOf(rules), budget).scan();
       } catch (CharacterCodingException invalid) {
         // 原读取器负责生成其既有全局 INVALID_UTF8 诊断；不使用任何已投影片段。
         return null;
@@ -197,6 +215,7 @@ public final class JsonlPreprojection implements AutoCloseable {
     private final DataOutputStream output;
     private final List<Rule> rules;
     private final int candidateLimit;
+    private final int arrayBudget;
     private final List<Candidate> candidates = new ArrayList<>();
     private final List<String> path = new ArrayList<>();
     private int next = -2;
@@ -205,11 +224,12 @@ public final class JsonlPreprojection implements AutoCloseable {
     private String rootType = "";
     private String payloadType = "";
 
-    private Scanner(Reader input, DataOutputStream output, List<Rule> rules, int candidateLimit) {
+    private Scanner(Reader input, DataOutputStream output, List<Rule> rules, int budget) {
       this.input = input;
       this.output = output;
       this.rules = rules;
-      this.candidateLimit = candidateLimit;
+      this.candidateLimit = Math.max(1, budget / 64);
+      this.arrayBudget = budget / 2;
     }
 
     private void scan() throws IOException {
@@ -371,13 +391,14 @@ public final class JsonlPreprojection implements AutoCloseable {
         whitespace();
         path.add(key.equals("[]") || key.contains(".") ? "<unmatched-key>" : key);
         long start = offset;
-        boolean typeString = key.equals("type") && peek() == '"';
+        int firstToken = peek();
+        boolean typeString = key.equals("type") && firstToken == '"';
         String captured = value(depth + 1, typeString);
         String fieldPath = String.join(".", path);
         while (fieldPath.contains(".[].[]")) fieldPath = fieldPath.replace(".[].[]", ".[]");
         for (Rule rule : rules) {
           if (rule.path().equals(fieldPath)
-              && !(offset - start <= rule.retainedBytes() && peekedObjectType(rule, captured))) {
+              && !retained(rule, captured, firstToken, offset - start)) {
             if (candidates.size() >= candidateLimit) throw new Invalid();
             Candidate candidate = new Candidate(start, offset, rule);
             candidates.add(candidate);
@@ -397,7 +418,9 @@ public final class JsonlPreprojection implements AutoCloseable {
       return objectType;
     }
 
-    private static boolean peekedObjectType(Rule rule, String captured) {
+    private boolean retained(Rule rule, String captured, int firstToken, long bytes) {
+      if (bytes > rule.retainedBytes()) return false;
+      if (rule.retainedArray()) return firstToken == '[' && bytes <= arrayBudget;
       return !rule.retainedObjectType().isEmpty() && rule.retainedObjectType().equals(captured);
     }
   }

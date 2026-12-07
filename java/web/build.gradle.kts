@@ -11,6 +11,7 @@ dependencies {
     implementation(libs.bundles.web)
     implementation("org.commonmark:commonmark-ext-gfm-tables:${libs.versions.commonmark.get()}")
     implementation(libs.bundles.jackson)
+    implementation(libs.aircompressor)
 
     testImplementation(libs.junit.jupiter)
     testImplementation(libs.assertj.core)

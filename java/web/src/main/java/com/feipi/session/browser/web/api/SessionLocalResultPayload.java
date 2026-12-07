@@ -2,6 +2,7 @@ package com.feipi.session.browser.web.api;
 
 import com.feipi.session.browser.application.sessiondetail.PayloadLookup;
 import com.feipi.session.browser.application.sessiondetail.SessionContentReader;
+import com.feipi.session.browser.index.api.query.ContentRoundIndex;
 import com.feipi.session.browser.query.api.SensitiveFieldPolicy;
 import com.feipi.session.browser.web.IndexSnapshotGuard;
 import com.feipi.session.browser.web.api.SessionApiService.SessionApiContext;
@@ -14,7 +15,16 @@ import java.util.List;
 final class SessionLocalResultPayload {
   private SessionLocalResultPayload() {}
 
-  static void send(Context ctx, SessionApiContext session, String payload) throws IOException {
+  /** 使用当前 API 数据范围为显式结果视图编码载荷。 */
+  @FunctionalInterface
+  interface PayloadEncoder {
+    ApiResponses.PayloadResponse encode(
+        SessionApiContext session, PayloadLookup.PayloadEntry entry, ContentRoundIndex roundIndex)
+        throws IOException;
+  }
+
+  static void send(Context ctx, SessionApiContext session, String payload, PayloadEncoder encode)
+      throws IOException {
     ctx.header("Cache-Control", "no-store");
     try {
       int limit = limit(ctx.queryParam("limit"));
@@ -41,7 +51,8 @@ final class SessionLocalResultPayload {
               base,
               (frozen == null ? "import" : frozen) + "|" + session.detail().cacheKey(),
               session.detail().visibility().getValue(),
-              limit);
+              limit,
+              encode);
       String occurrence = ctx.queryParam("occurrence");
       String target = ctx.queryParam("target");
       if (occurrence != null && target != null
@@ -75,9 +86,15 @@ final class SessionLocalResultPayload {
    * @param generation 当前冻结发布代与内容代
    * @param visibility 当前正文可见性策略
    * @param limit 当前手动窗口大小
+   * @param encode 当前范围的载荷编码器
    */
   private record Operation(
-      SessionApiContext session, String base, String generation, String visibility, int limit) {
+      SessionApiContext session,
+      String base,
+      String generation,
+      String visibility,
+      int limit,
+      PayloadEncoder encode) {
     private String scope(String kind, String payload, String occurrence) {
       var value = new StringBuilder();
       for (String part :
@@ -176,7 +193,7 @@ final class SessionLocalResultPayload {
       }
       ctx.json(
           new ApiResponses.LocalResultPayloadResponse(
-              SessionApiHandler.payloadResponse(session, entry.get(), reader.roundIndex()),
+              encode.encode(session, entry.get(), reader.roundIndex()),
               new ApiResponses.LocalResultPage(
                   List.copyOf(items),
                   page.offset(),
