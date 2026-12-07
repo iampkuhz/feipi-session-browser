@@ -89,6 +89,7 @@ Gate SHALL 使用 Harness 选定的同一个 Python 解释器；开发依赖缺�
 - **When** 运行 Gate
 - **Then** Gate SHALL 选择仓库批准的项目 Python 或 `uv run --frozen`
 - **And** 缺失能力 SHALL 返回带 reason code 的 FAIL，不得伪造 PASS
+- **And** 所有候选 Python 均不可用时，Gate SHALL 输出候选来源、就绪状态和锁定依赖的安装命令，不输出候选解释器路径
 
 ### Requirement: 复用当前 Agent 原生委派
 
