@@ -599,7 +599,7 @@ public final class PayloadCallContentExtractor {
   /** 从 catalog 条目中提取文本。 */
   static String catalogEntryText(SourceUnitCatalogEntry entry) {
     Optional<String> text = entry.text();
-    if (text.isPresent() && !text.get().isEmpty()) {
+    if (text.isPresent() && (!text.get().isEmpty() || isToolResult(entry.unitType()))) {
       return text.get();
     }
     Object payload = entry.payload();

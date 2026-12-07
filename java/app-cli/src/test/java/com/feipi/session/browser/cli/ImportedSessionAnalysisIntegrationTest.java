@@ -8,6 +8,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.feipi.session.browser.application.imports.ImportedSessionUseCase;
 import com.feipi.session.browser.application.sessiondetail.PayloadCallContentExtractor;
 import com.feipi.session.browser.application.sessiondetail.PayloadLookup;
+import com.feipi.session.browser.application.sessiondetail.SessionContentReader;
 import com.feipi.session.browser.application.sessiondetail.ToolInputContents;
 import com.feipi.session.browser.domain.normalized.NormalizedAgent;
 import com.feipi.session.browser.domain.normalized.NormalizedCallUsage;
@@ -23,10 +24,55 @@ import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 /** 使用真实三来源解析器证明导入保留计量、正文、工具及完整 payload。所有数据均为合成。 */
 class ImportedSessionAnalysisIntegrationTest {
+
+  @ParameterizedTest
+  @EnumSource(
+      value = NormalizedAgent.class,
+      names = {"CLAUDE_CODE", "QODER"})
+  void retainsRepeatedAndEmptyToolResultsAtEndOfFile(NormalizedAgent source) throws Exception {
+    String nextAssistant =
+        """
+        {"type":"assistant","sessionId":"shared-session","timestamp":"2026-01-01T00:00:03Z","message":{"id":"msg-2","role":"assistant","model":"synthetic-model","content":[{"type":"text","text":"follow-up"}],"usage":{"input_tokens":12,"output_tokens":5}}}
+        """;
+    String eof =
+        """
+        {"type":"user","sessionId":"shared-session","timestamp":"2026-01-01T00:00:04Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tool-1","content":"synthetic output"},{"type":"tool_result","tool_use_id":"tool-1","content":""}]}}
+        """;
+    String transcript = messageTranscript() + "\n" + nextAssistant + eof;
+    try (var service = service()) {
+      var artifact = service.create(input(transcript), "occurrences.jsonl", source).artifact();
+      var reader = new SessionContentReader(NormalizedSessionContent.fromArtifact(artifact), 1);
+      var results = reader.localResults("tool:result:tool-1", PayloadVisibility.STANDARD);
+      assertThat(results.occurrences())
+          .extracting(item -> item.content().text())
+          .containsExactly("synthetic output", "synthetic output", "");
+      assertThat(results.occurrences())
+          .extracting(PayloadLookup.LocalResultOccurrence::occurrenceId)
+          .doesNotHaveDuplicates();
+      assertThat(results.occurrences())
+          .extracting(item -> item.content().state())
+          .containsOnly("available");
+      var first = results.occurrences().getFirst();
+      var relation = reader.localResultRelations(first.occurrenceId(), 0, 20, null);
+      assertThat(relation.targets()).hasSize(1);
+      var target = relation.targets().getFirst();
+      var request =
+          reader.localResults(
+              target.requestPayloadId(), 0, 20, target.target(), PayloadVisibility.STANDARD);
+      assertThat(request.references())
+          .extracting(PayloadLookup.InputResultReference::occurrenceId)
+          .containsExactly(first.occurrenceId());
+      for (var tail : results.occurrences().subList(1, 3)) {
+        assertThat(reader.localResultRelations(tail.occurrenceId(), 0, 20, null).targets())
+            .isEmpty();
+      }
+    }
+  }
 
   @Test
   void workspaceMetadataIsValidatedButDoesNotReachAnalysisOrPayloads() throws Exception {

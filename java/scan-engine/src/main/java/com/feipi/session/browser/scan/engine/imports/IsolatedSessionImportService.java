@@ -202,6 +202,7 @@ public final class IsolatedSessionImportService implements SessionImportPort {
                   "仅分析上传的单个文件；未读取本机邻居、子会话或 sidecar，外部上下文可能缺失。")));
       var catalog = new LinkedHashMap<>(ImportPayloadCatalog.read(file, logicalPath));
       ImportPayloadCatalog.mergeObserved(catalog, artifact.sourceUnitCatalog(), logicalPath);
+      ImportPayloadCatalog.mergeResults(catalog, artifact.sourceUnitCatalog(), logicalPath);
       var calls =
           source == NormalizedAgent.CODEX
               ? ImportToolDeclarations.bind(
