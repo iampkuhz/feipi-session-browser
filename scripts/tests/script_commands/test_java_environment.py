@@ -166,7 +166,8 @@ def _minimal_env(tmp_path: Path) -> dict[str, str]:
 # === 显式 JAVA_HOME ===
 
 
-def test_explicit_valid_java_home_is_respected(tmp_path: Path) -> None:
+@pytest.mark.parametrize('cdpath', [None, '.'], ids=['default', 'with-cdpath'])
+def test_explicit_valid_java_home_is_respected(tmp_path: Path, cdpath: str | None) -> None:
     project = tmp_path / 'project'
     _create_minimal_project(project)
     _isolate_script(project, tmp_path)
@@ -174,9 +175,11 @@ def test_explicit_valid_java_home_is_respected(tmp_path: Path) -> None:
     _create_fake_jdk(jdk)
     env = _minimal_env(tmp_path)
     env['JAVA_HOME'] = str(jdk)
+    if cdpath is not None:
+        env['CDPATH'] = cdpath
 
     result = _run_script(
-        project / 'scripts' / 'session-browser.sh',
+        Path('scripts/session-browser.sh'),
         'serve',
         env=env,
         cwd=project,

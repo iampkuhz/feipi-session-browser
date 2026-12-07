@@ -3,7 +3,7 @@
 
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+SCRIPT_DIR="$(CDPATH= cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 JAVA_LAUNCHER="$PROJECT_DIR/java/app-cli/build/install/app-cli/bin/app-cli"
 . "$SCRIPT_DIR/harness/java_env.sh"
