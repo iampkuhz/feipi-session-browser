@@ -70,6 +70,7 @@ python3 scripts/gates/cli.py health --format json
 
 启动重步骤前，所选 Java 构建校验 JDK 25 的 `jmods/java.base.jmod`；
 所选浏览器验证锁定的 headless Chromium 能启动，且临时目录可写并有至少 2 GiB 可用。
+项目 Python 未就绪时，Gate 在终态前显示候选来源、就绪状态和锁定依赖的安装命令，使用命令后重跑原检查。
 前置失败不代表任何已选测试通过，不自动重跑断言或清理既有产物。
 
 ## 状态、进度与证据

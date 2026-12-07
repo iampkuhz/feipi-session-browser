@@ -45,6 +45,7 @@ from scripts.gates.presentation import (  # noqa: E402
     render_terminal_event,
 )
 from scripts.gates.presentation.receipt_inspection import render_receipt_inspection  # noqa: E402
+from scripts.harness.python_env import ProjectPythonNotReadyError  # noqa: E402
 
 _FORMATS = ('human', 'json')
 
@@ -200,6 +201,8 @@ def main(argv: list[str] | None = None) -> int:
         print('DONE status=FAIL reason=interrupted', file=sys.stderr)
         return 130
     except (OSError, RuntimeError, ValueError) as exc:
+        if isinstance(exc, ProjectPythonNotReadyError):
+            print(exc.render(), file=sys.stderr)
         print(
             f'DONE status=FAIL reason=input-or-runtime-unavailable detail={type(exc).__name__}:{exc}',
             file=sys.stderr,
