@@ -13,6 +13,11 @@ from scripts.gates import cli
 from scripts.gates.execution import command_adapter
 from scripts.gates.execution.process_supervisor import ProcessObservation
 from scripts.gates.planning.plan_compiler import CommandInvocation
+from scripts.harness.python_env import (
+    DEV_SYNC_COMMAND,
+    ProjectPythonNotReadyError,
+    PythonCandidateCheck,
+)
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -61,6 +66,28 @@ def test_explain_points_to_the_registered_check_implementation(capsys) -> None:
     assert steps[1]['implementation'] == implementation
     assert cli.main(arguments) == 0
     assert f'check=agent.documentation implementation={implementation}' in capsys.readouterr().out
+
+
+def test_run_reports_project_python_bootstrap_instructions(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    _init_repo(tmp_path)
+    monkeypatch.chdir(tmp_path)
+
+    def unavailable(repo_root: Path) -> str:
+        raise ProjectPythonNotReadyError(
+            repo_root, [PythonCandidateCheck('project-venv', 'missing')]
+        )
+
+    monkeypatch.setattr(command_adapter, '_project_python', unavailable)
+
+    assert cli.main(['run', '--mode', 'full', '--gate', 'agentConfigurationPolicy']) == 2
+    stderr = capsys.readouterr().err
+    assert f'remediation: {DEV_SYNC_COMMAND}' in stderr
+    assert '"source":"project-venv","status":"missing"' in stderr
+    assert stderr.splitlines()[-1].startswith(
+        'DONE status=FAIL reason=input-or-runtime-unavailable'
+    )
 
 
 @pytest.mark.usefixtures('synthetic_project_python')
