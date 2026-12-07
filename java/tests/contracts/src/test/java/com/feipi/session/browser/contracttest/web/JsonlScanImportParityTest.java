@@ -7,6 +7,7 @@ import com.feipi.session.browser.application.imports.ImportedSessionUseCase;
 import com.feipi.session.browser.application.sessiondetail.SessionContentReader;
 import com.feipi.session.browser.contracttest.support.ContractTestComposition;
 import com.feipi.session.browser.domain.normalized.NormalizedAgent;
+import com.feipi.session.browser.domain.normalized.NormalizedCallUsage;
 import com.feipi.session.browser.domain.normalized.NormalizedSessionContent;
 import com.feipi.session.browser.index.store.sqlite.connection.IndexConnection;
 import com.feipi.session.browser.index.store.sqlite.connection.PragmaConfig;
@@ -16,6 +17,7 @@ import com.feipi.session.browser.query.api.PayloadVisibility;
 import com.feipi.session.browser.scan.engine.FullScanEngine;
 import com.feipi.session.browser.scan.engine.ScanConfig;
 import com.feipi.session.browser.scan.engine.imports.IsolatedSessionImportService;
+import com.feipi.session.browser.source.spi.SourceResult;
 import com.feipi.session.browser.testsupport.sqlite.SqliteTestHelper;
 import com.feipi.session.browser.web.WebCompositionRoot;
 import com.feipi.session.browser.web.WebConfig;
@@ -43,16 +45,22 @@ class JsonlScanImportParityTest {
         "codex_tools",
         "qoder",
         "qoder_wrapped",
+        "qoder_usage_revision",
+        "qoder_usage_zero",
+        "qoder_multi_model",
         "claude_code_pending",
         "codex_pending",
         "qoder_pending"
       })
   void sameFileRetainsFactsAndReadablePayloadAcrossEntrypoints(String scenario) throws Exception {
     boolean pending = scenario.endsWith("_pending");
+    boolean usageRevision = scenario.equals("qoder_usage_revision");
+    boolean usageZero = scenario.equals("qoder_usage_zero");
+    boolean multiModel = scenario.equals("qoder_multi_model");
     String agent =
         scenario.startsWith("codex_")
             ? "codex"
-            : scenario.replace("_pending", "").replace("_wrapped", "");
+            : scenario.startsWith("qoder_") ? "qoder" : scenario.replace("_pending", "");
     Path root = directory.resolve("source");
     var adapter =
         ScannedSessionContentContractTest.writeSource(
@@ -60,6 +68,19 @@ class JsonlScanImportParityTest {
     var candidate = adapter.discover(root).orderedItems().getFirst();
     Path sourceFile = Path.of(candidate.fingerprint().locator());
     String transcript = Files.readString(sourceFile);
+    if (usageRevision || usageZero || multiModel) {
+      String responses = multiModel ? QODER_MULTI_MODEL : QODER_USAGE_REVISION;
+      if (usageZero) {
+        responses =
+            responses
+                .replace("\"stop_reason\":\"tool_use\",", "")
+                .replace(
+                    "\"input_tokens\":100,\"cache_read_input_tokens\":90,\"cache_creation_input_tokens\":10,\"output_tokens\":20",
+                    "\"cache_read_input_tokens\":0")
+                .replace("{\"type\":\"user\"", QODER_UNMETERED_FRAGMENT + "{\"type\":\"user\"");
+      }
+      transcript = transcript.lines().findFirst().orElseThrow() + "\n" + responses;
+    }
     if (agent.equals("qoder") && (pending || scenario.endsWith("_wrapped"))) {
       transcript =
           transcript
@@ -74,6 +95,22 @@ class JsonlScanImportParityTest {
           "{\"type\":\"runtime-config\",\"content\":\"synthetic ignored config\"}\n" + transcript;
     }
     Files.writeString(sourceFile, transcript);
+    if (usageRevision) {
+      try (var parsed =
+          (SourceResult.Success)
+              adapter.parse(adapter.discover(root).orderedItems().getFirst(), null)) {
+        assertThat(
+                parsed.records().stream().filter(record -> record.eventType().equals("assistant")))
+            .extracting(
+                record ->
+                    List.of(
+                        record.usage().inputTokens(),
+                        record.usage().cacheReadInputTokens(),
+                        record.usage().cacheCreationInputTokens(),
+                        record.usage().outputTokens()))
+            .containsExactly(List.of(100L, 120L, 1L, 2L), List.of(100L, 90L, 10L, 20L));
+      }
+    }
     var source = NormalizedAgent.fromValue(agent);
     try (var imports = new IsolatedSessionImportService(ignored -> adapter)) {
       var imported = imports.create(Files.newInputStream(sourceFile), "synthetic.jsonl", source);
@@ -106,6 +143,54 @@ class JsonlScanImportParityTest {
           }
           var scanned = NormalizedArtifactLoader.open(Path.of(rows.getString("path")));
           var compact = scanned.toArtifact();
+          if (usageRevision || usageZero) {
+            assertThat(compact.calls()).hasSize(1);
+            assertThat(compact.calls().getFirst().usage())
+                .isEqualTo(
+                    usageRevision
+                        ? new NormalizedCallUsage(100, 90, 10, 20, 220)
+                        : NormalizedCallUsage.empty());
+            assertThat(compact.calls().getFirst().usageSource())
+                .containsEntry("usageSnapshotEventIndex", "3")
+                .containsEntry("cacheReadTokenPrecision", "provider_reported")
+                .containsEntry(
+                    "cacheWriteTokenPrecision", usageZero ? "unavailable" : "provider_reported");
+            var importedUsage = imported.artifact().calls().getFirst().usageSource();
+            assertThat(importedUsage)
+                .containsEntry("usageSnapshotEventIndex", "2")
+                .containsEntry("cacheReadTokenPrecision", "provider_reported")
+                .containsEntry(
+                    "cacheWriteTokenPrecision", usageZero ? "unavailable" : "provider_reported");
+            assertThat(imported.artifact().sourceUnitCatalog().values())
+                .anySatisfy(
+                    entry -> {
+                      assertThat(entry.unitKey()).endsWith("#raw[2]");
+                      assertThat(entry.payload().toString()).contains("Synthetic final fragment");
+                    });
+            assertThat(compact.calls().getFirst().response().toolCallIds())
+                .containsExactly("tool-revision");
+            assertThat(compact.toolExecutions())
+                .singleElement()
+                .satisfies(
+                    tool -> {
+                      assertThat(tool.declaredByCallId())
+                          .isEqualTo(compact.calls().getFirst().callId());
+                      assertThat(tool.resultConsumedByCallId()).isEmpty();
+                    });
+            assertThat(rows.getLong("total_tokens")).isEqualTo(usageRevision ? 220 : 0);
+          }
+          if (multiModel) {
+            assertThat(compact.calls())
+                .extracting(call -> call.model())
+                .containsExactly("synthetic-model-a", "synthetic-model-b");
+            assertThat(imported.artifact().calls())
+                .extracting(call -> call.model())
+                .containsExactly("synthetic-model-a", "synthetic-model-b");
+            assertThat(compact.calls())
+                .extracting(call -> call.usage().total())
+                .containsExactly(23L, 31L);
+            assertThat(rows.getLong("total_tokens")).isEqualTo(54);
+          }
           assertThat(compact.calls()).hasSameSizeAs(imported.artifact().calls());
           assertThat(compact.calls().stream().map(call -> call.usage()).toList())
               .containsExactlyElementsOf(
@@ -141,6 +226,26 @@ class JsonlScanImportParityTest {
           for (var reader : List.of(scanReader, importReader)) {
             var payload = reader.payload("round:req:1", PayloadVisibility.STANDARD).orElseThrow();
             assertThat(payload.content()).contains("Synthetic scan content question");
+            if (usageRevision || usageZero) {
+              assertThat(
+                      reader
+                          .payload("round:resp:1", PayloadVisibility.FULL)
+                          .orElseThrow()
+                          .content())
+                  .contains("Synthetic first fragment", "Synthetic final fragment");
+              assertThat(
+                      reader
+                          .payload("tool:input:tool-revision", PayloadVisibility.FULL)
+                          .orElseThrow()
+                          .content())
+                  .contains("/synthetic/revision.txt");
+              assertThat(
+                      reader
+                          .payload("tool:result:tool-revision", PayloadVisibility.FULL)
+                          .orElseThrow()
+                          .content())
+                  .isEqualTo("Synthetic revision result");
+            }
             if (scenario.equals("codex_dual")) {
               assertThat(payload.content()).containsOnlyOnce("Synthetic scan content question");
               assertThat(
@@ -212,6 +317,13 @@ class JsonlScanImportParityTest {
                 var response = client.get(base + "/rounds");
                 assertThat(response.code()).isEqualTo(200);
                 var round = JSON.readTree(response.body().string()).at("/rounds/0");
+                if (usageRevision || usageZero) {
+                  assertThat(round.path("callCount").asInt()).isEqualTo(1);
+                  assertThat(round.at("/tokens/provenance/cacheRead").asText())
+                      .isEqualTo("provider_reported");
+                  assertThat(round.at("/tokens/provenance/cacheWrite").asText())
+                      .isEqualTo(usageZero ? "unavailable" : "provider_reported");
+                }
                 if (pending) {
                   assertThat(round.path("callCount").asInt()).isZero();
                   assertThat(round.at("/parity/observedInputAvailable").asBoolean()).isTrue();
@@ -243,4 +355,22 @@ class JsonlScanImportParityTest {
       }
     }
   }
+
+  private static final String QODER_USAGE_REVISION =
+      """
+      {"type":"assistant","message":{"id":"response-a","model":"synthetic-model","content":[{"type":"text","text":"Synthetic first fragment"}],"usage":{"input_tokens":100,"cache_read_input_tokens":120,"cache_creation_input_tokens":1,"output_tokens":2}}}
+      {"type":"assistant","message":{"id":"response-a","model":"synthetic-model","stop_reason":"tool_use","content":[{"type":"text","text":"Synthetic final fragment"},{"type":"tool_use","id":"tool-revision","name":"Read","input":{"path":"/synthetic/revision.txt"}}],"usage":{"input_tokens":100,"cache_read_input_tokens":90,"cache_creation_input_tokens":10,"output_tokens":20}}}
+      {"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tool-revision","content":"Synthetic revision result"}]}}
+      """;
+
+  private static final String QODER_MULTI_MODEL =
+      """
+      {"type":"assistant","message":{"id":"attempt-a","model":"synthetic-model-a","stop_reason":"end_turn","content":"Synthetic first model response","usage":{"input_tokens":20,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":3}}}
+      {"type":"assistant","message":{"id":"attempt-b","model":"synthetic-model-b","stop_reason":"end_turn","content":"Synthetic retry model response","usage":{"input_tokens":30,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":1}}}
+      """;
+
+  private static final String QODER_UNMETERED_FRAGMENT =
+      """
+      {"type":"assistant","message":{"id":"response-a","stop_reason":"tool_use","content":"Synthetic fragment without usage"}}
+      """;
 }

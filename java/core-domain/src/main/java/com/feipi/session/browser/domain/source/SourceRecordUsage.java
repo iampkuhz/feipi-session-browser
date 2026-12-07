@@ -77,6 +77,16 @@ public record SourceRecordUsage(
     return new SourceRecordUsage(0, 0, 0, 0);
   }
 
+  /** 显式上报零也有计量；旧记录的非零分量可用但没有精度证据。 */
+  public boolean hasMeasurement() {
+    return inputTokens > 0
+        || cacheReadInputTokens > 0
+        || cacheCreationInputTokens > 0
+        || outputTokens > 0
+        || provenance.containsValue("provider_reported")
+        || provenance.containsValue("estimated");
+  }
+
   /**
    * 返回总 token 数。
    *

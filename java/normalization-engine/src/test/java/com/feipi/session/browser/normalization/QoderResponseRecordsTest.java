@@ -286,8 +286,8 @@ class QoderResponseRecordsTest {
   }
 
   @Test
-  @DisplayName("usage 取分量最大值，不叠加")
-  void usageTakesComponentMax() {
+  @DisplayName("usage 保留最后一份快照的四个分量")
+  void usageUsesLatestSnapshot() {
     var first =
         new SourceRecord(
             "loc",
@@ -297,7 +297,7 @@ class QoderResponseRecordsTest {
             Optional.empty(),
             Optional.empty(),
             Optional.of("msg-1"),
-            new SourceRecordUsage(0, 0, 0, 0),
+            new SourceRecordUsage(200, 120, 1, 2),
             List.of(),
             Optional.empty(),
             Optional.empty(),
