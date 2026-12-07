@@ -1542,7 +1542,7 @@ public final class CodexSourceAdapter implements SourceAdapter {
       JsonNode response = events.get(offset == 0 ? responseUser : responseAssistant);
       String content = eventMessageContent(event);
       if (content.isBlank()
-          || !content.equals(responseText(response.path("payload").get("content")))) {
+          || !content.equals(responseMessageText(response, offset == 0 ? "user" : "assistant"))) {
         return false;
       }
       String eventTurn = messageTurnId(event);
@@ -1582,9 +1582,7 @@ public final class CodexSourceAdapter implements SourceAdapter {
       if (eventUser || responseUser) {
         String representation = eventUser ? "event_msg" : CodexConstants.EVENT_TYPE_RESPONSE_ITEM;
         String content =
-            eventUser
-                ? eventMessageContent(event)
-                : responseText(event.path("payload").get("content"));
+            eventUser ? eventMessageContent(event) : responseMessageText(event, "user");
         boolean mirror =
             !pendingRepresentation.isEmpty()
                 && !pendingRepresentation.equals(representation)
@@ -1593,7 +1591,7 @@ public final class CodexSourceAdapter implements SourceAdapter {
                 && content.equals(
                     "event_msg".equals(pendingRepresentation)
                         ? eventMessageContent(events.get(pendingOrdinal))
-                        : responseText(events.get(pendingOrdinal).path("payload").get("content")));
+                        : responseMessageText(events.get(pendingOrdinal), "user"));
         if (!mirror) {
           segment++;
         }
@@ -1627,7 +1625,7 @@ public final class CodexSourceAdapter implements SourceAdapter {
     for (int index = 0; index < records.size(); index++) {
       JsonNode event = events.get(records.get(index).eventIndex());
       if (isResponseMessage(event, role)) {
-        String content = responseText(event.path("payload").get("content"));
+        String content = responseMessageText(event, role);
         if (!content.isBlank()) {
           bodies.add(segments[index], records.get(index).eventIndex(), content);
         }
@@ -1639,7 +1637,7 @@ public final class CodexSourceAdapter implements SourceAdapter {
           bodies.contains(
               segments[index],
               eventMessageContent(events.get(records.get(index).eventIndex())),
-              ordinal -> responseText(events.get(ordinal).path("payload").get("content")));
+              ordinal -> responseMessageText(events.get(ordinal), role));
     }
     return authoritative;
   }
@@ -1662,7 +1660,15 @@ public final class CodexSourceAdapter implements SourceAdapter {
     JsonNode payload = event.path("payload");
     return CodexConstants.EVENT_TYPE_RESPONSE_ITEM.equals(extractEventType(event))
         && "message".equals(text(payload, "type"))
-        && role.equals(text(payload, "role"));
+        && role.equals(text(payload, "role"))
+        && (!"user".equals(role) || CodexUserMessage.hasConversationalInput(payload));
+  }
+
+  private static String responseMessageText(JsonNode event, String role) {
+    JsonNode payload = event.path("payload");
+    return "user".equals(role)
+        ? CodexUserMessage.conversationalText(payload)
+        : responseText(payload.get("content"));
   }
 
   private static boolean hasResponseUsage(JsonNode event) {
@@ -2246,7 +2252,7 @@ public final class CodexSourceAdapter implements SourceAdapter {
     }
     if ("message".equals(payloadType)) {
       String role = text(payload, "role");
-      if ("user".equals(role)) {
+      if ("user".equals(role) && CodexUserMessage.hasConversationalInput(payload)) {
         return new SourceRecord(
                 recordLocator,
                 eventIndex,
@@ -2261,7 +2267,7 @@ public final class CodexSourceAdapter implements SourceAdapter {
                 Optional.empty(),
                 Optional.empty(),
                 SourceRecordRelation.empty(),
-                responseText(payload.get("content")))
+                CodexUserMessage.conversationalText(payload))
             .withMessageRole(Optional.of(role));
       }
       if ("assistant".equals(role)) {

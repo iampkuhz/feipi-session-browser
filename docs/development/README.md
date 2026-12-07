@@ -114,6 +114,8 @@ Git、模拟 Node 子进程和浏览器同时变慢时，按 [Gate 执行环境�
 
 `session-browser.sh` 只直接处理 `deps` 和 `test`；`serve` 启动前先执行 `:java:app-cli:installDist` 的 Gradle 增量构建（不运行测试），并由 Java CLI 安全替换同端口且可识别的旧 serve 进程，其他子命令原样转发给 Java CLI。详细工程规则见 [AGENTS.md](../../AGENTS.md)，脚本说明见 [scripts/README.md](../../scripts/README.md)。
 
+源码入口读取 Gradle 的可变分发目录。需要继续开发、跑 Gate 或重新构建时，不要把它作为持续运行的日常实例；并行构建会改写已启动 JVM 正在读取的 JAR。日常使用按[本机安装](../release/README.md#安装与重建索引)在稳定安装目录启动 `bin/run serve`，默认索引与会话源不变。
+
 修改启动链时，用 `scanCommandSmoke` 检查真实启动：它通过公开 `serve --port 0` 消费合成会话源、临时索引与终端返回的地址，不需要手工构建 launcher 或指定固定端口。
 
 Python 项目配置和 pre-commit 配置集中在 `scripts/`；从仓库根安装或运行 hooks 时必须显式指定配置：

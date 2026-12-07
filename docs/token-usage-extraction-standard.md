@@ -10,7 +10,7 @@
 
 | 字段 | 标准含义 | 标准公式 |
 |---|---|---|
-| `Fresh` | UI tokenbar 的互斥新输入分段 | Anthropic/Qoder 直接用 provider input；OpenAI/Codex 使用 `input_tokens - cached_input_tokens` |
+| `Fresh` | UI tokenbar 的互斥新输入分段 | 只从 provider input 扣除已包含在其中的缓存分段 |
 | `Cache Read` | provider 报告的缓存读取输入 token | provider cache read 字段 |
 | `Cache Write` | provider 报告的缓存写入输入 token | provider cache creation/write 字段；未报告为 `0` 或 unavailable |
 | `Output` | 按 provider 口径归一的输出用量，不等于可见正文 | 具体看下表。Codex 保留已包含推理的输出；已上报的推理数作为子项，不重复计入 |
@@ -23,7 +23,8 @@
 | Agent/API | Fresh | Cache Read | Cache Write | Output |
 |---|---|---|---|---|
 | Claude Code / Anthropic-like | `input_tokens` | `cache_read_input_tokens` | `cache_creation_input_tokens` | `output_tokens` |
-| Codex / OpenAI Responses | `input_tokens - cached_input_tokens` | `cached_input_tokens` 或 `input_tokens_details.cached_tokens` | unavailable | `output_tokens` |
+| Codex 新版 `token_usage_record` | `input_tokens - cached_input_tokens - cache_write_input_tokens` | `cached_input_tokens` | `cache_write_input_tokens`，未报告时不可用 | `output_tokens`，含服务商已计入的推理 |
+| Codex 旧版累计记录 / OpenAI Responses | 输入中已包含缓存读取时使用 `input_tokens - cached_input_tokens` | `cached_input_tokens` 或 `input_tokens_details.cached_tokens` | 只使用来源明确上报的写入用量 | `output_tokens` |
 | OpenAI Chat | `prompt_tokens - prompt_tokens_details.cached_tokens` | `prompt_tokens_details.cached_tokens` | unavailable | `completion_tokens - reasoning_tokens` |
 | Qoder Anthropic-like | `input_tokens` | `cache_read_input_tokens` | `cache_creation_input_tokens` | `output_tokens` |
 | Qoder OpenAI-like / SQLite | `input_tokens` 或 `prompt_tokens` | `cached_tokens` | unavailable | `output_tokens` / `completion_tokens` |

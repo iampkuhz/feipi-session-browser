@@ -43,7 +43,7 @@ Token Glossary 是轻量术语说明页，解释 token 口径、派生指标、p
 
 ### Derived Metrics
 
-- 固定覆盖 `Cache Read Ratio`、`Cache Write Ratio`、`Output/Input Ratio`、`Tools / Round`、`Tokens / Round`、`Tokens / Minute`、`Failed / Session`。
+- 固定覆盖 `Cache Read Ratio`、`Cache Write Ratio`、`Output/Input Ratio`、`Tools / Round`、`Tokens / Round`、`Tokens / Minute`、`Failed / Session`、`Tool Failure Rate`。后两项分母分别为会话数和已观测的工具调用数。
 - 每个公式必须与产品聚合口径一致。
 - Interpretation 必须用中文说明该指标在 Dashboard、Sessions、Session Detail 中的使用位置。
 - 示例行固定包含 `Cache Read Ratio`、`Cache Read / Input-side Component Total`、`cache reuse health`。
@@ -52,6 +52,7 @@ Token Glossary 是轻量术语说明页，解释 token 口径、派生指标、p
 
 - 固定覆盖 Anthropic、qwen Anthropic compatible、OpenAI、Codex、Qoder。
 - 每行必须说明 Fresh、Cache Read、Cache Write、Output 的来源字段。
+- Codex 新版请求输入扣除其中的缓存读取、写入后才是 Fresh。Output 来自 `output_tokens`，保留已计入的推理；`tokens_used` 不能当作输出量。
 - provider 未上报字段时使用 `Not reported`，不得留空；原始字段名保留英文。
 - 示例行固定包含 `Anthropic`、`Claude 4`、`input_tokens`、`cache_read_input_tokens`、`cache_creation_input_tokens`、`output_tokens`，并在说明文本中解释这些字段映射到 Fresh、Cache Read、Cache Write、Output。
 

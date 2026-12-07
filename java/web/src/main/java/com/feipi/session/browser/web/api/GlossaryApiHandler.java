@@ -12,7 +12,20 @@ public final class GlossaryApiHandler {
 
   private static final List<GlossaryTermDto> TOKEN_TYPES =
       List.of(
-          term("fresh", "Fresh", "互斥的新输入组件。", "Provider input - cache read", "input_tokens"),
+          term(
+              "fresh",
+              "Fresh",
+              "互斥的新输入。只扣除已包含在来源输入中的缓存分段。",
+              "Provider Request Input - included cache components",
+              "input_tokens",
+              "prompt_tokens"),
+          term(
+              "provider_request_input",
+              "Provider Request Input",
+              "服务商报告的请求输入；是独立口径，不再叠加进总量。",
+              "",
+              "input_tokens",
+              "prompt_tokens"),
           term(
               "cache_read",
               "Cache Read",
@@ -25,7 +38,12 @@ public final class GlossaryApiHandler {
               "写入 provider prompt cache 的输入 token。",
               "cache_write_input_tokens",
               "cache_creation_input_tokens"),
-          term("output", "Output", "模型可见输出 token。", "output_tokens", "completion_tokens"),
+          term(
+              "output",
+              "Output",
+              "按服务商口径归一的输出用量。Codex 的输出包含已计入的推理，不等于可见正文。",
+              "output_tokens",
+              "completion_tokens"),
           term(
               "input_side_total",
               "Input-side Component Total",
@@ -34,7 +52,7 @@ public final class GlossaryApiHandler {
           term(
               "total_tokens",
               "Total Tokens",
-              "输入侧组件合计加可见输出。",
+              "输入侧组件合计加归一化输出用量。",
               "Fresh + Cache Read + Cache Write + Output"));
 
   private static final List<GlossaryTermDto> DERIVED_METRICS =
@@ -60,8 +78,13 @@ public final class GlossaryApiHandler {
           term(
               "failed_per_session",
               "Failed / Session",
-              "衡量工具失败密度。",
-              "failed_tool_count / sessions"));
+              "每个会话的外层工具失败数，不是失败率。",
+              "failed_tool_count / sessions"),
+          term(
+              "tool_failure_rate",
+              "Tool Failure Rate",
+              "Dashboard 的失败工具数除以已观测的工具调用数；无有效分母不显示为 0%。",
+              "failed_tool_count / tool_calls"));
 
   private static final List<GlossaryTermDto> PROVIDER_MAPPING =
       List.of(
@@ -77,7 +100,7 @@ public final class GlossaryApiHandler {
           term(
               "openai",
               "OpenAI Responses",
-              "使用 prompt/completion details 推导 cache 与 visible output。",
+              "Responses 使用 output_tokens；Chat 兼容字段按对应来源口径归一。",
               "",
               "prompt_tokens",
               "cached_tokens",
@@ -86,10 +109,13 @@ public final class GlossaryApiHandler {
           term(
               "codex",
               "Codex",
-              "优先使用 cached_input_tokens 与 provider 输出字段。",
+              "新版 usage 的输入包含缓存读取和写入；Output 保留已计入的推理。tokens_used 不是输出用量。",
               "",
+              "input_tokens",
               "cached_input_tokens",
-              "output_tokens"),
+              "cache_write_input_tokens",
+              "output_tokens",
+              "reasoning_output_tokens"),
           term(
               "qoder",
               "Qoder",
@@ -104,7 +130,7 @@ public final class GlossaryApiHandler {
           term("trace_id", "Trace ID", "跨来源关联一次调用链。", "trace_id"),
           term("turn_id", "Turn ID", "合并同 provider turn 的调用。", "turn_id"),
           term("tool_call_id", "Tool Call ID", "关联工具声明与结果。", "tool_call_id"),
-          term("failure", "Failure", "工具执行失败信号。", "failed_tool_count"),
+          term("failure", "Failure", "外层工具失败；Session Detail 另行标明子命令异常。", "failed_tool_count"),
           term("subagent", "Subagent", "子 agent 调用及父调用归因。", "parent_call_id"),
           term(
               "payload_visibility",

@@ -64,6 +64,46 @@ class ToolInputPreviewTest {
   }
 
   @Test
+  void roundHintsKeepOnlyRecognizedActionsAndDoNotCopyScriptsOrArguments() {
+    assertThat(hint("Bash", "{\"cmd\":\"git status /synthetic/private.file\"}"))
+        .isEqualTo("git status");
+    assertThat(
+            hint(
+                "exec",
+                "// @exec: {\"yield_time_ms\": 1000}\n"
+                    + "text(await tools.exec_command({cmd: 'rg needle /synthetic/private.file'}));"))
+        .isEqualTo("rg");
+    assertThat(
+            hint(
+                "exec",
+                "text((await tools.exec_command({cmd: 'cat /synthetic/private.file'})).output);"))
+        .isEqualTo("cat");
+    assertThat(
+            hint(
+                "exec",
+                "text((await tools.exec_command({cmd: '  set -eu; LANG=C /usr/bin/git status /synthetic/private.file'})).output);"))
+        .isEqualTo("git status");
+    assertThat(hint("exec", "text(\"await tools.exec_command({cmd: 'rg a'});\")")).isEmpty();
+    assertThat(hint("exec", "text((await tools.exec_command({cmd: path + ' cat'})).output);"))
+        .isEmpty();
+    assertThat(
+            hint(
+                "exec",
+                "text((await tools.exec_command({cmd: 'unknown_binary /synthetic/private.file'})).output);"))
+        .isEqualTo("声明 Shell 命令");
+    assertThat(hint("Bash", "${tool}/cat /synthetic/private.file")).isEmpty();
+    assertThat(hint("Bash", "cat$SUFFIX /synthetic/private.file")).isEmpty();
+    assertThat(hint("exec", "await tools.exec_command({cmd: dynamicArgument});")).isEmpty();
+    assertThat(hint("Bash", "unknown_binary /synthetic/private.file")).isEmpty();
+    assertThat(hint("Read", "{\"path\":\"/synthetic/private.file\"}")).isEmpty();
+  }
+
+  private static String hint(String name, String input) {
+    return ToolInputPreview.operationHint(
+        ToolInputPreview.summarize(new ToolInputContents.Input("tool-hint", name, input)));
+  }
+
+  @Test
   void classifiesOnlyTheRecordedTopLevelExecutionSurface() {
     assertThat(category("exec", "const r = await tools.exec_command(...)")).isEqualTo("javascript");
     assertThat(category("functions__exec_command", "printf x")).isEqualTo("shell");

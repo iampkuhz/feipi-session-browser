@@ -132,6 +132,7 @@ class SessionContextLabelsTest {
             1,
             1,
             1,
+            0,
             "failure",
             longest,
             8,

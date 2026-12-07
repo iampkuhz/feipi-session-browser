@@ -7,6 +7,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.feipi.session.browser.application.sessiondetail.ToolInputContents;
 import com.feipi.session.browser.query.api.SensitiveFieldPolicy;
+import java.util.Map;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 /** 命令摘要与完整输入共用一个内容来源；摘要不修改原文。 */
@@ -27,6 +29,26 @@ final class ToolInputPreview {
       Pattern.compile(
           "(?s)\\s*(?:const|let|var)\\s+([A-Za-z_$][\\w$]*)\\s*=\\s*await\\s+tools\\.exec_command\\(\\s*(\\{.*})\\s*\\)\\s*;?\\s*"
               + "(?:text\\(\\s*(?:JSON\\.stringify\\(\\s*\\1\\s*\\)|\\1(?:\\.output)?)\\s*\\)\\s*;?)?\\s*");
+  private static final Pattern EXEC_LITERAL =
+      Pattern.compile(
+          "(?://\\s*@exec\\s*:\\s*\\{[^{}]*}\\s*)?"
+              + "(?:(?:const|let|var)\\s+[A-Za-z_$][\\w$]*\\s*=\\s*|text\\(\\s*(?:\\(\\s*)?)?"
+              + "await\\s+tools\\.exec_command\\s*\\(\\s*\\{\\s*[\"']?cmd[\"']?\\s*:\\s*[\"'`]");
+  private static final Pattern SHELL_PREAMBLE =
+      Pattern.compile("set\\s+(?:-[eux]+|-o\\s+pipefail)\\s*;\\s*");
+  private static final Pattern COMMAND_PREFIX =
+      Pattern.compile(
+          "(?:[A-Za-z_][A-Za-z0-9_]*=[A-Za-z0-9_./:-]+\\s+){0,3}"
+              + "(?:/?(?:[A-Za-z0-9._-]+/)+)?([a-z][a-z0-9_-]*)(?=[\\s;\"'`|&]|$)"
+              + "(?:\\s+([a-z][a-z0-9_-]*)(?=[\\s;\"'`|&]|$))?");
+  private static final Set<String> UTILITIES =
+      Set.of(
+          "awk", "cat", "curl", "diff", "echo", "find", "git", "grep", "head", "ls", "node", "npm",
+          "printf", "python", "python3", "rg", "sed", "sort", "sqlite3", "tail", "wc");
+  private static final Map<String, Set<String>> SUBCOMMANDS =
+      Map.of(
+          "git", Set.of("branch", "diff", "grep", "log", "ls-files", "rev-parse", "show", "status"),
+          "npm", Set.of("exec", "run", "test"));
 
   private ToolInputPreview() {}
 
@@ -37,6 +59,27 @@ final class ToolInputPreview {
    * @param category 依据工具名与结构化输入识别的动作类别
    */
   record Summary(String preview, String category) {}
+
+  /** 工具轮只显示受限命令名或明确的调用形式，不复制任意脚本、路径或实参。 */
+  static String operationHint(Summary input) {
+    if (input == null
+        || !("javascript".equals(input.category()) || "shell".equals(input.category()))) return "";
+    String preview = input.preview().stripLeading();
+    var wrapper = EXEC_LITERAL.matcher(preview);
+    boolean declaresShell = wrapper.lookingAt();
+    if (declaresShell) preview = preview.substring(wrapper.end()).stripLeading();
+    var preamble = SHELL_PREAMBLE.matcher(preview);
+    if (preamble.lookingAt()) preview = preview.substring(preamble.end());
+    var command = COMMAND_PREFIX.matcher(preview);
+    if (!command.lookingAt() || !UTILITIES.contains(command.group(1))) {
+      return declaresShell ? "声明 Shell 命令" : "";
+    }
+    String utility = command.group(1);
+    String subcommand = command.group(2);
+    return subcommand != null && SUBCOMMANDS.getOrDefault(utility, Set.of()).contains(subcommand)
+        ? utility + " " + subcommand
+        : utility;
+  }
 
   /** 资格由同冻结内容中的唯一 typed 声明提供；这里不按工具名称猜测。 */
   static String collaboration(ToolInputContents.Input input, String kind) {

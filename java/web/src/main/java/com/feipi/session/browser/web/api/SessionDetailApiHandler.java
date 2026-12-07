@@ -200,7 +200,7 @@ public final class SessionDetailApiHandler {
             anomalies.mainReason(),
             rows,
             parity.diagnostics,
-            rows.isEmpty()
+            rows.isEmpty() && longMetric(parity.diagnostics, "innerCommandIssues", 0) == 0
                 ? Boolean.TRUE.equals(parity.diagnostics.get("contentMeasured"))
                     ? PageStateDto.empty(
                         "No issue signals detected",

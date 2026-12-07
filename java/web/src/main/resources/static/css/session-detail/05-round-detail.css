@@ -142,6 +142,13 @@
 .sd-shell .sd-tool-row[data-status="fail"] .sd-tool-result {
   color: var(--sd-err);
 }
+.sd-tool-row--inner-issue {
+  background: var(--sd-warn-bg);
+  border-color: var(--sd-warn-line);
+}
+.sd-tool-row--inner-issue .sd-tool-result {
+  color: #92400e;
+}
 /* 中文说明：维护当前前端样式或交互约束，原注释作为代码上下文保留：`5) Payload body layout.` */
 .sd-payload-modal .sd-payload-shell,
 .session-detail-page .sd-payload-shell,

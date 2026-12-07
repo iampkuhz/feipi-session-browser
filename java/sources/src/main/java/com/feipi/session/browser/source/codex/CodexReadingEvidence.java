@@ -65,6 +65,15 @@ final class CodexReadingEvidence {
         if (!"message".equals(type)) return;
         if ("developer".equals(role) || "system".equals(role)) {
           add(evidence, role, CodexSourceAdapter.responseText(payload.get("content")));
+        } else if ("user".equals(role)) {
+          var content = payload.path("content");
+          if (content.isArray()) {
+            for (int index = 0; index < content.size(); index++) {
+              String kind = CodexUserMessage.injectionReadingKind(payload, index);
+              if (!kind.isEmpty())
+                add(evidence, kind, CodexSourceAdapter.responseText(content.get(index)));
+            }
+          }
         }
       }
       default -> {}

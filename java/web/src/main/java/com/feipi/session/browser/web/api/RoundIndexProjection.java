@@ -263,7 +263,7 @@ final class RoundIndexProjection {
         displayParity);
   }
 
-  /** 汇总与详情共用工具 ID 集合；参数只在工具明细展示。 */
+  /** 汇总与详情共用工具 ID 集合，不在摘要复制参数正文。 */
   static String toolCountSummary(List<String> toolIds, NormalizedSessionArtifact artifact) {
     return toolCountSummary(toolIds, artifact, Map.of());
   }
@@ -275,15 +275,15 @@ final class RoundIndexProjection {
     if (artifact == null || toolIds.isEmpty()) return "";
     Set<String> remaining = new LinkedHashSet<>(toolIds);
     Map<String, Integer> counts = new LinkedHashMap<>();
+    String operation = "";
     for (NormalizedToolExecution tool : artifact.toolExecutions()) {
       if (remaining.remove(tool.toolCallId())) {
-        counts.merge(
-            ToolInputPreview.category(tool.name(), previews.get(tool.toolCallId())),
-            1,
-            Integer::sum);
+        var preview = previews.get(tool.toolCallId());
+        counts.merge(ToolInputPreview.category(tool.name(), preview), 1, Integer::sum);
+        if (operation.isEmpty()) operation = ToolInputPreview.operationHint(preview);
       }
     }
-    return ToolActionCategory.summary(counts);
+    return ToolActionCategory.summary(counts, operation);
   }
 
   private static List<String> safeList(List<String> values) {

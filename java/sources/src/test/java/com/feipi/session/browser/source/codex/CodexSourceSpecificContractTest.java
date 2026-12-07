@@ -2,6 +2,8 @@ package com.feipi.session.browser.source.codex;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import com.feipi.session.browser.domain.source.SourceReadingEvidence;
 import com.feipi.session.browser.domain.source.SourceRecord;
 import com.feipi.session.browser.domain.source.SourceToolCall;
 import com.feipi.session.browser.source.spi.Candidate;
@@ -61,6 +63,136 @@ class CodexSourceSpecificContractTest {
       try (var parsed = parseContentFixture(input)) {
         assertThat(parsed.records()).allMatch(record -> record.toolObservation().isEmpty());
       }
+    }
+  }
+
+  @Test
+  void wrappedOutcomeStillBindsWhenTheLiteralCommandIsEscaped() throws Exception {
+    String command = "printf 'synthetic value'\n" + "printf \"another fixture row\"";
+    String escaped =
+        "const command = \"printf 'synthetic value'\\nprintf \\\"another fixture row\\\"\";";
+    String raw =
+        """
+        First synthetic executor line with substantial evidence
+        Second synthetic executor line with a distinct value
+        Third synthetic executor line with a different fixture
+        Fourth synthetic executor line closes the expected stream
+        """;
+    var envelope =
+        JsonNodeFactory.instance
+            .objectNode()
+            .put("chunk_id", "synthetic")
+            .put("exit_code", 1)
+            .put("original_token_count", 10)
+            .put("output", raw.replace("\n", "\r\n"));
+    try (var parsed =
+        parseContentFixture(innerCommandFixture(escaped, command, raw, envelope.toString()))) {
+      var value = parsed.records().getLast().toolObservation().orElseThrow();
+      assertThat(value.exitCode()).isEqualTo(1);
+      assertThat(value.durationNanos()).isEqualTo(8471);
+    }
+    for (var conflicting :
+        List.of(
+            envelope.deepCopy().put("exit_code", 0),
+            envelope.deepCopy().put("output", raw.replace("Second", "Other")))) {
+      try (var parsed =
+          parseContentFixture(innerCommandFixture(escaped, command, raw, conflicting.toString()))) {
+        assertThat(parsed.records()).allMatch(record -> record.toolObservation().isEmpty());
+      }
+    }
+  }
+
+  @Test
+  void truncatedOutcomeNeedsBothSourceEdgesInOrder() throws Exception {
+    String command = "printf synthetic-large-output";
+    String head = "fixture-source-start-".repeat(20);
+    String tail = "fixture-source-finish-".repeat(20);
+    String raw = head + "source body not in preview".repeat(30) + tail;
+    String truncation = "Output truncated\nOriginal token count: 8192\n";
+    try (var parsed =
+        parseContentFixture(
+            innerCommandFixture(command, command, raw, truncation + head + "…\n" + tail))) {
+      assertThat(parsed.records().getLast().toolObservation()).isPresent();
+    }
+    String modern =
+        innerCommandFixture(
+                command,
+                command,
+                raw,
+                "[Output truncated (original token count: 8192)]\nTotal output lines: 300\n"
+                    + head
+                    + "…\n"
+                    + tail)
+            .replace("Wall time: 0.1 seconds", "Wall time 0.1 seconds");
+    try (var parsed = parseContentFixture(modern)) {
+      assertThat(parsed.records().getLast().toolObservation()).isPresent();
+    }
+    for (String wrong : List.of(tail + "…\n" + head, head + "…\n" + "unrelated output")) {
+      try (var parsed =
+          parseContentFixture(innerCommandFixture(command, command, raw, truncation + wrong))) {
+        assertThat(parsed.records()).allMatch(record -> record.toolObservation().isEmpty());
+      }
+    }
+    try (var parsed =
+        parseContentFixture(modern.replace("original token count: 8192", "unknown"))) {
+      assertThat(parsed.records()).allMatch(record -> record.toolObservation().isEmpty());
+    }
+  }
+
+  private static String innerCommandFixture(
+      String input, String command, String raw, String wrapped) {
+    var declaration = JsonNodeFactory.instance.objectNode();
+    declaration.put("type", "response_item");
+    declaration
+        .putObject("payload")
+        .put("type", "custom_tool_call")
+        .put("name", "exec")
+        .put("call_id", "synthetic-tool")
+        .put("input", input);
+    var completed = JsonNodeFactory.instance.objectNode();
+    completed.put("type", "event_msg");
+    var item = completed.putObject("payload").put("type", "item_completed").putObject("item");
+    item.put("type", "CommandExecution")
+        .put("source", "unified_exec_startup")
+        .put("aggregated_output", raw)
+        .put("status", "failed")
+        .put("exit_code", 1);
+    item.putArray("command").add("shell").add("-c").add(command);
+    item.putObject("duration").put("secs", 0).put("nanos", 8471);
+    var result = JsonNodeFactory.instance.objectNode();
+    result.put("type", "response_item");
+    var parts =
+        result
+            .putObject("payload")
+            .put("type", "custom_tool_call_output")
+            .put("call_id", "synthetic-tool")
+            .putArray("output");
+    parts.addObject().put("type", "input_text").put("text", "Wall time: 0.1 seconds\nOutput:");
+    parts.addObject().put("type", "input_text").put("text", wrapped);
+    return declaration + "\n" + completed + "\n" + result + "\n";
+  }
+
+  @Test
+  void classifiedInjectionRemainsReadingEvidenceButIsNotAUserMessage() throws Exception {
+    String source =
+        """
+        {"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"synthetic injected rule"},{"type":"input_text","text":"synthetic injected environment"}],"internal_chat_message_metadata_passthrough":{"content_item_kinds":["agents_md.instructions","environments.environment_context"]}}}
+        {"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"synthetic new environment"},{"type":"input_text","text":"my question"}],"internal_chat_message_metadata_passthrough":{"content_item_kinds":["environments.environment_context","unknown"]}}}
+        {"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"unaligned question"},{"type":"input_text","text":" and follow-up"}],"internal_chat_message_metadata_passthrough":{"content_item_kinds":["agents_md.instructions"]}}}
+        {"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"untagged question"}]}}
+        """;
+    try (var parsed = parseContentFixture(source)) {
+      assertThat(parsed.records().getFirst().messageRole()).isEmpty();
+      assertThat(parsed.records().getFirst().readingEvidence())
+          .containsExactly(
+              new SourceReadingEvidence("developer", "synthetic injected rule"),
+              new SourceReadingEvidence("system", "synthetic injected environment"));
+      assertThat(parsed.records().get(1).readingEvidence())
+          .containsExactly(new SourceReadingEvidence("system", "synthetic new environment"));
+      assertThat(parsed.records())
+          .filteredOn(record -> record.eventType().equals("user"))
+          .extracting(SourceRecord::content)
+          .containsExactly("my question", "unaligned question and follow-up", "untagged question");
     }
   }
 

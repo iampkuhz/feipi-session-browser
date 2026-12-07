@@ -502,7 +502,8 @@
       }
     }
     if (page.coverage !== 'complete') section.append(makeEl('p', 'sd-payload-warning', '当前结果记录可能不完整，不能据此判断全部输入。'));
-    root.append(section);
+    if (request) root.insertBefore(section, root.querySelector('.sd-reading-panel'));
+    else root.append(section);
     var requestRaw = request && root.querySelector('[data-payload-raw]');
     if (requestRaw) root.append(requestRaw);
     if (!request) {
@@ -788,13 +789,25 @@
     var name = evidence.name || origin.dataset.toolVisibleName || row?.dataset.toolVisibleName || '工具名称未记录';
     var timestamp = localTime(evidence.declaredAt) || row?.dataset.toolObservedTimestamp || '未记录';
     var duration = observedToolTime({observation: evidence, durationMs: evidence.durationMs});
+    var inner = evidence.innerCommand;
     if (subtitle) subtitle.textContent = '发起时间（声明记录） ' + timestamp +
-      ' · 耗时 ' + (duration === '未记录' ? row?.dataset.toolObservedTime || duration : duration);
+      (inner ? ' · 外层工具耗时 ' : ' · 耗时 ') +
+      (duration === '未记录' ? row?.dataset.toolObservedTime || duration : duration);
     var preview = origin.dataset.toolInputPreview || row?.querySelector('.sd-tool-cmd')?.title || '';
     var ui = appendReadingBlock(parent, name + ' · 命令与参数',
       {text: preview || '尚未读取同一工具的参数。'}, 'tool');
     ui.section.dataset.resultCommand = '';
     parent.prepend(ui.section);
+    if (inner) {
+      var facts = makeEl('aside', 'sd-reading-compression');
+      facts.dataset.toolInnerEvidence = '';
+      var state = innerStatus(inner);
+      var time = innerCommandTime(inner);
+      facts.append(makeEl('strong', '', '子命令观测'),
+        makeEl('p', 'sd-reading-token-note', [state, time && '子命令耗时 ' + time].filter(Boolean).join(' · ') || '状态和耗时未记录。'),
+        makeEl('p', 'sd-reading-token-note', '来自已关联的子命令，不代表外层工具状态或总耗时。'));
+      ui.section.after(facts);
+    }
     if (preview) describeReadingBlock(ui, preview, null, '已记录的参数预览');
     var read = makeEl('button', 'sd-btn sd-btn--secondary sd-btn--sm', '读取完整参数');
     read.type = 'button';
@@ -1260,6 +1273,13 @@
     parent.append(makeEl('p', 'sd-reading-usage-note', note));
   }
 
+  function isCurrentReading(block, kind, title) {
+    if (title === 'Result') return true;
+    if (block.source === 'reconstructed') return false;
+    return kind === 'current' || kind === 'side' || kind === 'toolCall' && title === 'Response'
+      || kind === 'toolResult' && title === 'Request';
+  }
+
   function conversationPayload(payload, title, raw) {
     var main = makeEl("div", "sd-payload-main sd-conversation-payload");
     var meta = makeEl('dl', 'sd-payload-metadata');
@@ -1305,27 +1325,17 @@
       main.append(makeEl('p', 'sd-reading-usage-note', '本次未记录用户原话；Side Chat 启动上下文不是用户提问。'));
     }
 
-    if (raw && title !== 'Result' && (payload.unconfirmedContext || reading.length !== 1 || reading[0].text !== raw)) {
-      var details = makeEl("details", "sd-payload-original sd-payload-evidence-action");
-      details.setAttribute("data-payload-raw", "");
-      var summary = payload.unconfirmedContext ? "原始记录（含项目说明或上下文，归属无法确认）"
-        : "原始记录（可能包含工具和上下文）";
-      details.appendChild(makeEl("summary", "", summary));
-      details.appendChild(makeEl("pre", "", raw));
-      main.appendChild(details);
-    }
-    if (!reading.length && !responseEvidence.length) {
-      var empty = payload.unconfirmedContext ? "未确认可单列的正文，请查看原始记录。"
-        : title === "Request" && raw ? "未单列输入正文；仍有本地记录，请展开“原始记录”查证。" : title + " 正文未记录";
-      main.appendChild(makeEl("p", "sd-payload-empty", empty));
-    }
+    var current = document.createDocumentFragment();
+    var context = makeEl('details', 'sd-payload-original');
+    context.dataset.readingContext = '';
     reading.forEach(function (block) {
       var kind = readingCategory(block, title);
       var named = {skills: 'Skills 列表及使用说明', base: '基础指令', side: 'Side Chat 启动上下文'};
       var user = title === 'Request' && block.label === 'User' && block.kind === 'conversation';
       var label = named[kind] || (user ? (block.source === 'current' ? '用户原话' : '此前用户消息') :
         block.label && (reading.length > 1 || block.kind && kind !== "current") ? title + " · " + block.label : title);
-      var ui = appendReadingBlock(main, label, block, "text", title === "Request");
+      var host = isCurrentReading(block, kind, title) ? current : context;
+      var ui = appendReadingBlock(host, label, block, "text", title === "Request");
       ui.section.dataset.readingCategory = kind;
       if (title === 'Response' && block.kind === 'tool_call' && block.toolCallId &&
           (block.text?.trim() || ui.body.textContent.trim())) ui.section.dataset.toolCallId = block.toolCallId;
@@ -1341,7 +1351,18 @@
         window.feipiSkillLookup?.(ui.section, {kind: 'skills', names: payload.skillNames});
       }
     });
-    if (title === 'Request') appendToolsEvidence(main, reading);
+    if (!current.childElementCount && !responseEvidence.length) {
+      var empty = payload.unconfirmedContext ? "未确认可单列的正文，请查看原始记录。"
+        : title === "Request" && raw ? "未单列输入正文；仍有本地记录，请展开“原始记录”查证。" : title + " 正文未记录";
+      current.append(makeEl("p", "sd-payload-empty", empty));
+    }
+    if (title === 'Result') main.append(current);
+    else main.insertBefore(current, panel);
+    if (title === 'Request') appendToolsEvidence(context, reading);
+    if (context.childElementCount) {
+      context.prepend(makeEl('summary', '', '指令、工具定义与历史上下文'));
+      main.append(context);
+    }
     if (configuration.length) {
       var reference = makeEl('details', 'sd-payload-original');
       reference.append(makeEl('summary', '', '历史会话配置参考（未计入 Token）'),
@@ -1352,6 +1373,15 @@
         describeReadingBlock(ui, block.text || ui.body.textContent, null);
       });
       main.append(reference);
+    }
+    if (raw && title !== 'Result' && (payload.unconfirmedContext || reading.length !== 1 || reading[0].text !== raw)) {
+      var details = makeEl("details", "sd-payload-original sd-payload-evidence-action");
+      details.setAttribute("data-payload-raw", "");
+      var summary = payload.unconfirmedContext ? "原始记录（含项目说明或上下文，归属无法确认）"
+        : "原始记录（可能包含工具和上下文）";
+      details.appendChild(makeEl("summary", "", summary));
+      details.appendChild(makeEl("pre", "", raw));
+      main.appendChild(details);
     }
     if (title === 'Result' && raw && navigator.clipboard) {
       var copy = makeEl('button', 'sd-btn sd-btn--secondary sd-btn--sm sd-payload-evidence-action', 'Copy');

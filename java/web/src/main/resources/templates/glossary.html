@@ -33,7 +33,7 @@
             <div class="metric-card__label-row">
                 <span class="metric-card__label">Token Types</span>
             </div>
-            <div class="metric-card__value mono">6</div>
+            <div class="metric-card__value mono">7</div>
             <div class="metric-card__sub">输入、输出与缓存组件</div>
         </div>
     </div>
@@ -43,7 +43,7 @@
             <div class="metric-card__label-row">
                 <span class="metric-card__label">Derived Metrics</span>
             </div>
-            <div class="metric-card__value mono">7</div>
+            <div class="metric-card__value mono">8</div>
             <div class="metric-card__sub">合计、复用率与吞吐</div>
         </div>
     </div>
@@ -155,8 +155,14 @@
             <tr data-glossary-term>
                 <td><span class="badge badge-token-input">Fresh</span></td>
                 <td class="text-sm">互斥的新输入组件，用于 UI tokenbar 和 Total Tokens。</td>
-                <td class="mono text-xs">Anthropic-like: <code>input_tokens</code>; OpenAI/Codex: <code>Provider Request Input - Cache Read</code></td>
-                <td class="text-sm">Provider Request Input 只作为原始计量元数据，不与缓存输入并列叠加为 Fresh。</td>
+                <td class="mono text-xs">从 <code>Provider Request Input</code> 扣除其中已包含的缓存分段。</td>
+                <td class="text-sm">Anthropic-like: <code>input_tokens</code>；Codex 新版用量扣除其中的 Cache Read 和 Cache Write。</td>
+            </tr>
+            <tr data-glossary-term>
+                <td><span class="badge badge-primary">Provider Request Input</span></td>
+                <td class="text-sm">服务商报告的当次请求输入，不另加到 Total Tokens。</td>
+                <td class="mono text-xs">来源值</td>
+                <td class="text-sm"><code>input_tokens</code> / <code>prompt_tokens</code>；是否包含缓存以来源为准。</td>
             </tr>
             <tr data-glossary-term>
                 <td><span class="badge badge-token-cache-read">Cache Read</span></td>
@@ -168,13 +174,13 @@
                 <td><span class="badge badge-token-cache-write">Cache Write</span></td>
                 <td class="text-sm">写入 provider prompt cache、供后续复用的输入 token。</td>
                 <td class="mono text-xs"><code>cache_write_input_tokens</code></td>
-                <td class="text-sm">Anthropic: <code>cache_creation_input_tokens</code>; OpenAI/Codex/Qoder: <span class="badge badge-muted">Not reported</span></td>
+                <td class="text-sm">Anthropic/Qoder: <code>cache_creation_input_tokens</code>；Codex: <code>cache_write_input_tokens</code>。未上报时显示 <span class="badge badge-muted">Not reported</span>。</td>
             </tr>
             <tr data-glossary-term>
                 <td><span class="badge badge-token-output">Output</span></td>
-                <td class="text-sm">模型可见输出 token；如 hidden reasoning 单独上报，则不计入可见输出。</td>
+                <td class="text-sm">按服务商口径归一的输出用量。Codex 已计入的推理不会从 Output 扣除，也不会重复加一次。</td>
                 <td class="mono text-xs"><code>output_tokens</code></td>
-                <td class="text-sm">Anthropic: <code>output_tokens</code>; OpenAI: <code>completion_tokens - reasoning_tokens</code>; Codex/Qoder 有 provider 输出字段时优先使用。</td>
+                <td class="text-sm">Anthropic、OpenAI Responses、Codex: <code>output_tokens</code>；Codex 的 <code>reasoning_output_tokens</code> 单列说明。</td>
             </tr>
             <tr data-glossary-term>
                 <td><span class="badge badge-primary">Input-side Component Total</span></td>
@@ -184,7 +190,7 @@
             </tr>
             <tr data-glossary-term>
                 <td><span class="badge badge-primary">Total Tokens</span></td>
-                <td class="text-sm">输入侧组件合计加可见输出。</td>
+                <td class="text-sm">输入侧组件合计加归一化输出用量。</td>
                 <td class="mono text-xs"><code>Fresh + Cache Read + Cache Write + Output</code></td>
                 <td class="text-sm">用于 Dashboard、Sessions、Project Detail 和 Session Detail 的 token 单元格。</td>
             </tr>
@@ -242,7 +248,12 @@
             <tr data-glossary-term>
                 <td><span class="badge badge-primary">Failed / Session</span></td>
                 <td class="mono text-xs"><code>failed_tool_count / sessions</code></td>
-                <td class="text-sm">用于 Dashboard Failure Signals 和 Sessions failure 排序。</td>
+                <td class="text-sm">每个会话的外层工具失败数，用于 Dashboard 的会话分组比较，不是失败率。</td>
+            </tr>
+            <tr data-glossary-term>
+                <td><span class="badge badge-primary">Tool Failure Rate</span></td>
+                <td class="mono text-xs"><code>failed_tool_count / tool_calls</code></td>
+                <td class="text-sm">Dashboard 使用已观测的工具调用数作分母；没有有效分母时显示不可用。</td>
             </tr>
         </tbody>
     </table>
@@ -287,18 +298,18 @@
             <tr data-glossary-term>
                 <td class="text-sm"><strong>OpenAI</strong></td>
                 <td class="mono text-xs">gpt-* / o-series</td>
-                <td class="mono text-xs"><code>input_tokens</code></td>
+                <td class="mono text-xs"><code>input_tokens - cached_tokens</code>（Responses）</td>
                 <td class="mono text-xs"><code>cached_tokens</code></td>
                 <td class="mono text-xs"><span class="badge badge-muted">Not reported</span></td>
-                <td class="mono text-xs"><code>completion_tokens - reasoning_tokens</code></td>
+                <td class="mono text-xs"><code>output_tokens</code>（Responses）；Chat 按兼容字段归一</td>
             </tr>
             <tr data-glossary-term>
                 <td class="text-sm"><strong>Codex</strong></td>
                 <td class="mono text-xs">gpt-* codex</td>
-                <td class="mono text-xs"><code>input_tokens</code></td>
+                <td class="mono text-xs"><code>input_tokens - cached_input_tokens - cache_write_input_tokens</code>（新版用量）</td>
                 <td class="mono text-xs"><code>cached_input_tokens</code></td>
-                <td class="mono text-xs"><span class="badge badge-muted">Not reported</span></td>
-                <td class="mono text-xs"><code>tokens_used</code> aggregate</td>
+                <td class="mono text-xs"><code>cache_write_input_tokens</code>（有上报时）</td>
+                <td class="mono text-xs"><code>output_tokens</code>（含已计入的推理）</td>
             </tr>
             <tr data-glossary-term>
                 <td class="text-sm"><strong>Qoder</strong></td>
@@ -356,7 +367,7 @@
             </tr>
             <tr data-glossary-term>
                 <td><span class="signal-badge signal-warning">failure</span></td>
-                <td class="text-sm">failed tool result、attribution error</td>
+                <td class="text-sm">外层工具失败；Session Detail 的 Failed 筛选还可定位已关联的子命令异常。</td>
                 <td class="text-sm">Session Detail Trace / Dashboard Failure Signals</td>
             </tr>
         </tbody>

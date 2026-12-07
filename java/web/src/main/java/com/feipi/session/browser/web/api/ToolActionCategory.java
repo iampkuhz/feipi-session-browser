@@ -77,4 +77,11 @@ final class ToolActionCategory {
                         + (entry.getValue() == 1 ? "" : " × " + entry.getValue()))
             .toList());
   }
+
+  static String summary(Map<String, Integer> counts, String operation) {
+    String categories = summary(counts);
+    if (operation.isEmpty() || categories.isEmpty()) return categories;
+    boolean several = counts.size() > 1 || counts.values().iterator().next() > 1;
+    return categories + (several ? " · 如 " : " · ") + operation;
+  }
 }

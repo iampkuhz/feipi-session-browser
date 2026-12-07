@@ -72,16 +72,16 @@ test('long trace expands all 100 loaded rows without fetching individual payload
 });
 
 // Keep the real fixture snapshot identity when replacing only synthetic content.
-async function fulfillIndexedJson(route, json) {
+async function fulfillIndexedJson(route, json, localResults = { items: [], offset: 0, nextCursor: null, coverage: 'complete', reason: '', targetReferenceId: null }) {
   const response = await route.fetch();
   const requestUrl = new URL(route.request().url());
   const body = requestUrl.pathname.includes('/payload/') && requestUrl.searchParams.get('view') === 'local_results'
-    ? { payload: json, localResults: { items: [], offset: 0, nextCursor: null, coverage: 'complete', reason: '', targetReferenceId: null }, relations: null }
+    ? { payload: json, localResults, relations: null }
     : json;
   await route.fulfill({ response, status: 200, json: body });
 }
 
-async function installTraceFixture(page, roundInfo) {
+async function installTraceFixture(page, roundInfo, toolOverrides = {}) {
   const calls = [
     { callId: 'synthetic-call-7', callKey: 'C7', phaseLabel: '压缩前模型调用', scope: 'main', model: 'fixture-model', usage: { total: 200 }, responseToolCallIds: ['tool-a'] },
     { callId: 'synthetic-call-8', callKey: 'C8', scope: 'main', model: 'fixture-model', usage: {}, requestToolResultIds: ['tool-a'], responseToolCallIds: ['tool-b', 'tool-missing'] },
@@ -90,7 +90,7 @@ async function installTraceFixture(page, roundInfo) {
     { toolCallId: 'tool-a', name: 'Read', declaredByCallId: calls[0].callId, inputPreview: '/synthetic/alpha.txt', durationMs: 25, observation: { durationNanos: 24123456 }, status: 'success', resultObserved: true, executionKind: 'read' },
     { toolCallId: 'tool-b', name: 'Bash', declaredByCallId: calls[1].callId, inputPreview: COMMAND, timestamp: '2026-01-01T01:02:03Z', durationMs: 0, exitCode: 7, resultObserved: true, executionKind: 'shell' },
     { toolCallId: 'tool-missing', name: 'Read', declaredByCallId: calls[1].callId, status: 'running', resultObserved: false, executionKind: 'read' },
-  ];
+  ].map(tool => ({ ...tool, ...toolOverrides[tool.toolCallId] }));
   await page.route(`**${API}/rounds`, (route) => fulfillIndexedJson(route, { rounds: [{ roundIndex: 1, callCount: 2, toolCallCount: 3, tokens: { total: 200 }, status: 'ok', parity: { summary: '读取 × 2 · Shell', summaryRole: 'tool' }, ...roundInfo }] }));
   await page.route(`**${API}/round/1`, (route) => fulfillIndexedJson(route, { round: { calls, tools, toolCallIds: tools.map((tool) => tool.toolCallId), callAssistantTexts: { 'synthetic-call-7': '可见 assistant 文本' } } }));
   await page.route(`**${API}/attribution/1/1/*`, (route) => {
@@ -125,6 +125,85 @@ async function installTraceFixture(page, roundInfo) {
   await expect(page.locator('body')).toHaveAttribute('data-session-api-hydrated', 'true');
   return page.locator('[data-trace-round-row][data-round="1"]');
 }
+
+test('a child command anomaly stays distinct from an outer tool failure in Trace and Result', async ({ page }) => {
+  const innerCommand = { durationNanos: 7208, exitCode: 1, status: 'failed', source: 'synthetic-source' };
+  const tool = { toolCallId: 'tool-b', name: 'Bash', resultObserved: true };
+  const round = { roundIndex: 1, callCount: 2, toolCallCount: 3, failedToolCount: 0, tokens: { total: 200 },
+    status: 'ok', parity: { summary: 'Shell · 检查合成状态', summaryRole: 'tool', hasIssues: true, innerCommandIssues: 1 } };
+  await page.route(`**${API}/metrics`, async route => {
+    const response = await route.fetch();
+    const json = await response.json();
+    await route.fulfill({ response, json: { ...json, failedTools: 0,
+      parity: { ...json.parity, failedTools: 0, failedToolsAvailable: true, innerCommandIssues: 1 } } });
+  });
+  await page.route(`**${API}/execution?summary=1`, route => fulfillIndexedJson(route, {
+    diagnostics: { failures: 0, innerCommandIssues: 1, firstFailure: tool.toolCallId, firstFailureTool: tool,
+      firstFailureEvidence: { kind: 'inner_command_exit', exitCode: 1 } },
+  }));
+  const row = await installTraceFixture(page, round, {
+    'tool-b': { durationMs: null, exitCode: null, observation: { ...innerCommand, kind: 'inner_command' } },
+  });
+  await page.route(url => url.pathname === API + '/rounds' && url.searchParams.get('trace_status') === 'failed',
+    route => fulfillIndexedJson(route, { rounds: [round], roundCount: 1 }));
+  await page.route(url => decodeURIComponent(url.pathname) === API + '/payload/tool:result:tool-b',
+    route => fulfillIndexedJson(route, { kind: 'tool_result', status: 'available', content: '合成输出',
+      toolResult: { name: tool.name, innerCommand } }));
+
+  const workload = page.locator('.sd-kpi[aria-label="Workload"]');
+  await expect(workload).toContainText('外层失败 / 子命令异常 0 / 1');
+  await expect(page.getByRole('button', { name: '定位首个子命令异常' })).toBeVisible();
+  await expect(page.locator('[data-execution-failure-evidence]')).toContainText('不等同外层工具或整个任务失败');
+  await page.getByRole('button', { name: 'Failed', exact: true }).click();
+  await expect(page).toHaveURL(/trace_status=failed/);
+  await expect(row.locator('.sd-round-signals')).toContainText('1 次子命令异常');
+  await row.locator('[data-action="toggle-round"]').click();
+  const observation = page.locator('[data-tool-call-id="tool-b"]');
+  await expect(observation).toHaveAttribute('data-status', 'inner_issue');
+  await expect(observation.locator('.sd-tool-result')).toHaveText('子命令退出码 1');
+  await expect(observation.locator('.sd-time-duration')).toHaveAttribute('data-clock-label', '子命令耗时');
+  await observation.getByRole('button', { name: 'Result', exact: true }).click();
+  const modal = page.locator('dialog.payload-modal');
+  await expect(modal.locator('[data-payload-subtitle]')).toContainText('外层工具耗时 未记录');
+  await expect(modal.locator('[data-tool-inner-evidence]')).toContainText('子命令退出码 1 · 子命令耗时 7208 ns');
+  await expect(modal.locator('[data-reading-category="result"]')).toContainText('合成输出');
+  await closeContent(modal);
+});
+
+test('payload opens the current result reference and reply before usage, with context folded', async ({ page }) => {
+  const row = await installTraceFixture(page);
+  await page.route(`**${API}/payload/*`, route => {
+    const request = decodeURIComponent(new URL(route.request().url()).pathname).includes(':req:');
+    const historical = { kind: 'base_instructions', label: 'synthetic historical rules', source: 'current',
+      text: '合成长规则 '.repeat(1000) };
+    if (request) return fulfillIndexedJson(route, {
+      kind: 'llm_request', tokens: {input: 20000}, unconfirmedContext: true, reading: [historical], content: '合成原始请求',
+    }, { items: [{ referenceId: 'synthetic-ref', toolId: 'tool-a', toolName: 'Read', identity: 'confirmed',
+      content: { state: 'available', text: '本条已确认的合成工具结果' } }], coverage: 'complete' });
+    return fulfillIndexedJson(route, {
+      kind: 'llm_response', tokens: {output: 100, reasoning: 7}, content: '**合成最终回复**',
+      reading: [{ kind: 'conversation', label: 'Assistant', source: 'current', text: '', html: '<p><strong>合成最终回复</strong></p>' }],
+    });
+  });
+  await row.locator('[data-action="toggle-round"]').click();
+  const member = page.locator('#round-1-detail [data-call-tools="synthetic-call-8"]');
+  await member.getByRole('button', { name: 'Request', exact: true }).click();
+  const modal = page.locator('dialog.payload-modal');
+  await expect(modal.locator('[data-local-reference="synthetic-ref"]')).toBeInViewport();
+  await expect(modal.locator('[data-payload-attribution="request"]')).toContainText('输入用量明细');
+  const context = modal.locator('[data-reading-context]');
+  await expect(context).not.toHaveAttribute('open');
+  await expect(context.locator('[data-reading-category="base"]')).toBeHidden();
+  await context.locator(':scope > summary').click();
+  await expect(context.locator('[data-reading-category="base"]')).toBeVisible();
+  await closeContent(modal);
+
+  await member.getByRole('button', { name: 'Response', exact: true }).click();
+  await expect(modal.locator('[data-reading-category="current"] strong')).toHaveText('合成最终回复');
+  await expect(modal.locator('[data-reading-category="current"] strong')).toBeInViewport();
+  await expect(modal.locator('[data-payload-raw]')).not.toHaveAttribute('open');
+  await expect(modal.locator('.sd-reading-composition')).toContainText('推理（来源报告）');
+});
 
 async function openToolPair(tool) {
   const pair = tool.locator('..').locator('[data-tool-payload-pair]');
@@ -232,13 +311,17 @@ test('reading blocks show full character counts and scroll with the keyboard wit
   const modal = page.locator('dialog.payload-modal');
   const blocks = modal.locator('.sd-content-block');
   await expect(blocks).toHaveCount(2);
-  await expect(blocks.first().locator('.sd-reading-block-measure')).toHaveText('366 字符 · 约 92 tokens');
-  await expect(blocks.last().locator('.sd-reading-block-measure')).toHaveText('3 字符 · 约 2 tokens');
+  const instruction = modal.locator('[data-reading-category="instructions"]');
+  const current = modal.locator('[data-reading-category="current"]');
+  await expect(current.locator('.sd-reading-block-measure')).toHaveText('3 字符 · 约 2 tokens');
+  await expect(instruction).toBeHidden();
+  await modal.locator('[data-reading-context] > summary').press('Enter');
+  await expect(instruction.locator('.sd-reading-block-measure')).toHaveText('366 字符 · 约 92 tokens');
   const legend = modal.locator('li[data-token-part="instructions"]');
   await expect(legend.locator('small')).toHaveText('366 字符');
   await expect(legend.locator('strong')).toHaveText('约 92 tokens');
   await expect(modal.getByRole('button', { name: /展开全文|收起全文/ })).toHaveCount(0);
-  const body = blocks.first().getByRole('region', { name: 'Request · long' });
+  const body = instruction.getByRole('region', { name: 'Request · long' });
   expect(await body.evaluate(el => el.scrollHeight - el.clientHeight)).toBeGreaterThan(100);
   expect(await body.evaluate(el => el.clientWidth - el.firstElementChild.clientWidth)).toBeLessThan(24);
   await body.focus();

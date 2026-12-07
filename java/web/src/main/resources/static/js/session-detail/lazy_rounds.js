@@ -412,8 +412,10 @@
       var failed = isFailedTool(tool);
       var timeText = observedToolTime(tool);
       var inner = tool.observation?.kind === 'inner_command' ? tool.observation : null;
-      var showInnerTime = inner && timeText === '未记录' && Number.isFinite(inner.durationNanos);
-      if (!status && inner) status = innerStatus(inner);
+      var innerIssue = inner && (Number.isInteger(inner.exitCode) && inner.exitCode !== 0 || innerToolIssue(inner.status));
+      var innerTime = innerCommandTime(inner);
+      var showInnerTime = innerTime && timeText === '未记录';
+      if (inner) status = [status, innerStatus(inner)].filter(Boolean).join(' · ');
       var toolTimestamp = localTime(tool.timestamp);
       var scopeText = isSubagent ? '子 Agent' : '';
       var executionKind = toolCategory(tool);
@@ -422,8 +424,8 @@
       return '<div class="sd-timeline-item" data-timeline-item="tool-call" data-tool-execution-kind="' + escapeRoundHtml(executionKind) + '">'
         + '<span class="sd-timeline-dot sd-timeline-dot--tool"></span>'
         + '<section class="sd-tool-group sd-tool-group--flat">'
-        + '<div class="sd-tool-row' + (failed ? ' sd-tool-row--failed sd-tool-row--fail' : '')
-        + (status ? '' : ' sd-tool-row--quiet') + '" data-status="' + (failed ? 'failed' : (status ? 'observed' : 'unknown')) + '" data-tool-call-id="' + escapeRoundHtml(tool.toolCallId || '') + '" data-declaring-call-id="' + escapeRoundHtml(tool.declaredByCallId || '') + '" data-declaring-call-scope="' + (isSubagent || tool.scope === 'subagent' ? 'subagent' : 'main') + '"'
+        + '<div class="sd-tool-row' + (failed ? ' sd-tool-row--failed sd-tool-row--fail' : innerIssue ? ' sd-tool-row--inner-issue' : '')
+        + (status ? '' : ' sd-tool-row--quiet') + '" data-status="' + (failed ? 'failed' : innerIssue ? 'inner_issue' : status ? 'observed' : 'unknown') + '" data-tool-call-id="' + escapeRoundHtml(tool.toolCallId || '') + '" data-declaring-call-id="' + escapeRoundHtml(tool.declaredByCallId || '') + '" data-declaring-call-scope="' + (isSubagent || tool.scope === 'subagent' ? 'subagent' : 'main') + '"'
         + (call?.callKey ? ' data-declaring-call-key="' + escapeRoundHtml(call.callKey) + '"' : '')
         + (toolTimestamp ? ' data-tool-observed-timestamp="' + escapeRoundHtml(toolTimestamp) + '"' : '')
         + (tool.name ? ' data-tool-visible-name="' + escapeRoundHtml(tool.name) + '"' : '')
@@ -435,7 +437,7 @@
         + '<span class="sd-tool-result' + (failed ? ' sd-tool-result--failed sd-tool-result--fail' : '') + '" title="状态：' + escapeRoundHtml(status) + '">' + escapeRoundHtml(status) + '</span>'
         + timeEvidence(toolTimestamp, '发起时间', 'sd-time-point', '来源记录的工具声明时间，非执行器启动时间')
         + (showInnerTime
-          ? timeEvidence(formatNumber(inner.durationNanos) + ' ns', '子命令耗时', 'sd-time-duration', '不是外层工具总耗时')
+          ? timeEvidence(innerTime, '子命令耗时', 'sd-time-duration', '不是外层工具总耗时')
           : timeEvidence(timeText, '耗时', 'sd-time-duration'))
         + '<span' + (scopeText ? ' class="sd-exit' + (failed ? ' sd-exit--err' : '') + '"' : '') + '>' + escapeRoundHtml(scopeText) + '</span>'
         + '<span class="sd-tool-tokens"></span><span class="sd-tool-actions">'
@@ -598,8 +600,19 @@
   }
 
   function innerStatus(observed) {
-    if (observed.exitCode != null && observed.exitCode !== 0) return '子命令退出码 ' + observed.exitCode;
-    return ({ completed: '子命令完成', failed: '子命令失败' })[observed.status] || '';
+    if (Number.isInteger(observed.exitCode) && observed.exitCode !== 0) return '子命令退出码 ' + observed.exitCode;
+    var status = String(observed.status || '').trim().toLowerCase();
+    if (innerToolIssue(status)) return status === 'cancelled' ? '子命令已取消' : '子命令失败';
+    return status === 'completed' || observed.exitCode === 0 ? '子命令完成' : '';
+  }
+
+  function innerToolIssue(status) {
+    return ['failed', 'error', 'cancelled'].includes(String(status || '').trim().toLowerCase());
+  }
+
+  function innerCommandTime(inner) {
+    return Number.isFinite(inner?.durationNanos) && inner.durationNanos >= 0
+      ? formatNumber(inner.durationNanos) + ' ns' : '';
   }
 
   function isFailedTool(tool) {
@@ -630,8 +643,9 @@
     var observed = tool.observation;
     if (!observed) return '';
     var facts = [observed.source, observed.kind, observed.status, observed.issue].filter(Boolean);
-    if (observed.kind === 'inner_command' && Number.isFinite(observed.durationNanos)) {
-      facts.push('子命令耗时 ' + formatNumber(observed.durationNanos) + ' ns（非外层总耗时）');
+    var innerTime = observed.kind === 'inner_command' && innerCommandTime(observed);
+    if (innerTime) {
+      facts.push('子命令耗时 ' + innerTime + '（非外层总耗时）');
     }
     if (observed.exitCode != null) facts.push('退出码 ' + observed.exitCode);
     return facts.length ? '<p class="sd-chart-note">' + escapeRoundHtml(facts.join(' · ')) + '</p>' : '';

@@ -15,13 +15,22 @@ function applyExecutionSummary(page) {
   if (!host || !diag) return;
   var html = '';
   var tool = diag.firstFailureTool;
-  if (diag.failures > 0) {
-    html += '<div class="se-failure"><strong>' + formatNumber(diag.failures) + ' 次工具失败信号'
-      + (tool ? ' · ' + escapeRoundHtml(tool.name + ' · ' + toolStatusLabel(tool)) : '') + '</strong>';
+  var innerFirst = /^inner_command_(exit|status)$/.test(diag.firstFailureEvidence?.kind || '');
+  var counts = [
+    diag.failures > 0 ? formatNumber(diag.failures) + ' 次工具失败信号（外层）' : '',
+    diag.innerCommandIssues > 0 ? formatNumber(diag.innerCommandIssues) + ' 次子命令异常' : ''
+  ].filter(Boolean);
+  if (counts.length) {
+    var status = innerFirst ? innerStatus({exitCode: diag.firstFailureEvidence.exitCode,
+      status: diag.firstFailureEvidence.executorStatus}) : toolStatusLabel(tool);
+    var first = tool ? [tool.name, status].filter(Boolean).join(' · ') : '';
+    html += '<div class="se-failure"><strong>' + counts.join(' · ')
+      + (first ? ' · ' + escapeRoundHtml(first) : '') + '</strong>';
     if (diag.firstFailureResultPreview) html += executionLine(diag.firstFailureResultPreview, '');
     if (diag.firstFailure) {
-      html += '<div class="se-failure__actions">' + executionLocateButton(diag.firstFailure, '定位首个失败')
-        + (tool?.resultObserved ? contentPayloadButton('tool:result:' + diag.firstFailure, 'tool_result', '首个失败 · 执行结果', '查看失败结果', '') : '')
+      var subject = innerFirst ? '子命令异常' : '失败';
+      html += '<div class="se-failure__actions">' + executionLocateButton(diag.firstFailure, '定位首个' + subject)
+        + (tool?.resultObserved ? contentPayloadButton('tool:result:' + diag.firstFailure, 'tool_result', '首个' + subject + ' · 执行结果', '查看' + subject + '结果', '') : '')
         + '</div>';
     }
     html += '<p class="se-failure__basis" data-execution-failure-evidence>' + escapeRoundHtml(firstFailureExplanation(diag))
@@ -82,6 +91,10 @@ function firstFailureExplanation(diag) {
   var evidence = diag.firstFailureEvidence;
   if (!diag.firstFailureTool || !evidence || typeof evidence !== 'object') return fallback;
   var basis;
+  if (evidence.kind === 'inner_command_exit' || evidence.kind === 'inner_command_status') {
+    basis = innerStatus({exitCode: evidence.exitCode, status: evidence.executorStatus});
+    return basis ? '首个依据：' + basis + '；不等同外层工具或整个任务失败。' : fallback;
+  }
   if (evidence.kind === 'nonzero_exit' && Number.isInteger(evidence.exitCode)
       && evidence.exitCode !== 0 && evidence.exitCode >= -2147483648 && evidence.exitCode <= 2147483647) {
     basis = '退出码 ' + evidence.exitCode;

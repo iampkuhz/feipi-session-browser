@@ -195,6 +195,18 @@ final class CodexForkReadingEvidence {
   private static void project(Map<Kind, Counter> parts, JsonNode item, String sharedBase) {
     switch (item.path("type").asText()) {
       case "message" -> {
+        if ("user".equals(item.path("role").asText()) && item.path("content").isArray()) {
+          var content = item.path("content");
+          for (int index = 0; index < content.size(); index++) {
+            Kind kind =
+                CodexUserMessage.injectionReadingKind(item, index).isEmpty()
+                    ? Kind.USER
+                    : Kind.INSTRUCTIONS;
+            String value = CodexSourceAdapter.responseText(content.get(index));
+            if (kind != Kind.INSTRUCTIONS || !value.equals(sharedBase)) add(parts, kind, value);
+          }
+          return;
+        }
         Kind kind =
             switch (item.path("role").asText()) {
               case "developer", "system" -> Kind.INSTRUCTIONS;

@@ -445,12 +445,17 @@
       subline('低缓存记录', measuredInput && parity.lowCacheRoundsAvailable === true && typeof parity.lowCacheRounds === 'number' ? formatNumber(parity.lowCacheRounds) : 'N/A'),
       subline('新输入突增记录', observed(parity.freshSpikeRounds))
     ]);
+    var outerFailures = observed(parity.failedToolsAvailable === false ? null : parity.failedTools ?? metrics.failedTools);
+    var innerIssues = parity.innerCommandIssues;
+    var failureLine = Number.isFinite(innerIssues)
+      ? subline('外层失败 / 子命令异常', outerFailures + ' / ' + observed(innerIssues))
+      : subline('外层工具失败', outerFailures);
     setKpi('Workload', observed(parity.workloadCalls), [
       subline('主 Agent 记录', observed(parity.mainCalls)),
       subline('子 Agent 记录', observed(parity.subagentCalls)),
       subline('工具调用', observed(parity.toolCalls ?? metrics.toolCalls)),
       subline('子 Agent 运行', observed(parity.subagentRuns ?? metrics.subagents)),
-      subline('工具失败', observed(parity.failedToolsAvailable === false ? null : parity.failedTools ?? metrics.failedTools))
+      failureLine
     ]);
     setKpi('Source Task Active', detailDuration(metrics.timing, 'activeTaskSeconds'), [
       subline('来源记录时间跨度', detailDuration(metrics.timing, 'wallSeconds')),
@@ -536,7 +541,8 @@
     var parity = round.parity || {};
     var cacheRatio = roundCacheReadRatio(tokens);
     var isLowCache = cacheRatio != null && (Boolean(parity.isLowCache) || cacheRatio < 20);
-    var hasIssues = Boolean(parity.hasIssues) || (round.status || '') === 'failed' || Number(round.failedToolCount || 0) > 0;
+    var hasIssues = Boolean(parity.hasIssues) || (round.status || '') === 'failed'
+      || Number(round.failedToolCount || 0) > 0 || parity.innerCommandIssues > 0;
     var isUserInput = Boolean(parity.isUserInput);
     var visualStatus = hasIssues ? 'failed' : (isUserInput ? 'user' : (round.callCount > 0 ? 'recorded' : 'unknown'));
     var summary = String(parity.summary || '').trim();
@@ -902,10 +908,13 @@
     var signals = (round.signals || []).slice();
     var failedTools = Number(round.failedToolCount || 0);
     if (failedTools && !signals.includes('Failed')) signals.unshift('Failed');
+    var inner = Number(round.parity?.innerCommandIssues || 0);
+    if (inner) signals.splice(failedTools ? 1 : 0, 0, 'InnerCommandIssue');
     if (hasIssues && !failedTools && !signals.length) signals.push('异常');
     if (!signals.length) return '';
     var labels = signals.map(function (signal) {
-      return signal === 'Failed' ? (failedTools ? formatNumber(failedTools) + ' 次工具失败' : (round.status === 'failed' ? '失败' : '异常')) : signal;
+      if (signal === 'InnerCommandIssue') return formatNumber(inner) + ' 次子命令异常';
+      return signal === 'Failed' ? (failedTools ? formatNumber(failedTools) + ' 次外层工具失败' : (round.status === 'failed' ? '失败' : '异常')) : signal;
     });
     var tone = signals[0] === 'Failed' ? ' sd-signal-badge--failed' : (signals[0] === 'Subagent' ? ' sd-signal-badge--subagent' : '');
     html = '<span class="sd-round-signals"><span class="sd-signal-badge' + tone + '" title="' + escapeHtml(labels[0]) + '">' + escapeHtml(labels[0]) + '</span>';

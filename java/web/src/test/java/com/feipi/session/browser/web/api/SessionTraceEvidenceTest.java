@@ -20,6 +20,7 @@ import com.feipi.session.browser.domain.normalized.SourceFileRole;
 import com.feipi.session.browser.domain.normalized.SourceUnitCatalogEntry;
 import com.feipi.session.browser.domain.normalized.SourceUnitDirection;
 import com.feipi.session.browser.domain.normalized.SourceUnitRefRange;
+import com.feipi.session.browser.domain.source.SourceToolObservation;
 import com.feipi.session.browser.query.api.PayloadVisibility;
 import java.util.List;
 import java.util.Map;
@@ -43,7 +44,7 @@ class SessionTraceEvidenceTest {
         .containsEntry("summaryRole", "user")
         .containsEntry("time", "09:02:03");
     assertThat(rows.get(1).parity())
-        .containsEntry("summary", "Shell × 2")
+        .containsEntry("summary", "Shell × 2 · 如 printf")
         .containsEntry("summaryRole", "tool");
     assertThat(rows.get(1).callCount()).isEqualTo(2);
     assertThat(rows.get(1).toolCallCount()).isEqualTo(2);
@@ -123,11 +124,11 @@ class SessionTraceEvidenceTest {
     assertThat(parity.round(1).toMap())
         .containsEntry("summary", "检查合成模块")
         .containsEntry("time", "09:02:03");
-    assertThat(parity.round(2).toMap()).containsEntry("summary", "Shell");
+    assertThat(parity.round(2).toMap()).containsEntry("summary", "Shell · printf");
     assertThat(parity.round(2).toMap()).containsEntry("time", "09:03:04");
     var rows = RoundIndexProjection.pageDtos(detail, artifact, parity);
     assertThat(rows.getFirst().parity()).containsEntry("summary", "检查合成模块");
-    assertThat(rows.get(1).parity()).containsEntry("summary", "Shell");
+    assertThat(rows.get(1).parity()).containsEntry("summary", "Shell · printf");
   }
 
   @Test
@@ -140,11 +141,81 @@ class SessionTraceEvidenceTest {
         .containsEntry("sessionFilePath", "");
   }
 
+  @Test
+  void innerCommandSignalsAgreeAcrossFiltersDiagnosticsAndResultsWithoutCountingOuterFailure()
+      throws Exception {
+    var content =
+        content(
+            "function_call_output",
+            List.of(
+                innerTool("ta", "a", false, 1),
+                tool("tb", "b", false),
+                innerTool("tc", "child", true, null)));
+    var base = SessionDetailParityAnalyzerTest.healthDetail(false, 0);
+    var summary = SessionDetailParityAnalyzer.analyze(base, null, content, false);
+    assertThat(summary.metrics)
+        .containsEntry("failedTools", 0L)
+        .containsEntry("innerCommandIssues", 2L)
+        .containsEntry("issueRounds", 2L);
+    assertThat(summary.diagnostics).containsEntry("runHealth", "Issue signals detected");
+    var rows = SessionContentProjection.rounds(base, content);
+    assertThat(rows).extracting("failedToolCount").containsOnly(0);
+    assertThat(rows.stream().filter(row -> Boolean.TRUE.equals(row.parity().get("hasIssues"))))
+        .extracting("roundIndex")
+        .containsExactly(1, 2);
+    var materialized = content.toArtifact();
+    var detail =
+        new com.feipi.session.browser.application.sessiondetail.SessionDetail(
+            base.sessionRow(),
+            com.feipi.session.browser.application.sessiondetail.SessionDetailAssembler.buildRounds(
+                materialized.calls(), materialized.toolExecutions()),
+            List.of(),
+            PayloadVisibility.STANDARD,
+            "",
+            "",
+            "synthetic");
+    var materializedResult = SessionDetailParityAnalyzer.analyze(detail, materialized, false);
+    assertThat(materializedResult.metrics)
+        .containsEntry("failedTools", 0L)
+        .containsEntry("innerCommandIssues", 2L);
+    assertThat(materializedResult.round(2).hasIssues()).isTrue();
+
+    var diagnostics = SessionExecutionProjection.diagnostics(content);
+    assertThat(diagnostics.failures()).isZero();
+    assertThat(diagnostics.innerCommandIssues()).isEqualTo(2);
+    assertThat(diagnostics.firstFailure()).isEqualTo("ta");
+    assertThat(diagnostics.firstFailureEvidence().kind()).isEqualTo("inner_command_exit");
+    assertThat(diagnostics.firstFailureEvidence().exitCode()).isEqualTo(1);
+    assertThat(diagnostics.firstFailureTool().resultObserved()).isTrue();
+    var filtered =
+        SessionExecutionProjection.read(content, "filtered-test", null, 20, "ta", "failed");
+    assertThat(filtered.items())
+        .extracting(item -> item.tool().toolCallId())
+        .containsExactly("ta", "tc");
+
+    var result = SessionContentPreviews.read(content, "ta").toolResultEvidence();
+    assertThat(result.durationNanos()).isNull();
+    assertThat(result.durationMs()).isNull();
+    assertThat(result.innerCommand())
+        .isEqualTo(
+            new ApiResponses.InnerCommandEvidence(
+                8_001L, 1, "failed", "codex:item_completed#event[4]"));
+    assertThat(SessionContentPreviews.read(content, "tb").toolResultEvidence().innerCommand())
+        .isNull();
+  }
+
   static NormalizedSessionContent content() {
     return content("function_call_output");
   }
 
   private static NormalizedSessionContent content(String resultType) {
+    return content(
+        resultType,
+        List.of(tool("ta", "a", false), tool("tb", "b", false), tool("tc", "child", true)));
+  }
+
+  private static NormalizedSessionContent content(
+      String resultType, List<NormalizedToolExecution> tools) {
     var catalog =
         Map.of(
             "user", entry("user", "input_text", true, "检查合成模块", "", Map.of("role", "user")),
@@ -228,7 +299,7 @@ class SessionTraceEvidenceTest {
                 Optional.empty(),
                 Optional.empty())),
         calls,
-        List.of(tool("ta", "a", false), tool("tb", "b", false), tool("tc", "child", true)),
+        tools,
         List.of(),
         catalog,
         Map.of("messages", List.of("user")));
@@ -319,5 +390,30 @@ class SessionTraceEvidenceTest {
         0,
         List.of(),
         child ? Optional.of("synthetic-child") : Optional.empty());
+  }
+
+  private static NormalizedToolExecution innerTool(
+      String id, String owner, boolean child, Integer exit) {
+    return new NormalizedToolExecution(
+        id,
+        "exec_command",
+        child ? CallScope.SUBAGENT : CallScope.MAIN,
+        owner,
+        id.equals("ta") ? Optional.of("b") : Optional.empty(),
+        Optional.empty(),
+        Optional.empty(),
+        null,
+        List.of(),
+        child ? Optional.of("synthetic-child") : Optional.empty(),
+        Optional.of(
+            new SourceToolObservation(
+                id,
+                8_001L,
+                exit,
+                "failed",
+                null,
+                SourceToolObservation.INNER_COMMAND,
+                "codex:item_completed#event[4]",
+                null)));
   }
 }

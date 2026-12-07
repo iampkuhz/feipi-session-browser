@@ -57,7 +57,7 @@ final class CodexInnerCommand {
     String output = item.path("aggregated_output").asText("").strip();
     String status = item.path("status").asText("");
     if (command.length() < 12
-        || !input.contains(command)
+        || !CodexExecEvidenceText.containsCommand(input, command)
         || output.length() < 16
         || output.length() > MAX_RETAINED_BYTES
         || !Set.of("completed", "failed").contains(status)) {
@@ -71,7 +71,8 @@ final class CodexInnerCommand {
     if ("custom_tool_call_output".equals(subtype)
         && evidence != null
         && pendingId.equals(payload.path("call_id").asText(""))
-        && containsOutput(payload.path("output"), evidence.output())) {
+        && CodexExecEvidenceText.corroboratesOutput(
+            payload.path("output"), evidence.output(), evidence.exit())) {
       var projection = payload.putObject(PROJECTED);
       projection.put("ordinal", evidence.ordinal());
       projection.put("status", evidence.status());
@@ -89,16 +90,6 @@ final class CodexInnerCommand {
 
   private static JsonNode integralOrInvalid(JsonNode node) {
     return node.isIntegralNumber() ? node : com.fasterxml.jackson.databind.node.NullNode.instance;
-  }
-
-  private static boolean containsOutput(JsonNode value, String output) {
-    if (value.isTextual()) return value.asText().contains(output);
-    if (value.isArray()) {
-      for (JsonNode part : value) {
-        if (part.path("text").asText("").contains(output)) return true;
-      }
-    }
-    return false;
   }
 
   private void clearEvidence() {

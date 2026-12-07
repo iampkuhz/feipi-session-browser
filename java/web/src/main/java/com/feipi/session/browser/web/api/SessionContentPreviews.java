@@ -208,7 +208,8 @@ final class SessionContentPreviews {
             .observation()
             .filter(com.feipi.session.browser.domain.source.SourceToolObservation::measuresTool)
             .map(observation -> observation.durationNanos())
-            .orElse(null));
+            .orElse(null),
+        ToolFailureEvidence.innerCommand(resultTool.observation().orElse(null)));
   }
 
   boolean hasPayload(NormalizedCall call, boolean request) {

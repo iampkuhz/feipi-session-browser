@@ -138,7 +138,7 @@ final class SessionExecutionProjection {
               } else {
                 for (int ordinal = 0; ordinal < owned.size(); ordinal++) {
                   var tool = owned.get(ordinal);
-                  if (!"failed".equals(filter) || failed(tool))
+                  if (!"failed".equals(filter) || firstIssueEvidence(tool) != null)
                     items.add(new Item(group, tool, ordinal + 1));
                 }
               }
@@ -162,7 +162,8 @@ final class SessionExecutionProjection {
                 false,
                 false,
                 "");
-        if (!"failed".equals(filter) || failed(tool)) items.add(new Item(group, tool, 0));
+        if (!"failed".equals(filter) || firstIssueEvidence(tool) != null)
+          items.add(new Item(group, tool, 0));
       }
     }
     if (target != null) {
@@ -232,6 +233,7 @@ final class SessionExecutionProjection {
     long measured = 0;
     var workNanos = BigInteger.ZERO;
     long failed = 0;
+    long innerCommandIssues = 0;
     String firstFailure = "";
     String firstFailureResultPreview = "";
     ApiResponses.ToolExecutionSummary firstFailureTool = null;
@@ -278,22 +280,22 @@ final class SessionExecutionProjection {
             var family = List.of(summary.scope(), summary.subagentId(), summary.name());
             families.computeIfAbsent(family, key -> new WorkloadBuilder()).add(summary);
           }
-          if (failed(summary)) {
-            failed++;
-            if (firstFailure.isEmpty()) {
-              firstFailure = tool.toolCallId();
-              // 只为首个失败读取结果，沿用原文弹框的标准脱敏。
-              var result =
-                  new SessionContentReader(content, 0)
-                      .payload("tool:result:" + firstFailure, PayloadVisibility.STANDARD);
-              firstFailureResultPreview =
-                  result.map(value -> shortText(value.content())).orElse("");
-              firstFailureTool =
-                  firstFailureResultPreview.isBlank()
-                      ? summary
-                      : SessionApiHandler.toolSummary(
-                          tool, inputs.get(tool.toolCallId()), true, previews.toolTimestamp(tool));
-            }
+          boolean outerFailed = failed(summary);
+          boolean innerFailed = ToolFailureEvidence.inner(summary.observation()) != null;
+          if (outerFailed) failed++;
+          if (innerFailed) innerCommandIssues++;
+          if (firstFailure.isEmpty() && (outerFailed || innerFailed)) {
+            firstFailure = tool.toolCallId();
+            // 只为首个问题读取结果，沿用原文弹框的标准脱敏。
+            var result =
+                new SessionContentReader(content, 0)
+                    .payload("tool:result:" + firstFailure, PayloadVisibility.STANDARD);
+            firstFailureResultPreview = result.map(value -> shortText(value.content())).orElse("");
+            firstFailureTool =
+                firstFailureResultPreview.isBlank()
+                    ? summary
+                    : SessionApiHandler.toolSummary(
+                        tool, inputs.get(tool.toolCallId()), true, previews.toolTimestamp(tool));
           }
           if (summary.durationMs() != null) {
             measured++;
@@ -325,6 +327,7 @@ final class SessionExecutionProjection {
         measured,
         new BigDecimal(workNanos, 6).doubleValue(),
         failed,
+        innerCommandIssues,
         firstFailure,
         longest.values().stream()
             .sorted(Comparator.comparing(SessionExecutionProjection::preciseNanos).reversed())
@@ -664,33 +667,16 @@ final class SessionExecutionProjection {
     return failureEvidence(tool) != null;
   }
 
-  static FailureEvidence failureEvidence(ApiResponses.ToolExecutionSummary tool) {
-    if (tool == null) return null;
-    var observation = tool.observation();
-    if (observation != null && !observation.measuresTool()) observation = null;
-    Integer exit =
-        observation != null && observation.exitCode() != null
-            ? observation.exitCode()
-            : tool.exitCode();
-    if (exit != null && exit != 0) return new FailureEvidence("nonzero_exit", exit, null);
-    String explicit = observation == null ? "" : observation.status();
-    if ("failed".equals(explicit) || "error".equals(explicit) || "cancelled".equals(explicit))
-      return new FailureEvidence("executor_status", null, explicit);
-    if (!tool.status().isBlank()
-        && !List.of("ok", "success", "completed", "running", "pending", "queued")
-            .contains(tool.status().toLowerCase(java.util.Locale.ROOT)))
-      return new FailureEvidence("result_signal", null, null);
-    return null;
+  static ToolFailureEvidence failureEvidence(ApiResponses.ToolExecutionSummary tool) {
+    return tool == null
+        ? null
+        : ToolFailureEvidence.outer(tool.status(), tool.exitCode(), tool.observation());
   }
 
-  /**
-   * 首个满足旧失败判定的有界依据，不承载任意结果原文。
-   *
-   * @param kind 固定依据类别
-   * @param exitCode 有效非零退出码，仅退出依据存在
-   * @param executorStatus 精确负面执行器状态，仅状态依据存在
-   */
-  record FailureEvidence(String kind, Integer exitCode, String executorStatus) {}
+  private static ToolFailureEvidence firstIssueEvidence(ApiResponses.ToolExecutionSummary tool) {
+    var outer = failureEvidence(tool);
+    return outer != null || tool == null ? outer : ToolFailureEvidence.inner(tool.observation());
+  }
 
   private static java.math.BigInteger preciseNanos(ApiResponses.ToolExecutionSummary tool) {
     if (tool.observation() != null && tool.observation().durationNanos() != null)
@@ -865,8 +851,9 @@ final class SessionExecutionProjection {
    * @param totalTools 所有工具数
    * @param measuredTools 有时长证据的工具数
    * @param measuredWorkMs 已测工具工作量之和
-   * @param failures 观察到失败信号的数量
-   * @param firstFailure 首个失败定位标识
+   * @param failures 观察到外层工具失败信号的数量
+   * @param innerCommandIssues 可靠匹配的子命令异常数
+   * @param firstFailure 首个失败或子命令异常的定位标识
    * @param longestByName 各同名且同口径工具已测最长项
    * @param measuredKinds 有时长证据的工具类别总数
    * @param firstFailureTool 首个失败动作的安全短摘要，未观察到失败时为空
@@ -884,6 +871,7 @@ final class SessionExecutionProjection {
       long measuredTools,
       double measuredWorkMs,
       long failures,
+      long innerCommandIssues,
       String firstFailure,
       List<ApiResponses.ToolExecutionSummary> longestByName,
       long measuredKinds,
@@ -896,10 +884,10 @@ final class SessionExecutionProjection {
       String lastReplyCallId,
       LongOperations longOperations,
       WorkloadSignals workloadSignals) {
-    /** 只从既有首工具派生，不读取其它内容或改变构造入口。 */
+    /** 只从首个问题关联的工具证据派生。 */
     @JsonProperty("firstFailureEvidence")
-    public FailureEvidence firstFailureEvidence() {
-      return failureEvidence(firstFailureTool);
+    public ToolFailureEvidence firstFailureEvidence() {
+      return firstIssueEvidence(firstFailureTool);
     }
 
     /** 空内容投影仍使用同一包内构造入口，不虚构可信累计项。 */
@@ -917,6 +905,7 @@ final class SessionExecutionProjection {
           measuredTools,
           measuredWorkMs,
           failures,
+          0,
           firstFailure,
           longestByName,
           measuredKinds,

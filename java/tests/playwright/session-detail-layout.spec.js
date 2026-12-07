@@ -166,9 +166,8 @@ test.describe('正文弹框内的归因布局', () => {
     expect(usageGroupBox.width).toBeCloseTo(readingBox.width, 0);
     expect(visibleNoteBox.x).toBeCloseTo(meterBox.x, 0);
     expect(visibleNoteBox.width).toBeCloseTo(meterBox.width, 0);
-    expect(meterBox.y + meterBox.height).toBeLessThanOrEqual(readingBox.y);
+    expect(readingBox.y + readingBox.height).toBeLessThanOrEqual(usageGroupBox.y);
     expect(summaryBox.height).toBeLessThanOrEqual(32);
-    expect(usageGroupBox.y + usageGroupBox.height).toBeLessThanOrEqual(readingBox.y);
     expect(panelBox.width - readingBox.width).toBeLessThanOrEqual(44);
     await expect(grid).toBeVisible();
     await expect(disclosure.locator('summary')).toHaveCount(0);
@@ -273,7 +272,7 @@ for (const width of [1024, 1440]) {
     await expect(table.getByRole('columnheader')).toHaveText(['轮次', '摘要', '本行 Token', '原文入口', '时间', '耗时']);
     await expect(row.getByRole('cell')).toHaveCount(6);
     const summary = row.locator('.summary-col');
-    await expect(summary).toContainText('9 次工具失败');
+    await expect(summary).toContainText('9 次外层工具失败');
     await summary.getByRole('button', { name: '查看全部信号' }).click();
     await expect(summary.locator('[popover]')).toBeVisible();
     await expect(summary.locator('[popover]')).toContainText('Payload Gap');

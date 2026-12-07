@@ -94,10 +94,13 @@ final class SessionContentProjection {
           var inline = inlineToolPreviews.remove(tool.toolCallId());
           var input = inline == null ? previews.toolInput(tool.toolCallId()) : inline;
           summary.toolCounts.merge(ToolInputPreview.category(tool.name(), input), 1, Integer::sum);
+          if (summary.toolOperation.isEmpty())
+            summary.toolOperation = ToolInputPreview.operationHint(input);
           if (SessionDetailParityAnalyzer.hasFailedStatus(tool)) {
             summary.failed++;
             summary.agentUsage.markFailure(tool);
           }
+          if (ToolFailureEvidence.hasInnerIssue(tool)) summary.innerCommandIssues++;
         }
       }
     }
@@ -133,7 +136,7 @@ final class SessionContentProjection {
           summary.calls == 0 && summary.tools == 0 && summary.userPreview.isEmpty()
               ? RoundContentProjection.observedInputSummary(detail.sessionRow())
               : "";
-      String toolSummary = ToolActionCategory.summary(summary.toolCounts);
+      String toolSummary = ToolActionCategory.summary(summary.toolCounts, summary.toolOperation);
       String preview =
           !summary.userPreview.isEmpty()
               ? summary.userPreview
@@ -179,7 +182,8 @@ final class SessionContentProjection {
                       Map.entry(
                           "isUserInput",
                           !observedInput.isEmpty() || !summary.userPreview.isEmpty()),
-                      Map.entry("hasIssues", summary.failed > 0),
+                      Map.entry("hasIssues", summary.failed > 0 || summary.innerCommandIssues > 0),
+                      Map.entry("innerCommandIssues", summary.innerCommandIssues),
                       Map.entry("isLowCache", lowCache),
                       Map.entry("isFreshSpike", freshSpike),
                       Map.entry("modelCallEvidence", summary.calls == 1 ? summary.evidence : ""),
@@ -200,6 +204,7 @@ final class SessionContentProjection {
     int confirmedCalls;
     int tools;
     int failed;
+    int innerCommandIssues;
     long fresh;
     long read;
     long write;
@@ -215,6 +220,7 @@ final class SessionContentProjection {
     String assistantPreview = "";
     String compactionPreview = "";
     String time = "";
+    String toolOperation = "";
     final Map<String, Integer> toolCounts = new LinkedHashMap<>();
   }
 }

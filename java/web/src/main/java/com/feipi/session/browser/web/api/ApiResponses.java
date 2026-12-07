@@ -195,9 +195,25 @@ public final class ApiResponses {
    * @param declaredAt 记录的工具声明时间
    * @param durationMs 来源记录的执行耗时（毫秒）
    * @param durationNanos 执行器上报的原始执行耗时（纳秒）
+   * @param innerCommand 已关联的子命令证据，不计入外层耗时
    */
   public record ToolResultEvidence(
-      String name, String declaredAt, Long durationMs, Long durationNanos) {}
+      String name,
+      String declaredAt,
+      Long durationMs,
+      Long durationNanos,
+      InnerCommandEvidence innerCommand) {}
+
+  /**
+   * 子命令完成事件中的标量证据，不含命令、输出、进程或路径。
+   *
+   * @param durationNanos 子命令耗时（纳秒），未提供时为空
+   * @param exitCode 子命令退出码，未提供时为空
+   * @param status 执行器记录的子命令状态
+   * @param source 已核对的源事件引用
+   */
+  public record InnerCommandEvidence(
+      Long durationNanos, Integer exitCode, String status, String source) {}
 
   /**
    * round lazy-load API 响应。

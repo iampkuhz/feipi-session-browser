@@ -60,6 +60,7 @@ final class SessionDetailParityAnalyzer {
   private static final String FIELD_CONTENT = "content";
   private static final String FIELD_FAILED_TOOLS = "failedTools";
   private static final String FIELD_FAILED_TOOLS_RATE = "failedToolsRate";
+  private static final String FIELD_INNER_COMMAND_ISSUES = "innerCommandIssues";
   private static final String FIELD_OUTPUT = "output";
   private static final String FIELD_TOKENS = "tokens";
   private static final String FIELD_TOOL = "tool";
@@ -102,6 +103,7 @@ final class SessionDetailParityAnalyzer {
     long main = 0;
     long child = 0;
     long failed = 0;
+    long innerCommandIssues = 0;
     Set<String> children = new HashSet<>();
     Map<String, CompactAgent> agents = new LinkedHashMap<>();
     agents.put("main", new CompactAgent(CallScope.MAIN, ""));
@@ -131,6 +133,7 @@ final class SessionDetailParityAnalyzer {
         for (var tool : unit.toolExecutions()) {
           boolean failure = hasFailedStatus(tool);
           if (failure) failed++;
+          if (ToolFailureEvidence.hasInnerIssue(tool)) innerCommandIssues++;
           var group = compactAgent(agents, tool.scope(), tool.subagentId().orElse(""));
           if (tool.scope() == CallScope.SUBAGENT)
             tool.subagentId().filter(id -> !id.isBlank()).ifPresent(children::add);
@@ -153,6 +156,7 @@ final class SessionDetailParityAnalyzer {
       for (var row : rows) {
         var parity = new RoundParity(row.roundIndex());
         parity.signals.addAll(row.signals());
+        parity.innerCommandIssues = (Integer) row.parity().get(FIELD_INNER_COMMAND_ISSUES);
         if (Boolean.TRUE.equals(row.parity().get("isUserInput"))) {
           parity.summary = row.parity().get("summary").toString();
           parity.userInput = true;
@@ -176,8 +180,7 @@ final class SessionDetailParityAnalyzer {
           new io.javalin.http.InternalServerErrorResponse("normalized content read failed")
               .initCause(exception);
     }
-    long issueRounds =
-        roundParity.values().stream().filter(value -> value.signals.contains("Failed")).count();
+    long issueRounds = roundParity.values().stream().filter(RoundParity::hasWorkloadIssues).count();
     for (var map : List.of(metrics, diagnostics)) {
       addCoverage(map, true);
       map.put("mainCalls", main);
@@ -185,6 +188,7 @@ final class SessionDetailParityAnalyzer {
       map.put("workloadCalls", main + child);
       map.put("toolCalls", tools);
       map.put("failedTools", failed);
+      map.put(FIELD_INNER_COMMAND_ISSUES, innerCommandIssues);
       map.put("subagentRuns", (long) children.size());
       map.put("issueRounds", issueRounds);
       map.put("failedToolsRate", ratioLabel(failed, tools));
@@ -201,7 +205,11 @@ final class SessionDetailParityAnalyzer {
             "freshSpikeRounds",
             roundParity.values().stream().filter(value -> value.freshSpike).count());
       else map.remove("freshSpikeRounds");
-      map.put("runHealth", failed > 0 ? "Issue signals detected" : "No issue signals detected");
+      map.put(
+          "runHealth",
+          hasRunIssues(failed, innerCommandIssues, 0)
+              ? "Issue signals detected"
+              : "No issue signals detected");
       // 尚未独立分析引用对应的正文覆盖情况，不能将未测量状态报告为零缺失。
       map.put("payloadGapsAvailable", false);
       map.remove("payloadGaps");
@@ -354,6 +362,10 @@ final class SessionDetailParityAnalyzer {
         artifact == null
             ? row.subagentInstanceCount()
             : children.stream().filter(group -> !group.sessionId.isBlank()).count();
+    Long innerCommandIssues =
+        artifact == null
+            ? null
+            : artifact.toolExecutions().stream().filter(ToolFailureEvidence::hasInnerIssue).count();
     long inputSide = row.freshInputTokens() + row.cacheReadTokens() + row.cacheWriteTokens();
     long lowCacheRounds = rounds.values().stream().filter(round -> round.lowCache).count();
     long freshSpikeRounds = rounds.values().stream().filter(round -> round.freshSpike).count();
@@ -368,7 +380,8 @@ final class SessionDetailParityAnalyzer {
                 && (!artifact.calls().isEmpty() || !artifact.toolExecutions().isEmpty()));
 
     RunIssueSummary issueSummary =
-        new RunIssueSummary(totalTools, failedTools, payloadGaps, contentMeasured, issueRounds);
+        new RunIssueSummary(
+            totalTools, failedTools, innerCommandIssues, payloadGaps, contentMeasured, issueRounds);
     Map<String, Object> diagnostics =
         diagnosticsMap(
             new DiagnosticsInput(
@@ -451,8 +464,11 @@ final class SessionDetailParityAnalyzer {
   }
 
   static boolean hasFailedStatus(NormalizedToolExecution execution) {
-    return execution.status().filter(status -> !status.isBlank()).isPresent()
-        || execution.exitCode().filter(code -> code != 0).isPresent();
+    return ToolFailureEvidence.outer(
+            execution.status().orElse(""),
+            execution.exitCode().orElse(null),
+            execution.observation().orElse(null))
+        != null;
   }
 
   private static String resolveSessionFilePath(
@@ -815,10 +831,9 @@ final class SessionDetailParityAnalyzer {
       }
     }
     if (artifact != null) {
-      artifact.toolExecutions().stream()
-          .filter(SessionDetailParityAnalyzer::hasFailedStatus)
-          .map(NormalizedToolExecution::toolCallId)
-          .forEach(failedIds::add);
+      for (var tool : artifact.toolExecutions()) {
+        if (hasFailedStatus(tool)) failedIds.add(tool.toolCallId());
+      }
     }
     Map<Integer, RoundParity> result = new LinkedHashMap<>();
     var previews = artifact == null ? null : SessionContentPreviews.readArtifact(artifact);
@@ -875,14 +890,16 @@ final class SessionDetailParityAnalyzer {
       NormalizedSessionArtifact artifact,
       Set<String> recordedResults) {
     Set<String> failureIds = new HashSet<>();
+    Set<String> innerIssueIds = new HashSet<>();
     for (NormalizedToolExecution execution : artifact.toolExecutions()) {
-      if (!round.calls().contains(execution.declaredByCallId())
-          || !hasFailedStatus(execution)
-          || !failureIds.add(execution.toolCallId())) continue;
+      if (!round.calls().contains(execution.declaredByCallId())) continue;
+      if (ToolFailureEvidence.hasInnerIssue(execution)) innerIssueIds.add(execution.toolCallId());
+      if (!hasFailedStatus(execution) || !failureIds.add(execution.toolCallId())) continue;
       boolean child = execution.scope() == CallScope.SUBAGENT;
       String signal = child ? "Subagent failed" : "Failed";
       if (!parity.signals.contains(signal)) parity.signals.add(signal);
     }
+    parity.innerCommandIssues = innerIssueIds.size();
     Set<String> displayedCalls =
         Set.copyOf(RoundIndexProjection.project(round, artifact).callIds());
     for (NormalizedCall call : artifact.calls()) {
@@ -997,6 +1014,8 @@ final class SessionDetailParityAnalyzer {
     map.put("workloadCalls", input.workload);
     map.put("toolCalls", totalTools);
     map.put(FIELD_FAILED_TOOLS, failedTools);
+    if (issueSummary.innerCommandIssues != null)
+      map.put(FIELD_INNER_COMMAND_ISSUES, issueSummary.innerCommandIssues);
     map.put(FIELD_FAILED_TOOLS_RATE, ratioLabel(failedTools, totalTools));
     map.put("subagentRuns", input.subagentRuns);
     map.put("inputSideTokens", inputSide);
@@ -1012,7 +1031,7 @@ final class SessionDetailParityAnalyzer {
         "runHealth",
         !issueSummary.contentMeasured
             ? "Unknown"
-            : hasRunIssues(failedTools, payloadGaps)
+            : hasRunIssues(failedTools, issueSummary.innerCommandIssues, payloadGaps)
                 ? "Issue signals detected"
                 : "No issue signals detected");
     Double active =
@@ -1085,12 +1104,14 @@ final class SessionDetailParityAnalyzer {
         "runHealth",
         !issueSummary.contentMeasured
             ? "Unknown"
-            : hasRunIssues(failedTools, payloadGaps)
+            : hasRunIssues(failedTools, issueSummary.innerCommandIssues, payloadGaps)
                 ? "Issue signals detected"
                 : "No issue signals detected");
     map.put("issueRounds", issueSummary.issueRounds);
     map.put("toolCalls", totalTools);
     map.put(FIELD_FAILED_TOOLS, failedTools);
+    if (issueSummary.innerCommandIssues != null)
+      map.put(FIELD_INNER_COMMAND_ISSUES, issueSummary.innerCommandIssues);
     map.put(FIELD_FAILED_TOOLS_RATE, ratioLabel(failedTools, totalTools));
     map.put("payloadGaps", payloadGaps);
     map.put("attributionGapsAvailable", false);
@@ -1366,8 +1387,10 @@ final class SessionDetailParityAnalyzer {
     return total;
   }
 
-  private static boolean hasRunIssues(long failedTools, long payloadGaps) {
-    return failedTools > 0 || payloadGaps > 0;
+  private static boolean hasRunIssues(long failedTools, Long innerCommandIssues, long payloadGaps) {
+    return failedTools > 0
+        || (innerCommandIssues != null && innerCommandIssues > 0)
+        || payloadGaps > 0;
   }
 
   private static String extractAgentId(String output) {
@@ -1646,6 +1669,7 @@ final class SessionDetailParityAnalyzer {
     boolean freshSpike;
     boolean payloadGap;
     long payloadGaps;
+    int innerCommandIssues;
     boolean userInput;
 
     RoundParity(int roundIndex) {
@@ -1653,7 +1677,7 @@ final class SessionDetailParityAnalyzer {
     }
 
     boolean hasIssues() {
-      return !failedToolIds.isEmpty() || payloadGap;
+      return !failedToolIds.isEmpty() || innerCommandIssues > 0 || payloadGap;
     }
 
     boolean hasWorkloadIssues() {
@@ -1672,6 +1696,7 @@ final class SessionDetailParityAnalyzer {
       map.put("isUserInput", userInput);
       map.put("hasPayloadGap", payloadGap);
       map.put("hasIssues", hasIssues());
+      map.put(FIELD_INNER_COMMAND_ISSUES, innerCommandIssues);
       map.put("failedToolIds", List.copyOf(failedToolIds));
       map.put("signals", List.copyOf(new LinkedHashSet<>(signals)));
       return map;
@@ -1814,6 +1839,7 @@ final class SessionDetailParityAnalyzer {
   private static final class RunIssueSummary {
     final long totalTools;
     final long failedTools;
+    final Long innerCommandIssues;
     final long payloadGaps;
     final boolean contentMeasured;
     final int issueRounds;
@@ -1821,11 +1847,13 @@ final class SessionDetailParityAnalyzer {
     RunIssueSummary(
         long totalTools,
         long failedTools,
+        Long innerCommandIssues,
         long payloadGaps,
         boolean contentMeasured,
         int issueRounds) {
       this.totalTools = totalTools;
       this.failedTools = failedTools;
+      this.innerCommandIssues = innerCommandIssues;
       this.payloadGaps = payloadGaps;
       this.contentMeasured = contentMeasured;
       this.issueRounds = issueRounds;
