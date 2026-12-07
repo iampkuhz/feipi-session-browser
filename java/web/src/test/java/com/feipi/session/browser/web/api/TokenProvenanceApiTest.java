@@ -4,8 +4,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.feipi.session.browser.domain.normalized.TokenProvenance;
-import com.feipi.session.browser.web.api.DashboardApiResponses.CacheInputDto;
-import com.feipi.session.browser.web.api.DashboardApiResponses.RatioDto;
 import com.feipi.session.browser.web.api.PageApiDtos.TokenSegments;
 import org.junit.jupiter.api.Test;
 
@@ -55,12 +53,12 @@ class TokenProvenanceApiTest {
 
   @Test
   void reportedZeroIsDistinctFromMissingCache() {
-    var zero = CacheInputDto.of(11, 0, 0, REPORTED);
-    assertThat(zero.ratio().value()).isZero();
-    assertThat(zero.ratio().reason()).isEmpty();
-    var unavailable = CacheInputDto.of(11, 0, 0, ESTIMATED);
-    assertThat(unavailable.ratio().value()).isNull();
-    assertThat(unavailable.ratio().reason()).isEqualTo("token_measurement_unavailable");
+    var zero = RatioDto.of(0.0, REPORTED);
+    assertThat(zero.value()).isZero();
+    assertThat(zero.reason()).isEmpty();
+    var unavailable = RatioDto.of(0.0, ESTIMATED);
+    assertThat(unavailable.value()).isNull();
+    assertThat(unavailable.reason()).isEqualTo("token_measurement_unavailable");
     assertThat(unavailable.provenance()).isEqualTo(ESTIMATED);
   }
 

@@ -4,8 +4,6 @@ import com.feipi.session.browser.application.QueryCompositionRoot;
 import com.feipi.session.browser.application.imports.ImportedSessionUseCase;
 import com.feipi.session.browser.index.api.IndexQueryException;
 import com.feipi.session.browser.web.api.ApiResponses.ApiErrorResponse;
-import com.feipi.session.browser.web.api.DashboardApiHandler;
-import com.feipi.session.browser.web.api.DashboardInspectionApiHandler;
 import com.feipi.session.browser.web.api.ExportApiHandler;
 import com.feipi.session.browser.web.api.GlossaryApiHandler;
 import com.feipi.session.browser.web.api.ImportedSessionApiHandler;
@@ -187,7 +185,7 @@ public final class WebCompositionRoot {
     javalinConfig.routes.get("/healthz", WebServer::healthHandler);
 
     // 页面路由
-    DashboardPage dashboardPage = new DashboardPage(queryRoot, templates);
+    DashboardPage dashboardPage = new DashboardPage(queryRoot.sessionList(), templates);
     ProjectsPage projectsPage = new ProjectsPage(queryRoot, templates);
     SessionsPage sessionsPage = new SessionsPage(queryRoot, templates);
     SessionDetailPage sessionDetailPage = new SessionDetailPage(queryRoot, templates);
@@ -269,31 +267,6 @@ public final class WebCompositionRoot {
         new com.feipi.session.browser.web.api.ScanStatusApiHandler(queryRoot)::handle);
     javalinConfig.routes.post("/api/local/skill-reference", SessionSkillReference::reveal);
     IndexSnapshotGuard snapshot = new IndexSnapshotGuard(queryRoot::publishedGeneration);
-    DashboardApiHandler dashboardApiHandler = new DashboardApiHandler(queryRoot);
-    var dashboardInspection = new DashboardInspectionApiHandler(queryRoot.dashboardInspection());
-    javalinConfig.routes.get(
-        "/api/dashboard/agents/{agent}/inspection", snapshot.wrap(dashboardInspection::handle));
-    javalinConfig.routes.get(
-        "/api/dashboard/summary", snapshot.wrap(dashboardApiHandler::handleSummary));
-    javalinConfig.routes.get(
-        "/api/dashboard/trends/sessions", snapshot.wrap(dashboardApiHandler::handleSessionsTrend));
-    javalinConfig.routes.get(
-        "/api/dashboard/trends/tokens", snapshot.wrap(dashboardApiHandler::handleTokenTrend));
-    javalinConfig.routes.get(
-        "/api/dashboard/trends/prompts", snapshot.wrap(dashboardApiHandler::handlePromptTrend));
-    javalinConfig.routes.get(
-        "/api/dashboard/trends/cache-health",
-        snapshot.wrap(dashboardApiHandler::handleCacheHealth));
-    javalinConfig.routes.get(
-        "/api/dashboard/agents/contribution",
-        snapshot.wrap(dashboardApiHandler::handleAgentContribution));
-    javalinConfig.routes.get(
-        "/api/dashboard/agents/efficiency",
-        snapshot.wrap(dashboardApiHandler::handleAgentEfficiency));
-    javalinConfig.routes.get(
-        "/api/dashboard/agents/{agent}/deep-dive",
-        snapshot.wrap(dashboardApiHandler::handleAgentDeepDive));
-
     ExportApiHandler exportApiHandler = new ExportApiHandler(queryRoot);
     javalinConfig.routes.get(
         "/api/export/session/{agent}/{sessionId}/manifest", exportApiHandler::handleManifest);

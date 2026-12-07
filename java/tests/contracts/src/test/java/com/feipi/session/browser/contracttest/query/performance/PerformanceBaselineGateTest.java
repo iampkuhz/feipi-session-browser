@@ -2,7 +2,6 @@ package com.feipi.session.browser.contracttest.query.performance;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import com.feipi.session.browser.application.DashboardUseCase;
 import com.feipi.session.browser.application.SessionListUseCase;
 import com.feipi.session.browser.index.store.sqlite.connection.IndexConnection;
 import com.feipi.session.browser.index.store.sqlite.connection.PragmaConfig;
@@ -12,7 +11,6 @@ import com.feipi.session.browser.index.store.sqlite.schema.IndexSchema;
 import com.feipi.session.browser.query.api.AgentFilter;
 import com.feipi.session.browser.query.api.PageRequest;
 import com.feipi.session.browser.query.api.SessionListFilter;
-import com.feipi.session.browser.query.api.TrendFilter;
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DriverManager;
@@ -36,8 +34,6 @@ import org.junit.jupiter.api.io.TempDir;
  * <ul>
  *   <li>500 行分页查询 < 200ms（含 count）
  *   <li>500 行聚合查询 < 100ms
- *   <li>Dashboard 全局统计 < 100ms
- *   <li>趋势查询 < 200ms
  *   <li>详情查找 < 50ms
  * </ul>
  *
@@ -51,12 +47,6 @@ class PerformanceBaselineGateTest {
 
   /** 聚合查询性能预算（毫秒）。 */
   private static final long AGGREGATE_QUERY_BUDGET_MS = 100;
-
-  /** Dashboard 统计性能预算（毫秒）。 */
-  private static final long DASHBOARD_BUDGET_MS = 100;
-
-  /** 趋势查询性能预算（毫秒）。 */
-  private static final long TREND_BUDGET_MS = 200;
 
   /** 详情查找性能预算（毫秒）。 */
   private static final long LOOKUP_BUDGET_MS = 50;
@@ -293,82 +283,6 @@ class PerformanceBaselineGateTest {
       assertThat(elapsed)
           .as("聚合查询应在 %dms 内完成", AGGREGATE_QUERY_BUDGET_MS)
           .isLessThan(AGGREGATE_QUERY_BUDGET_MS);
-    }
-  }
-
-  @Nested
-  @DisplayName("Dashboard 查询性能")
-  class DashboardPerformance {
-
-    @Test
-    @DisplayName("Dashboard 全局统计在预算内")
-    void dashboardStatsWithinBudget() throws Exception {
-      SqliteAggregateQueryRepository repo = new SqliteAggregateQueryRepository(ic);
-
-      // 预热
-      repo.dashboardStats(AgentFilter.NONE);
-
-      long start = System.nanoTime();
-      var stats = repo.dashboardStats(AgentFilter.NONE);
-      long elapsed = (System.nanoTime() - start) / 1_000_000;
-
-      assertThat(stats.totalSessions()).isEqualTo(FIXTURE_SIZE);
-      assertThat(elapsed)
-          .as("Dashboard 统计应在 %dms 内完成", DASHBOARD_BUDGET_MS)
-          .isLessThan(DASHBOARD_BUDGET_MS);
-    }
-
-    @Test
-    @DisplayName("全部 Dashboard 查询在预算内")
-    void allDashboardQueriesWithinBudget() throws Exception {
-      SqliteAggregateQueryRepository repo = new SqliteAggregateQueryRepository(ic);
-      DashboardUseCase uc = new DashboardUseCase(repo, null, 1);
-
-      long totalStart = System.nanoTime();
-
-      uc.stats(AgentFilter.NONE);
-      uc.tokenBreakdown();
-      uc.modelDistribution();
-      uc.agentDistribution();
-      uc.aggregateMetrics();
-      uc.agentEfficiency();
-
-      long totalElapsed = (System.nanoTime() - totalStart) / 1_000_000;
-
-      // 所有 Dashboard 查询总计应在 1 秒内
-      assertThat(totalElapsed).as("全部 Dashboard 查询总计应在 1000ms 内完成").isLessThan(1000);
-    }
-  }
-
-  @Nested
-  @DisplayName("趋势查询性能")
-  class TrendPerformance {
-
-    @Test
-    @DisplayName("趋势数据查询在预算内")
-    void trendDataWithinBudget() throws Exception {
-      SqliteAggregateQueryRepository repo = new SqliteAggregateQueryRepository(ic);
-
-      long start = System.nanoTime();
-      // 使用足够大的时间窗口覆盖 fixture 数据（2024-01）
-      var trend = repo.trendData(TrendFilter.ofDays(3650));
-      long elapsed = (System.nanoTime() - start) / 1_000_000;
-
-      assertThat(trend).isNotEmpty();
-      assertThat(elapsed).as("趋势查询应在 %dms 内完成", TREND_BUDGET_MS).isLessThan(TREND_BUDGET_MS);
-    }
-
-    @Test
-    @DisplayName("活动趋势查询在预算内")
-    void activityTrendWithinBudget() throws Exception {
-      SqliteAggregateQueryRepository repo = new SqliteAggregateQueryRepository(ic);
-
-      long start = System.nanoTime();
-      var trend = repo.activityTrend(TrendFilter.ofDays(3650));
-      long elapsed = (System.nanoTime() - start) / 1_000_000;
-
-      assertThat(trend).isNotEmpty();
-      assertThat(elapsed).as("活动趋势查询应在 %dms 内完成", TREND_BUDGET_MS).isLessThan(TREND_BUDGET_MS);
     }
   }
 

@@ -41,12 +41,6 @@ class ImportedSessionHttpIntegrationTest {
   private static final String SYNTHETIC_SECRET = "SYNTHETIC_ONLY";
   private static final List<String> PERSONAL_APIS =
       List.of(
-          "/api/dashboard/summary",
-          "/api/dashboard/trends/sessions?grain=week",
-          "/api/dashboard/trends/tokens?grain=week",
-          "/api/dashboard/trends/prompts?grain=week",
-          "/api/dashboard/trends/cache-health?grain=week",
-          "/api/dashboard/agents/contribution",
           "/api/sessions/summary",
           "/api/sessions/rows",
           "/api/projects/summary",
@@ -83,7 +77,7 @@ class ImportedSessionHttpIntegrationTest {
             try (var api =
                 new TestApi(HttpClient.newHttpClient(), "http://localhost:" + app.port())) {
               var before = snapshot(api, queryRoot);
-              JsonNode summary = before.get("/api/dashboard/summary");
+              JsonNode summary = before.get("/api/projects/summary");
               assertThat(summary.path("sessionCount").asLong()).isEqualTo(1);
               assertThat(summary.path("projectCount").asLong()).isEqualTo(1);
               assertTokens(summary.path("tokens"), 50, 20, 10, 21, 101);
@@ -216,12 +210,12 @@ class ImportedSessionHttpIntegrationTest {
             .writerConnection()
             .prepareStatement(
                 """
-        INSERT INTO sessions (session_key, agent, session_id, title, project_key, ended_at,
-          fresh_input_tokens, cache_read_tokens, cache_write_tokens, output_tokens,
-          total_tokens, user_message_count)
-        VALUES ('claude_code:shared-session', 'claude_code', 'shared-session',
-          'Personal baseline', 'personal-project', ?, 50, 20, 10, 21, 101, 1)
-        """)) {
+                INSERT INTO sessions (session_key, agent, session_id, title, project_key, ended_at,
+                  fresh_input_tokens, cache_read_tokens, cache_write_tokens, output_tokens,
+                  total_tokens, user_message_count)
+                VALUES ('claude_code:shared-session', 'claude_code', 'shared-session',
+                  'Personal baseline', 'personal-project', ?, 50, 20, 10, 21, 101, 1)
+                """)) {
       statement.setString(1, LocalDate.now(ZoneOffset.UTC).minusDays(1) + "T12:00:00Z");
       assertThat(statement.executeUpdate()).isEqualTo(1);
     }

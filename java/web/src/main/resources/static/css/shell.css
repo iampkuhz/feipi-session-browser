@@ -139,6 +139,33 @@ body.focus .inspector                  {
   margin-left: auto;
   margin-right: auto;
 }
+
+.shell.dashboard-shell {
+  display: flex;
+  flex-wrap: wrap;
+}
+
+.dashboard-shell .sidebar {
+  flex: 1 1 var(--sidebar);
+}
+
+.dashboard-shell .main {
+  flex-grow: 1;
+  width: calc(100% - var(--sidebar));
+  min-width: min(100%, 38rem);
+}
+
+.dashboard-shell .nav-list {
+  flex-flow: row wrap;
+}
+
+.dashboard-shell .nav-item {
+  flex: 1 1 8rem;
+}
+
+.dashboard-shell .content {
+  padding-inline: clamp(16px, 4vw, 32px);
+}
 /* 中文说明：维护当前前端样式或交互约束，原注释作为代码上下文保留：`─── Topbar actions ────────────────────────────────────────────` */
 .topbar-action {
   width: var(--topbar-action-size);

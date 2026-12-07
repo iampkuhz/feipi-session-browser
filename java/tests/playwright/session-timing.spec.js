@@ -16,7 +16,7 @@ const provenance = { freshInput: 'provider_reported', cacheRead: 'provider_repor
 const tokens = { fresh: 100, cacheRead: 0, cacheWrite: 0, output: 10, total: 110, provenance };
 const pagination = { page: 1, pageSize: 25, totalItems: 1, totalPages: 1 };
 
-async function syntheticPage(page, { timingValue = timing, statistics, injectSource = process.env.FEIPI_UI_PACKAGED_RESOURCES !== '1', lowCacheAvailable = false, start = startedAt } = {}) {
+async function syntheticPage(page, { timingValue = timing, injectSource = process.env.FEIPI_UI_PACKAGED_RESOURCES !== '1', lowCacheAvailable = false, start = startedAt } = {}) {
   if (injectSource) {
     await page.route('**/static/js/**', async (route) => {
       const relative = new URL(route.request().url()).pathname.replace(/^\/static\//, 'static/');
@@ -40,8 +40,7 @@ async function syntheticPage(page, { timingValue = timing, statistics, injectSou
       data = { tokens, timing: timingValue, durationSeconds: 90000, modelExecutionSeconds: 89880,
         toolExecutionSeconds: 0, parity: { activeSeconds: 90000, waitingSeconds: 0, modelTimeAvailable: true, toolTimeAvailable: true,
           lowCacheRoundsAvailable: lowCacheAvailable, lowCacheRounds: 0 },
-        totalCount: 1, sessionCount: statistics ? statistics.eligibleSessions + statistics.excludedSessions : 1,
-        totalSessions: 1, cacheReadStatistics: statistics };
+        totalCount: 1, sessionCount: 1, totalSessions: 1 };
     }
     if (pathname.endsWith('/meta')) data = { title: 'Synthetic overnight task', filters: {},
       createdAt: start, updatedAt: '2026-01-03T01:00:00.000Z' };
@@ -132,22 +131,5 @@ for (const url of ['/sessions', '/projects/test-hifi-project']) {
     if (url === '/sessions') await expect(page.locator('[data-wall-duration]')).toHaveCount(0);
     else await expect(page.locator('[data-wall-duration]').first()).toHaveText('25h 0m');
     await expect(page.locator('[data-session-timing-description]')).toContainText('MAIN task windows');
-  });
-}
-
-for (const statistics of [
-  { eligibleSessions: 2, weightedReadRatio: 0.9877, p50SessionRatio: 0.5, lowReadSessions: 1, excludedSessions: 3, basis: 'provider_reported_input' },
-  { eligibleSessions: 0, weightedReadRatio: null, p50SessionRatio: null, lowReadSessions: 0, excludedSessions: 5, basis: 'provider_reported_input' },
-]) {
-  test(`cache distribution shows measurable subset with ${statistics.eligibleSessions} eligible sessions`, async ({ page }) => {
-    await syntheticPage(page, { statistics });
-    await page.goto('/dashboard');
-    const card = page.locator('.metric-card--kpi').filter({ has: page.locator('.metric-card__label', { hasText: 'Cache Read Ratio' }) });
-    await expect(card.locator('.metric-card__value')).toHaveText(statistics.eligibleSessions ? '98.77%' : 'N/A');
-    await expect(card.locator('.metric-card__secondary-value')).toHaveText([
-      `${statistics.eligibleSessions} / 5`, statistics.eligibleSessions ? '50.0%' : 'N/A', String(statistics.lowReadSessions),
-    ]);
-    await expect(card.locator('[data-kpi-tooltip="Cache Read Ratio"]')).toHaveAttribute('data-tooltip-def', /仅已测子集/);
-    await expect(card.locator('[data-token-provenance]')).toHaveCount(0);
   });
 }

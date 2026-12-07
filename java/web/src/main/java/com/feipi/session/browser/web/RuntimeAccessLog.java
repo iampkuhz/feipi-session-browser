@@ -75,10 +75,6 @@ final class RuntimeAccessLog {
     String[] segments = path.split("/");
     // 段数组结构：segments[0] 为首斜杠前的空串，segments[1] = "api"，segments[2] = 资源类型
 
-    if (path.startsWith("/api/dashboard/")) {
-      return classifyDashboardApi(path);
-    }
-
     if (path.startsWith("/api/glossary/")) {
       return classifyGlossaryApi(path);
     }
@@ -104,13 +100,6 @@ final class RuntimeAccessLog {
     }
 
     return "unknown";
-  }
-
-  private static String classifyDashboardApi(String path) {
-    if (path.startsWith("/api/dashboard/trends/")) return "api:/api/dashboard/trends/{metric}";
-    if (path.startsWith("/api/dashboard/agents/")) return "api:/api/dashboard/agents/{type}";
-    if ("/api/dashboard/summary".equals(path)) return "api:/api/dashboard/summary";
-    return "api:/api/dashboard/*";
   }
 
   private static String classifyGlossaryApi(String path) {

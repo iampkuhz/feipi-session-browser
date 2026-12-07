@@ -2,7 +2,6 @@ package com.feipi.session.browser.application;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import com.feipi.session.browser.index.api.query.DashboardStats;
 import com.feipi.session.browser.index.api.query.ProjectStats;
 import com.feipi.session.browser.index.store.sqlite.connection.IndexConnection;
 import com.feipi.session.browser.index.store.sqlite.connection.PragmaConfig;
@@ -11,7 +10,6 @@ import com.feipi.session.browser.index.store.sqlite.repository.SqliteAggregateQu
 import com.feipi.session.browser.index.store.sqlite.repository.SqliteSessionDetailRepository;
 import com.feipi.session.browser.index.store.sqlite.repository.SqliteSessionQueryRepository;
 import com.feipi.session.browser.index.store.sqlite.schema.IndexSchema;
-import com.feipi.session.browser.query.api.AgentFilter;
 import com.feipi.session.browser.query.api.PageResult;
 import com.feipi.session.browser.query.api.ProjectListFilter;
 import com.feipi.session.browser.query.api.SessionListFilter;
@@ -166,34 +164,6 @@ class UseCaseIntegrationTest {
   }
 
   @Nested
-  @DisplayName("DashboardUseCase")
-  class DashboardUseCaseTests {
-
-    @Test
-    @DisplayName("stats 返回全局聚合")
-    void statsReturnsGlobalAggregate() throws Exception {
-      SqliteAggregateQueryRepository repo = new SqliteAggregateQueryRepository(ic);
-      DashboardUseCase uc = new DashboardUseCase(repo, null, 1);
-
-      DashboardStats row = uc.stats(AgentFilter.NONE);
-      assertThat(row.totalSessions()).isEqualTo(3);
-      assertThat(row.projectCount()).isEqualTo(2);
-    }
-
-    @Test
-    @DisplayName("缓存加速重复查询")
-    void cacheAcceleratesRepeatQuery() throws Exception {
-      SqliteAggregateQueryRepository repo = new SqliteAggregateQueryRepository(ic);
-      QueryCache cache = new QueryCache(10);
-      DashboardUseCase uc = new DashboardUseCase(repo, cache, 1);
-
-      uc.stats(AgentFilter.NONE);
-      uc.stats(AgentFilter.NONE);
-      assertThat(cache.size()).isEqualTo(1);
-    }
-  }
-
-  @Nested
   @DisplayName("SessionDetailUseCase")
   class SessionDetailUseCaseTests {
 
@@ -253,7 +223,6 @@ class UseCaseIntegrationTest {
       QueryCompositionRoot root = queryRoot(1, null);
       assertThat(root.sessionList()).isNotNull();
       assertThat(root.projectList()).isNotNull();
-      assertThat(root.dashboard()).isNotNull();
       assertThat(root.sessionDetail()).isNotNull();
       assertThat(root.diagnostics()).isNotNull();
       assertThat(root.cache()).isNull();
@@ -265,7 +234,7 @@ class UseCaseIntegrationTest {
       QueryCache cache = new QueryCache(10);
       QueryCompositionRoot root = queryRoot(1, cache);
 
-      root.dashboard().stats(AgentFilter.NONE);
+      root.sessionList().listWithAnomalies(SessionListFilter.defaults());
       assertThat(cache.size()).isEqualTo(1);
 
       root.invalidateCache();

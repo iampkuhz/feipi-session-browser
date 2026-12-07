@@ -2,11 +2,9 @@ package com.feipi.session.browser.contracttest.query.parity;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import com.feipi.session.browser.application.DashboardUseCase;
 import com.feipi.session.browser.application.ProjectListUseCase;
 import com.feipi.session.browser.application.SessionDetailUseCase;
 import com.feipi.session.browser.application.SessionListUseCase;
-import com.feipi.session.browser.index.api.query.DashboardStats;
 import com.feipi.session.browser.index.api.query.ProjectStats;
 import com.feipi.session.browser.index.api.query.SessionRecord;
 import com.feipi.session.browser.index.store.sqlite.connection.IndexConnection;
@@ -28,7 +26,6 @@ import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.Statement;
-import java.util.Map;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -215,64 +212,6 @@ class QueryParityGateTest {
   }
 
   @Nested
-  @DisplayName("Dashboard 查询 Parity")
-  class DashboardQueryParity {
-
-    @Test
-    @DisplayName("全局 dashboard stats 与 fixture 预期一致")
-    void globalDashboardStatsParity() throws Exception {
-      SqliteAggregateQueryRepository repo = new SqliteAggregateQueryRepository(ic);
-      DashboardStats stats = repo.dashboardStats(AgentFilter.NONE);
-
-      // 预期值手工计算：
-      // 会话总数 = 5
-      // claude 3 个 (s1/s2/s5)，codex 1 个 (s3)，qoder 1 个 (s4)
-      // 项目数 = 3 (pk1/pk2/pk3)
-      // token 总量 = 100k + 200k + 300k + 50k + 150k = 800k
-      assertThat(stats.totalSessions()).isEqualTo(5);
-      assertThat(stats.claudeSessions()).isEqualTo(3);
-      assertThat(stats.codexSessions()).isEqualTo(1);
-      assertThat(stats.qoderSessions()).isEqualTo(1);
-      assertThat(stats.projectCount()).isEqualTo(3);
-      assertThat(stats.totalTokens()).isEqualTo(800000);
-
-      // token 分项
-      // 非缓存输入：25k + 50k + 75k + 15k + 40k = 205k
-      assertThat(stats.totalFreshInputTokens()).isEqualTo(205000);
-      // 输出 token：50k + 100k + 150k + 25k + 75k = 400k
-      assertThat(stats.totalOutputTokens()).isEqualTo(400000);
-      // 缓存读取：15k + 30k + 45k + 10k + 20k = 120k
-      assertThat(stats.totalCacheReadTokens()).isEqualTo(120000);
-      // 缓存写入：10k + 20k + 30k + 5k + 15k = 80k
-      assertThat(stats.totalCacheWriteTokens()).isEqualTo(80000);
-
-      // 工具与消息
-      // 工具调用：20 + 40 + 60 + 80 + 100 = 300
-      assertThat(stats.totalToolCalls()).isEqualTo(300);
-      // 失败工具：0 + 5 + 0 + 10 + 0 = 15
-      assertThat(stats.totalFailedTools()).isEqualTo(15);
-      // 用户消息：5 + 10 + 15 + 20 + 25 = 75
-      assertThat(stats.totalUserMessages()).isEqualTo(75);
-      // 助手消息：10 + 20 + 30 + 40 + 50 = 150
-      assertThat(stats.totalAssistantMessages()).isEqualTo(150);
-    }
-
-    @Test
-    @DisplayName("agent 过滤 dashboard：仅 claude_code")
-    void agentFilteredDashboard() throws Exception {
-      SqliteAggregateQueryRepository repo = new SqliteAggregateQueryRepository(ic);
-      DashboardStats stats = repo.dashboardStats(AgentFilter.of("claude_code"));
-
-      assertThat(stats.totalSessions()).isEqualTo(3);
-      assertThat(stats.claudeSessions()).isEqualTo(3);
-      assertThat(stats.codexSessions()).isEqualTo(0);
-      assertThat(stats.qoderSessions()).isEqualTo(0);
-      assertThat(stats.projectCount()).isEqualTo(2); // 项目 pk1 和 pk3
-      assertThat(stats.totalTokens()).isEqualTo(450000); // 合计 100k + 200k + 150k
-    }
-  }
-
-  @Nested
   @DisplayName("项目查询 Parity")
   class ProjectQueryParity {
 
@@ -314,48 +253,8 @@ class QueryParityGateTest {
   }
 
   @Nested
-  @DisplayName("分布与 Top-N Parity")
-  class DistributionParity {
-
-    @Test
-    @DisplayName("模型分布：3 个模型，claude-3-opus 最多")
-    void modelDistributionParity() throws Exception {
-      SqliteAggregateQueryRepository repo = new SqliteAggregateQueryRepository(ic);
-      Map<String, Long> dist = repo.modelDistribution();
-
-      assertThat(dist).hasSize(3);
-      assertThat(dist.get("claude-3-opus")).isEqualTo(3); // 会话 s1、s4、s5
-      assertThat(dist.get("claude-3-sonnet")).isEqualTo(1); // 会话 s2
-      assertThat(dist.get("gpt-4")).isEqualTo(1); // 会话 s3
-    }
-
-    @Test
-    @DisplayName("Agent 分布：claude_code=3, codex=1, qoder=1")
-    void agentDistributionParity() throws Exception {
-      SqliteAggregateQueryRepository repo = new SqliteAggregateQueryRepository(ic);
-      Map<String, Long> dist = repo.agentDistribution();
-
-      assertThat(dist).hasSize(3);
-      // 按计数降序
-      assertThat(dist.entrySet().iterator().next().getKey()).isEqualTo("claude_code");
-      assertThat(dist.get("claude_code")).isEqualTo(3);
-      assertThat(dist.get("codex")).isEqualTo(1);
-      assertThat(dist.get("qoder")).isEqualTo(1);
-    }
-
-    @Test
-    @DisplayName("Token 分类统计与 fixture 一致")
-    void tokenBreakdownParity() throws Exception {
-      SqliteAggregateQueryRepository repo = new SqliteAggregateQueryRepository(ic);
-      var breakdown = repo.tokenBreakdown();
-
-      assertThat(breakdown.totalFreshInput()).isEqualTo(205000);
-      assertThat(breakdown.totalOutput()).isEqualTo(400000);
-      assertThat(breakdown.totalCacheRead()).isEqualTo(120000);
-      assertThat(breakdown.totalCacheWrite()).isEqualTo(80000);
-      assertThat(breakdown.totalToolCalls()).isEqualTo(300);
-      assertThat(breakdown.totalFailedTools()).isEqualTo(15);
-    }
+  @DisplayName("Top-N Parity")
+  class TopProjectParity {
 
     @Test
     @DisplayName("Top-2 项目按 token 排序")
@@ -393,17 +292,6 @@ class QueryParityGateTest {
     }
 
     @Test
-    @DisplayName("DashboardUseCase stats 与 repository 一致")
-    void dashboardUseCaseParity() throws Exception {
-      SqliteAggregateQueryRepository repo = new SqliteAggregateQueryRepository(ic);
-      DashboardUseCase uc = new DashboardUseCase(repo, null, 1);
-      DashboardStats stats = uc.stats(AgentFilter.NONE);
-
-      assertThat(stats.totalSessions()).isEqualTo(5);
-      assertThat(stats.totalTokens()).isEqualTo(800000);
-    }
-
-    @Test
     @DisplayName("ProjectListUseCase list 返回 3 项目")
     void projectListUseCaseParity() throws Exception {
       SqliteAggregateQueryRepository repo = new SqliteAggregateQueryRepository(ic);
@@ -432,36 +320,10 @@ class QueryParityGateTest {
   class CrossQueryValidation {
 
     @Test
-    @DisplayName("dashboard agent 分布总和 = total_sessions")
-    void agentDistributionSumEqualsTotalSessions() throws Exception {
+    @DisplayName("项目 token 总和与 Sessions 总量一致")
+    void projectTokenSumMatchesSessionAggregate() throws Exception {
       SqliteAggregateQueryRepository repo = new SqliteAggregateQueryRepository(ic);
-      DashboardStats stats = repo.dashboardStats(AgentFilter.NONE);
-      Map<String, Long> dist = repo.agentDistribution();
-
-      long sum = dist.values().stream().mapToLong(Long::longValue).sum();
-      assertThat(sum).isEqualTo(stats.totalSessions());
-    }
-
-    @Test
-    @DisplayName("token breakdown 各项总和 = dashboard 对应字段")
-    void tokenBreakdownMatchesDashboard() throws Exception {
-      SqliteAggregateQueryRepository repo = new SqliteAggregateQueryRepository(ic);
-      DashboardStats stats = repo.dashboardStats(AgentFilter.NONE);
-      var breakdown = repo.tokenBreakdown();
-
-      assertThat(breakdown.totalFreshInput()).isEqualTo(stats.totalFreshInputTokens());
-      assertThat(breakdown.totalOutput()).isEqualTo(stats.totalOutputTokens());
-      assertThat(breakdown.totalCacheRead()).isEqualTo(stats.totalCacheReadTokens());
-      assertThat(breakdown.totalCacheWrite()).isEqualTo(stats.totalCacheWriteTokens());
-      assertThat(breakdown.totalToolCalls()).isEqualTo(stats.totalToolCalls());
-      assertThat(breakdown.totalFailedTools()).isEqualTo(stats.totalFailedTools());
-    }
-
-    @Test
-    @DisplayName("项目 token 总和 = dashboard total_tokens")
-    void projectTokenSumMatchesDashboard() throws Exception {
-      SqliteAggregateQueryRepository repo = new SqliteAggregateQueryRepository(ic);
-      DashboardStats stats = repo.dashboardStats(AgentFilter.NONE);
+      var stats = new SqliteSessionQueryRepository(ic).listAggregate(SessionListFilter.defaults());
       var topProjects = repo.topProjectsByTokens(100);
 
       long projectSum = topProjects.stream().mapToLong(TopProjectRow::totalTokens).sum();

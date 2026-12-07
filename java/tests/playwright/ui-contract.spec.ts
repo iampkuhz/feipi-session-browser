@@ -62,11 +62,8 @@ const pageContracts: PageContract[] = [
     checks: [
       { selector: '.page-head', label: 'dashboard page head' },
       { selector: 'main', label: 'dashboard main content' },
-      { selector: '.metric-card__secondary-row', label: 'dashboard KPI secondary metrics', first: true },
-      { selector: '[data-hbar="session-share"]', label: 'dashboard session share hbar' },
-      { selector: '[data-hbar="token-share"]', label: 'dashboard token share hbar' },
-      { selector: '[data-hbar="prompt-share"]', label: 'dashboard prompt share hbar' },
-      { selector: '.chart-card', label: 'dashboard chart card', first: true },
+      { selector: '[data-chart-card="sessions"]', label: 'dashboard session trend' },
+      { selector: '[data-dashboard-investigate]', label: 'dashboard tool failures' },
     ],
   },
   {

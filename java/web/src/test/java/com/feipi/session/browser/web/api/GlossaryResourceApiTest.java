@@ -96,7 +96,7 @@ class GlossaryResourceApiTest {
   }
 
   @Test
-  @DisplayName("术语页区分 Codex 来源字段与 Dashboard 两种失败分母")
+  @DisplayName("术语页区分 Codex 来源字段与两种失败分母")
   void glossaryPageAndApiExplainActualAccounting() {
     JavalinTest.test(
         createWebRoot().app(),

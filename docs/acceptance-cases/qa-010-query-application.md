@@ -16,7 +16,7 @@
 1. Q-SUMMARY (SessionSummary): session_key, session_id, agent, title, project_key, project_name, model, started_at, ended_at, duration_seconds, file_path, fresh_input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, total_tokens, tool_call_count, failed_tool_count, user_message_count, assistant_message_count, subagent_instance_count, model_execution_seconds, tool_execution_seconds
 2. Q-PROJECT-STATS (ProjectStats): project_key, project_name, total_sessions, claude/codex/qoder_sessions, first_seen, last_seen, token breakdowns, tool/message counts
 3. Q-TOKEN-BREAKDOWN (TokenBreakdown): 6 aggregate token/tool counters
-4. Q-DASHBOARD-STATS (DashboardStats): 14 aggregate counters including per-agent session counts
+4. Dashboard 日期桶与已观察工具失败复用 Sessions 会话计数
 5. Q-TREND-ROW (TrendRow): 14 daily aggregate fields
 6. Q-PROMPT-TREND-ROW (PromptTrendRow): 6 daily prompt/activity fields
 
@@ -24,12 +24,12 @@
 
 7. F-SESSION-LIST (SessionListFilter): agent?, project_key?, model?, title_like?, failure_status?, limit, offset, order_by, order_dir
 8. F-PROJECT-LIST (ProjectListFilter): title_like?, limit, offset, order_by, order_dir
-9. F-DASHBOARD (DashboardFilter): agent_scope?, grain?, page?, page_size?
+9. Dashboard GET 选择 Agent、粒度与 UTC 结束日期
 10. F-SORT-ORDER (SortOrderAllowlist): session 10 keys, project 6 keys
 
 ### Presentation Model (Web-only view model)
 
-11. VM-DASHBOARD (DashboardViewModel): 17 fields including kpis, trend, branches
+11. Dashboard SSR 渲染日期桶与已观察工具失败
 12. VM-SESSIONS (SessionsViewModel): 15 fields including enriched sessions, filters, aggregates
 13. VM-PROJECTS (ProjectsViewModel): 6 fields
 14. VM-PROJECT-DETAIL (ProjectDetailViewModel): 10 fields
@@ -55,7 +55,7 @@
 
 ### Route 数据需求
 
-28. GET / (dashboard): DashboardViewModel composition
+28. GET / (dashboard): Sessions 查询范围与调查链接
 29. GET /sessions: SessionsViewModel with anomaly enrichment
 30. GET /sessions/{agent}/{session_id}: SessionDetail + source parse + rounds + anomaly + signals
 31. GET /projects: ProjectsViewModel

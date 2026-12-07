@@ -106,8 +106,10 @@ function codexJsonl() {
 }
 
 async function personalSnapshot(request) {
-  const snapshot = {};
-  for (const endpoint of ['/api/dashboard/summary', '/api/sessions/summary', '/api/sessions/rows']) {
+  const dashboard = await request.get('/dashboard?to=2026-04-24');
+  expect(dashboard.ok()).toBe(true);
+  const snapshot = { dashboard: await dashboard.text() };
+  for (const endpoint of ['/api/sessions/summary', '/api/sessions/rows']) {
     const response = await request.get(endpoint);
     expect(response.ok(), endpoint).toBe(true);
     snapshot[endpoint] = await response.json();

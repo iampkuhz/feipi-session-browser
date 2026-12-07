@@ -8,11 +8,9 @@ import com.feipi.session.browser.domain.normalized.NormalizedSessionArtifact;
 import com.feipi.session.browser.domain.normalized.TokenProvenance;
 import com.feipi.session.browser.index.api.query.SessionRecord;
 import com.feipi.session.browser.index.store.sqlite.connection.IndexConnection;
-import com.feipi.session.browser.query.api.AgentFilter;
 import com.feipi.session.browser.query.api.ProjectListFilter;
 import com.feipi.session.browser.query.api.SessionListFilter;
 import com.feipi.session.browser.query.api.TitleFilter;
-import com.feipi.session.browser.query.api.TrendFilter;
 import java.nio.file.Path;
 import java.sql.DriverManager;
 import java.time.Instant;
@@ -92,41 +90,6 @@ class TokenProvenanceQueryTest {
   }
 
   @Test
-  void cacheKpiExcludesMissingMeasurementsButKeepsReportedZeroRatios() throws Exception {
-    var absent = aggregates.kpiSupplement(AgentFilter.NONE);
-    assertThat(absent.eligibleSessions()).isZero();
-    assertThat(absent.p50CacheRatio()).isNull();
-    assertThat(absent.lowReadSessions()).isZero();
-    try (var statement = connection.writerConnection().createStatement()) {
-      statement.executeUpdate(
-          """
-          UPDATE sessions SET fresh_input_tokens = 10, total_tokens = 10
-          WHERE session_key = 'claude_code:zero'
-          """);
-      statement.executeUpdate(
-          """
-          UPDATE sessions SET fresh_input_tokens = 10, cache_read_tokens = 30,
-            total_tokens = 40, fresh_input_token_precision = 'provider_reported',
-            cache_read_token_precision = 'provider_reported',
-            cache_write_token_precision = 'provider_reported'
-          WHERE session_key = 'codex:legacy'
-          """);
-    }
-    var measured = aggregates.kpiSupplement(AgentFilter.NONE);
-    assertThat(measured.eligibleSessions()).isEqualTo(2);
-    assertThat(measured.p50CacheRatio()).isEqualTo(0.375);
-    assertThat(measured.lowReadSessions()).isEqualTo(1);
-    var missing = aggregates.kpiSupplement(AgentFilter.of("qoder"));
-    assertThat(missing.eligibleSessions()).isZero();
-    assertThat(missing.p50CacheRatio()).isNull();
-    assertThat(missing.lowReadSessions()).isZero();
-    var zero = aggregates.kpiSupplement(AgentFilter.of("claude_code"));
-    assertThat(zero.eligibleSessions()).isEqualTo(1);
-    assertThat(zero.p50CacheRatio()).isZero();
-    assertThat(zero.lowReadSessions()).isEqualTo(1);
-  }
-
-  @Test
   void reportedZeroIsDistinctFromUnavailableAndLegacyUnknown() {
     SessionRecord zero = sessions.getSession("claude_code:zero").orElseThrow();
     assertThat(zero.totalTokens()).isZero();
@@ -153,29 +116,8 @@ class TokenProvenanceQueryTest {
     assertThat(precision.unknownSessionCount()).isEqualTo(2);
     assertThat(sessions.listAggregate(SessionListFilter.defaults()).tokenProvenance())
         .isEqualTo(precision);
-    assertThat(aggregates.dashboardStats(AgentFilter.NONE).tokenProvenance()).isEqualTo(precision);
-    assertThat(aggregates.tokenBreakdown().tokenProvenance()).isEqualTo(precision);
     assertThat(aggregates.projectListSummary(ProjectListFilter.defaults()).tokenProvenance())
         .isEqualTo(precision);
-    assertThat(aggregates.trendData(TrendFilter.defaults()))
-        .singleElement()
-        .satisfies(day -> assertThat(day.tokenProvenance()).isEqualTo(precision));
-    var qoder =
-        aggregates.agentBreakdown().stream()
-            .filter(row -> row.agent().equals("qoder"))
-            .findFirst()
-            .orElseThrow();
-    assertThat(qoder.tokenProvenance().estimatedSessionCount()).isEqualTo(2);
-    assertThat(qoder.tokenProvenance().unknownSessionCount()).isEqualTo(1);
-    assertThat(aggregates.dashboardStats(AgentFilter.of("qoder")).tokenProvenance())
-        .isEqualTo(qoder.tokenProvenance());
-    assertThat(
-            aggregates.agentEfficiency().stream()
-                .filter(row -> row.agent().equals("qoder"))
-                .findFirst()
-                .orElseThrow()
-                .tokenProvenance())
-        .isEqualTo(qoder.tokenProvenance());
   }
 
   @Test
@@ -199,14 +141,6 @@ class TokenProvenanceQueryTest {
     assertThat(aggregates.listProjects(projectFilter).items())
         .singleElement()
         .satisfies(row -> assertThat(row.tokenProvenance()).isEqualTo(shared.tokenProvenance()));
-    assertThat(
-            aggregates.trendData(TrendFilter.defaults().withAgent(AgentFilter.of("claude_code"))))
-        .singleElement()
-        .satisfies(
-            row -> {
-              assertThat(row.tokenProvenance().freshInput()).isEqualTo("provider_reported");
-              assertThat(row.totalTokens()).isZero();
-            });
     var none = SessionListFilter.defaults().withTitle(TitleFilter.of("not-a-session"));
     assertThat(sessions.listSummary(none).tokenProvenance()).isEqualTo(TokenProvenance.empty());
     assertThat(sessions.listAggregate(none).tokenProvenance()).isEqualTo(TokenProvenance.empty());

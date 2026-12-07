@@ -9,7 +9,6 @@ import com.feipi.session.browser.index.store.sqlite.connection.IndexConnection;
 import com.feipi.session.browser.index.store.sqlite.connection.PragmaConfig;
 import com.feipi.session.browser.index.store.sqlite.schema.IndexSchema;
 import com.feipi.session.browser.index.store.sqlite.schema.SchemaVersion;
-import com.feipi.session.browser.query.api.AgentFilter;
 import com.feipi.session.browser.query.api.SessionListFilter;
 import java.nio.file.Path;
 import java.sql.Connection;
@@ -81,7 +80,6 @@ class ApplicationContractTest {
       QueryCompositionRoot root = ContractTestComposition.queryRoot(ic, new SchemaVersion(1));
       assertThat(root.sessionList()).isNotNull();
       assertThat(root.projectList()).isNotNull();
-      assertThat(root.dashboard()).isNotNull();
       assertThat(root.sessionDetail()).isNotNull();
       assertThat(root.diagnostics()).isNotNull();
     }
@@ -124,11 +122,11 @@ class ApplicationContractTest {
       // 发布代读取器在装配时会清理旧缓存；先完成两个 root 的装配，再验证 schema 键隔离。
       QueryCompositionRoot root2 =
           ContractTestComposition.queryRoot(ic, new SchemaVersion(2), cache);
-      root1.dashboard().stats(AgentFilter.NONE);
+      root1.sessionList().listWithAnomalies(SessionListFilter.defaults());
       assertThat(cache.size()).isEqualTo(1);
 
       // 使用不同 schema 版本的 root 查询相同数据
-      root2.dashboard().stats(AgentFilter.NONE);
+      root2.sessionList().listWithAnomalies(SessionListFilter.defaults());
       // 两个不同 schema 版本各自缓存
       assertThat(cache.size()).isEqualTo(2);
     }
@@ -154,14 +152,6 @@ class ApplicationContractTest {
       var result =
           root.projectList().list(com.feipi.session.browser.query.api.ProjectListFilter.defaults());
       assertThat(result.size()).isEqualTo(1);
-    }
-
-    @Test
-    @DisplayName("dashboard stats 返回正确聚合")
-    void dashboardStatsReturnsCorrectAggregate() throws Exception {
-      QueryCompositionRoot root = ContractTestComposition.queryRoot(ic, new SchemaVersion(1));
-      var stats = root.dashboard().stats(AgentFilter.NONE);
-      assertThat(stats.totalSessions()).isEqualTo(1);
     }
 
     @Test

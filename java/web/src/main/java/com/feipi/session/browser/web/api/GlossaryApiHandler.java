@@ -83,7 +83,7 @@ public final class GlossaryApiHandler {
           term(
               "tool_failure_rate",
               "Tool Failure Rate",
-              "Dashboard 的失败工具数除以已观测的工具调用数；无有效分母不显示为 0%。",
+              "失败工具数除以已观测的工具调用数。无有效分母时显示不可用。",
               "failed_tool_count / tool_calls"));
 
   private static final List<GlossaryTermDto> PROVIDER_MAPPING =

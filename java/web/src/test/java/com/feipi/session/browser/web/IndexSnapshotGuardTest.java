@@ -4,7 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.feipi.session.browser.application.QueryCache;
 import com.feipi.session.browser.application.QueryCompositionRoot;
-import com.feipi.session.browser.index.api.query.AggregateQueryPort;
+import com.feipi.session.browser.index.api.query.SessionQueryPort;
 import com.feipi.session.browser.index.store.sqlite.connection.IndexConnection;
 import com.feipi.session.browser.index.store.sqlite.connection.PragmaConfig;
 import com.feipi.session.browser.index.store.sqlite.loader.NormalizedArtifactLoader;
@@ -55,7 +55,7 @@ class IndexSnapshotGuardTest {
   }
 
   @Test
-  void summaryRejectsCommitBetweenItsTwoQueriesBeforeSendingBody() throws Exception {
+  void sessionOptionsRejectCommitBetweenQueriesBeforeSendingBody() throws Exception {
     String url = "jdbc:sqlite:" + directory.resolve("crossing.db");
     try (var connection = DriverManager.getConnection(url);
         var index = IndexConnection.withDefaults(connection, url);
@@ -66,26 +66,25 @@ class IndexSnapshotGuardTest {
       IndexSchema.ensureSchema(connection);
       var firstRead = new CountDownLatch(1);
       var committed = new CountDownLatch(1);
-      var delegate = new SqliteAggregateQueryRepository(index);
-      var aggregate =
-          (AggregateQueryPort)
+      var delegate = new SqliteSessionQueryRepository(index);
+      var sessions =
+          (SessionQueryPort)
               Proxy.newProxyInstance(
-                  AggregateQueryPort.class.getClassLoader(),
-                  new Class<?>[] {AggregateQueryPort.class},
+                  SessionQueryPort.class.getClassLoader(),
+                  new Class<?>[] {SessionQueryPort.class},
                   (proxy, method, arguments) -> {
                     Object value = method.invoke(delegate, arguments);
-                    if (method.getName().equals("dashboardStats")) {
+                    if (method.getName().equals("listModelOptions")) {
                       firstRead.countDown();
                       assertThat(committed.await(10, TimeUnit.SECONDS)).isTrue();
                     }
                     return value;
                   });
-      var sessions = new SqliteSessionQueryRepository(index);
       var root =
           new QueryCompositionRoot(
               sessions,
-              aggregate,
-              new SqliteSessionDetailRepository(sessions),
+              new SqliteAggregateQueryRepository(index),
+              new SqliteSessionDetailRepository(delegate),
               NormalizedArtifactLoader::load,
               3,
               QueryCache.withDefaultSize());
@@ -101,11 +100,11 @@ class IndexSnapshotGuardTest {
       JavalinTest.test(
           web.app(),
           (app, client) -> {
-            var response = client.get("/api/dashboard/summary");
+            var response = client.get("/api/sessions/options");
             assertThat(response.code()).isEqualTo(409);
             assertThat(response.body().string())
                 .contains("index_generation_changed")
-                .doesNotContain("totalSessions");
+                .doesNotContain("modelOptions", "projectOptions");
             assertThat(response.headers().get("Cache-Control")).containsExactly("no-store");
             assertThat(response.headers().get(IndexSnapshotGuard.HEADER))
                 .containsExactly(root.publishedGeneration());
@@ -160,7 +159,8 @@ class IndexSnapshotGuardTest {
     long scan = writer.startScan(0, "incremental");
     try (var statement =
         connection.prepareStatement(
-            "INSERT INTO sessions(session_key, agent, session_id, project_key, ended_at) VALUES (?, 'codex', ?, '', '')")) {
+            "INSERT INTO sessions(session_key, agent, session_id, project_key, ended_at) VALUES (?,"
+                + " 'codex', ?, '', '')")) {
       statement.setString(1, "codex:" + id);
       statement.setString(2, id);
       statement.executeUpdate();

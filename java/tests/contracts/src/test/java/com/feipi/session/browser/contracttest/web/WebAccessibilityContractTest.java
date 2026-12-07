@@ -131,16 +131,14 @@ class WebAccessibilityContractTest {
     }
 
     @Test
-    @DisplayName("Dashboard 空状态页面包含 KPI 骨架或空状态")
-    void dashboardKpiCardsHaveAriaLabel() {
+    @DisplayName("Dashboard 空状态页面保留主导航")
+    void dashboardEmptyStateKeepsSiteIdentity() {
       WebCompositionRoot webRoot = createWebRoot();
       JavalinTest.test(
           webRoot.app(),
           (testApp, client) -> {
             var response = client.get("/dashboard");
             String body = response.body().string();
-            // 空数据库显示空状态；有数据显示 KPI grid
-            // 无论哪种情况都包含基本结构
             assertThat(body).contains("Agent Run Profiler");
           });
     }
@@ -167,25 +165,20 @@ class WebAccessibilityContractTest {
     }
 
     @Test
-    @DisplayName("Dashboard API-first shell 包含键盘可操作 scope/grain 控件")
-    void scopeButtonsAreNativeButtons() {
+    @DisplayName("Dashboard 范围、粒度和结束日期使用原生表单控件")
+    void dashboardFiltersUseNativeControls() {
       WebCompositionRoot webRoot = createWebRoot();
       JavalinTest.test(
           webRoot.app(),
           (testApp, client) -> {
             var response = client.get("/dashboard");
+            assertThat(response.code()).isEqualTo(200);
             String body = response.body().string();
-            assertThat(body).contains("data-dashboard-kpis");
-            assertThat(body).contains("data-api-source=\"/api/dashboard/summary\"");
-            assertThat(body).contains("data-action=\"agent-scope\"");
-            assertThat(body).contains("data-action=\"grain\"");
-            assertThat(body).contains("Loading…");
-            assertThat(body).contains("href=\"/dashboard\"");
-            assertThat(body).contains("href=\"/sessions\"");
-
-            String apiBody = client.get("/api/dashboard/summary").body().string();
-            assertThat(apiBody).contains("\"schemaVersion\"");
-            assertThat(apiBody).contains("\"state\"");
+            assertThat(body)
+                .containsPattern("<select\\b[^>]*\\bname=\"agent\"")
+                .containsPattern("<select\\b[^>]*\\bname=\"grain\"")
+                .containsPattern("<input\\b(?=[^>]*\\btype=\"date\")(?=[^>]*\\bname=\"to\")")
+                .contains("href=\"/dashboard\"", "href=\"/sessions\"");
           });
     }
 

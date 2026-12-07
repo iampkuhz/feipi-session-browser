@@ -2,7 +2,7 @@
 {% set hide_sidebar_extra = true %}
 
 {% block title %}Dashboard - Agent Run Profiler{% endblock %}
-{% block shell_class %} no-inspector{% endblock %}
+{% block shell_class %} no-inspector dashboard-shell{% endblock %}
 {% block main_attrs %} data-page="dashboard"{% endblock %}
 
 {% block breadcrumb %}
@@ -13,355 +13,77 @@
 <link rel="stylesheet" href="/static/css/dashboard.css">
 {% endblock %}
 
-{% block script_extra %}
-<script src="/static/js/dashboard.js"></script>
-{% endblock %}
-
 {% block content %}
-
-{% if error is defined and error is not empty %}
-<div class="state-panel" role="alert" aria-live="assertive" aria-labelledby="dashboard-error-title">
-    <div class="state-panel__icon state-panel__icon--error" aria-hidden="true">!</div>
-    <h2 class="state-panel__title" id="dashboard-error-title">Dashboard unavailable</h2>
-    <p class="state-panel__desc">{{ error }}</p>
-    <nav class="state-panel__links" aria-label="Navigation links">
-        <a href="/dashboard" class="state-panel__link state-panel__link--primary">Reload Dashboard</a>
-        <a href="/sessions" class="state-panel__link">Open Sessions</a>
-    </nav>
-</div>
-{% else %}
-
-<div class="dashboard-head page-head">
-    <div class="dashboard-head__title-area">
-        <h1 class="page-title">Dashboard</h1>
-        <p class="page-subtitle">全局概览与单 agent 深度分析</p>
-    </div>
-    <div class="dashboard-head__controls">
-        <div class="scope-selector" aria-label="Agent Scope">
-            <span class="scope-selector__label">Scope</span>
-            <div class="scope-selector__group">
-                <button class="scope-selector__btn{% if agent_scope == 'all' %} is-active{% endif %}"
-                        data-action="agent-scope" data-scope="all"
-                        {% if agent_scope == 'all' %}aria-current="true"{% endif %}>All agents</button>
-                <button class="scope-selector__btn{% if agent_scope == 'claude-code' %} is-active{% endif %}"
-                        data-action="agent-scope" data-scope="claude-code"
-                        {% if agent_scope == 'claude-code' %}aria-current="true"{% endif %}>Claude Code</button>
-                <button class="scope-selector__btn{% if agent_scope == 'qoder' %} is-active{% endif %}"
-                        data-action="agent-scope" data-scope="qoder"
-                        {% if agent_scope == 'qoder' %}aria-current="true"{% endif %}>Qoder</button>
-                <button class="scope-selector__btn{% if agent_scope == 'codex' %} is-active{% endif %}"
-                        data-action="agent-scope" data-scope="codex"
-                        {% if agent_scope == 'codex' %}aria-current="true"{% endif %}>Codex</button>
-            </div>
+<div class="page-head dashboard-head">
+    <h1 class="page-title">Dashboard</h1>
+    <form class="dashboard-controls" method="get" action="/dashboard" aria-label="Dashboard filters">
+        <div class="dashboard-field">
+            <label for="dashboard-agent">Agent</label>
+            <select class="input" name="agent" id="dashboard-agent">
+                <option value="all"{% if agent_scope == 'all' %} selected{% endif %}>All agents</option>
+                <option value="claude-code"{% if agent_scope == 'claude-code' %} selected{% endif %}>Claude Code</option>
+                <option value="qoder"{% if agent_scope == 'qoder' %} selected{% endif %}>Qoder</option>
+                <option value="codex"{% if agent_scope == 'codex' %} selected{% endif %}>Codex</option>
+            </select>
         </div>
-        <div class="grain-control" aria-label="Time grain：UTC session-start cohort，包含当前未完成桶">
-            <button class="grain-control__btn{% if grain == 'day' %} is-active{% endif %}"
-                    data-action="grain" data-grain="day" aria-description="最近 30 个 UTC 自然日，含当前未完成日"
-                    {% if grain == 'day' %}aria-current="true"{% endif %}>Day</button>
-            <button class="grain-control__btn{% if grain == 'week' %} is-active{% endif %}"
-                    data-action="grain" data-grain="week" aria-description="最近 20 个 UTC ISO 周，含当前未完成周"
-                    {% if grain == 'week' %}aria-current="true"{% endif %}>Week</button>
-            <button class="grain-control__btn{% if grain == 'month' %} is-active{% endif %}"
-                    data-action="grain" data-grain="month" aria-description="最近 12 个 UTC 自然月，含当前未完成月"
-                    {% if grain == 'month' %}aria-current="true"{% endif %}>Month</button>
+        <div class="dashboard-field">
+            <label for="dashboard-grain">Range</label>
+            <select class="input" name="grain" id="dashboard-grain">
+                <option value="day"{% if grain == 'day' %} selected{% endif %}>30 days</option>
+                <option value="week"{% if grain == 'week' %} selected{% endif %}>20 weeks</option>
+                <option value="month"{% if grain == 'month' %} selected{% endif %}>12 months</option>
+            </select>
         </div>
-    </div>
+        <div class="dashboard-field">
+            <label for="dashboard-to">Through (UTC)</label>
+            <input class="input" type="date" name="to" id="dashboard-to" value="{{ to }}" max="{{ today }}">
+        </div>
+        <button class="btn primary" type="submit">Apply</button>
+    </form>
 </div>
 
-<section class="kpi-grid" data-dashboard-kpis data-api-source="/api/dashboard/summary" data-loading-label="Loading…">
-    {% for kpi in kpis %}
-    <article class="metric-card metric-card--kpi" aria-label="{{ kpi.label }}">
-        <div class="metric-icon {{ kpi.icon_color }}" aria-hidden="true">{{ kpi.icon }}</div>
-        <div class="metric-card__body">
-            <div class="metric-card__primary-row">
-                <span class="metric-card__label">{{ kpi.label }}</span>
-                <span class="metric-card__value-group">
-                    <span class="metric-card__value tabular metric-card__tooltip-target"
-                          data-kpi-tooltip="{{ kpi.label }}"
-                          data-tooltip-def="{{ kpi.description }}"
-                          tabindex="0"
-                          aria-label="{{ kpi.label }}：{{ kpi.description }}">{{ kpi.value }}</span>
-                    {% if kpi.badge is defined and kpi.badge is not empty %}
-                    <span class="metric-card__badge metric-card__badge--{{ kpi.badge_tone }} metric-card__tooltip-target"
-                          data-kpi-badge-tooltip="{{ kpi.label }}"
-                          data-tooltip-def="{{ kpi.badge_description }}"
-                          tabindex="0"
-                          aria-label="{{ kpi.label }} badge：{{ kpi.badge_description }}">{{ kpi.badge }}</span>
-                    {% endif %}
+<section class="card chart-card dashboard-panel" data-chart-card="sessions" aria-labelledby="dashboard-trend-title">
+    <h2 id="dashboard-trend-title">Session Trend</h2>
+    <p class="dashboard-range"><time datetime="{{ from }}">{{ from }}</time> – <time datetime="{{ to }}">{{ to }}</time> UTC</p>
+    <p class="dashboard-note">按实际调用日期统计。每个时间桶内同一会话只计一次，日期缺失的调用不计入。</p>
+    {% if peak > 0 %}
+    <div class="dashboard-plot" role="region" aria-label="Sessions by UTC call date" tabindex="0">
+        <ol class="dashboard-buckets">
+            {% for bucket in buckets %}
+            <li class="dashboard-bucket" data-dashboard-bucket data-from="{{ bucket.from }}" data-to="{{ bucket.to }}" data-count="{{ bucket.count }}">
+                {% if bucket.count > 0 %}
+                <a class="dashboard-bar" href="{{ bucket.href }}" aria-label="{{ bucket.from }} 至 {{ bucket.to }} UTC，{{ bucket.count }} 个会话">
+                    <span class="dashboard-bar__count" aria-hidden="true">{{ bucket.count }}</span>
+                    <meter class="dashboard-bar__meter" aria-hidden="true" min="0" max="{{ peak }}" value="{{ bucket.count }}"></meter>
+                    <time aria-hidden="true" datetime="{{ bucket.from }}">{{ bucket.label }}</time>
+                </a>
+                {% else %}
+                <span class="dashboard-bar dashboard-bar--empty" role="img" aria-label="{{ bucket.from }} 至 {{ bucket.to }} UTC，0 个有日期调用的会话">
+                    <span class="dashboard-bar__count" aria-hidden="true">0</span>
+                    <span aria-hidden="true"></span>
+                    <time aria-hidden="true" datetime="{{ bucket.from }}">{{ bucket.label }}</time>
                 </span>
-            </div>
-            {% if kpi.secondary is defined and kpi.secondary is not empty %}
-            <div class="metric-card__secondary">
-                {% for sm in kpi.secondary %}
-                <div class="metric-card__secondary-row metric-card__tooltip-target"
-                     data-secondary-tooltip="{{ sm.label }}"
-                     data-tooltip-def="{{ sm.description }}"
-                     tabindex="0"
-                     aria-label="{{ sm.label }}：{{ sm.description }}">
-                    <span class="metric-card__secondary-label">{{ sm.label }}</span>
-                    <span class="metric-card__secondary-value">{{ sm.value }}</span>
-                </div>
-                {% endfor %}
-            </div>
-            {% endif %}
-        </div>
-    </article>
-    {% endfor %}
+                {% endif %}
+            </li>
+            {% endfor %}
+        </ol>
+    </div>
+    {% else %}
+    <p class="dashboard-empty" role="status">此范围内没有带日期的调用记录。</p>
+    {% endif %}
 </section>
 
-{# ── Trend 总览区：趋势图表与缓存健康图同级展示 ── #}
-
-<section class="trend-section">
-    <details class="trend-coverage">
-        <summary>为什么四张图的可见起点不同？</summary>
-        <p>四图使用同一 UTC 会话开始日期、范围和粒度。会话有开始日期就计数；Prompt、Token 和缓存比率还需要相应的记录或计量，缺测处留空。累计值属于整段会话，不是当天的事件量。</p>
-        <p data-trend-first-evidence></p>
-    </details>
-    <div class="trend-grid">
-        <section class="chart-card" data-chart-card="sessions">
-            <div class="chart-card__head">
-                <div><div class="chart-card__title-row"><h2>Session Trend</h2></div></div>
-                <div class="chart-card__stats">
-                    <span class="chart-stat" data-stat="latest-sessions">Latest: Loading…</span>
-                    <span class="chart-stat" data-stat="range-total-sessions">Range total: Loading…</span>
-                </div>
-            </div>
-            <p class="chart-card__note">{{ chart_notes.sessions }}</p>
-            <div class="chart-container" id="trend-chart" data-dashboard-chart="sessions"></div>
-        </section>
-
-        <section class="chart-card" data-chart-card="prompts">
-            <div class="chart-card__head">
-                <div><div class="chart-card__title-row"><h2>Prompt Activity Trend</h2></div></div>
-                <div class="chart-card__stats">
-                    <span class="chart-stat" data-stat="latest-prompts">Latest: Loading…</span>
-                    <span class="chart-stat" data-stat="range-total-prompts">Range total: Loading…</span>
-                </div>
-            </div>
-            <p class="chart-card__note">{{ chart_notes.prompts }}</p>
-            <div class="chart-container" id="prompt-activity-chart" data-dashboard-chart="prompts"></div>
-        </section>
-
-        <section class="chart-card" data-chart-card="tokens">
-            <div class="chart-card__head">
-                <div><div class="chart-card__title-row"><h2>Token Trend</h2></div></div>
-                <div class="chart-card__stats">
-                    <span class="chart-stat" data-stat="latest-tokens">Latest: Loading…</span>
-                    <span class="chart-stat" data-stat="range-total-tokens">Range total: Loading…</span>
-                </div>
-            </div>
-            <p class="chart-card__note">{{ chart_notes.tokens }}</p>
-            <div class="chart-container" id="token-trend-chart" data-dashboard-chart="tokens"></div>
-        </section>
-
-        <section class="chart-card cache-health-section" data-chart-card="cache-health">
-            <div class="chart-card__head">
-                <div><div class="chart-card__title-row"><h2>Cache Health</h2></div></div>
-                <div class="chart-card__stats">
-                    <span class="chart-stat" data-stat="latest-ratio">Latest ratio: Loading…</span>
-                    <span class="chart-stat" data-stat="lowest-ratio">Lowest ratio: Loading…</span>
-                </div>
-            </div>
-            <p class="chart-card__note">{{ chart_notes.cache_health }}</p>
-            <div class="chart-container" id="cache-health-chart" data-dashboard-chart="cache-health"></div>
-        </section>
-    </div>
-</section>
-
-{# ── Scope 分支区：按 agent 选择全局或单 agent 分支 ── #}
-
-{% if not is_single_agent %}
-<section class="card section-card" aria-label="Agent Contribution Comparison">
-    <div class="section-head">
-        <div>
-            <div class="card-title">Agent Contribution Comparison</div>
-            <div class="card-sub">Session, token and prompt share across agents</div>
-        </div>
-    </div>
-    <div class="contribution-grid" data-api-source="/api/dashboard/agents/contribution">
-        <div class="contribution-card">
-            <h3 class="contribution-title">Session Share</h3>
-            <div class="hbar" data-hbar="session-share" role="status" aria-live="polite">
-                <span class="muted">Loading session share from API…</span>
-            </div>
-            <div class="hbar-legend"></div>
-        </div>
-
-        <div class="contribution-card">
-            <h3 class="contribution-title">Token Share</h3>
-            <div class="hbar" data-hbar="token-share" role="status" aria-live="polite">
-                <span class="muted">Loading token share from API…</span>
-            </div>
-            <div class="hbar-legend"></div>
-        </div>
-
-        <div class="contribution-card">
-            <h3 class="contribution-title">Prompt Activity Share</h3>
-            <div class="hbar" data-hbar="prompt-share" role="status" aria-live="polite">
-                <span class="muted">Loading prompt share from API…</span>
-            </div>
-            <div class="hbar-legend"></div>
-        </div>
-    </div>
-    <p class="scope-summary" data-agent-contribution-summary>
-        Dominant agent signals are loaded from /api/dashboard/agents/contribution.
-    </p>
-</section>
-
-<section class="card table-card" aria-label="All Agents">
-    <div class="table-toolbar">
-        <div>
-            <div class="card-title">All Agents</div>
-            <div class="card-sub">Agent-level summary across all indexed sessions. Tool Failure Rate = observed failures / observed tool calls.</div>
-        </div>
-    </div>
-    <div class="table-wrap">
-        <table class="data-table" id="dashboard-all-agents-table" data-table-enhanced>
-            <thead>
-                <tr>
-                    <th class="sortable" data-sort-key="agent">Agent <span class="c-data-table__sort-icon" aria-hidden="true"></span></th>
-                    <th class="numeric sortable" data-sort-key="sessions">Sessions <span class="c-data-table__sort-icon" aria-hidden="true"></span></th>
-                    <th class="numeric sortable" data-sort-key="tokens">Tokens <span class="c-data-table__sort-icon" aria-hidden="true"></span></th>
-                    <th class="numeric sortable" data-sort-key="prompts">Prompt Activity <span class="c-data-table__sort-icon" aria-hidden="true"></span></th>
-                    <th class="numeric sortable" data-sort-key="projects">Projects <span class="c-data-table__sort-icon" aria-hidden="true"></span></th>
-                    <th class="numeric sortable" data-sort-key="failure">Tool Failure Rate <span class="c-data-table__sort-icon" aria-hidden="true"></span></th>
-                </tr>
-            </thead>
-            <tbody>
-                <tr><td colspan="6">
-                    <div class="empty-state" role="status" aria-live="polite">
-                        <div class="empty-state__icon" aria-hidden="true">⏳</div>
-                        <h2 class="empty-state__title">Loading agent summary</h2>
-                        <p class="empty-state__text">Agent rows are loaded from /api/dashboard/agents/contribution.</p>
-                    </div>
-                </td></tr>
-            </tbody>
-        </table>
-    </div>
-</section>
-
-<section class="card table-card" aria-label="Agent / Model Efficiency">
-    <div class="table-toolbar">
-        <div>
-            <div class="card-title">Agent / Model Efficiency</div>
-            <div class="card-sub">Grouped by agent and indexed session model label. Metrics cover whole sessions, including calls to other models; they do not attribute usage to the model that handled each call.</div>
-        </div>
-    </div>
-    <div class="table-wrap">
-        <table class="data-table" id="dashboard-agent-model-efficiency-table" data-table-enhanced>
-            <thead>
-                <tr>
-                    <th class="sortable" data-sort-key="agent">Agent <span class="c-data-table__sort-icon" aria-hidden="true"></span></th>
-                    <th class="sortable" data-sort-key="model">Session Model Label <span class="c-data-table__sort-icon" aria-hidden="true"></span></th>
-                    <th class="numeric sortable" data-sort-key="sessions">Sessions <span class="c-data-table__sort-icon" aria-hidden="true"></span></th>
-                    <th class="numeric sortable" data-sort-key="tokens-per-session">Whole-session Tokens / Session <span class="c-data-table__sort-icon" aria-hidden="true"></span></th>
-                    <th class="numeric sortable" data-sort-key="cache-read">Session Cache Read Ratio <span class="c-data-table__sort-icon" aria-hidden="true"></span></th>
-                    <th class="numeric sortable" data-sort-key="failure">Failed Tools / Session <span class="c-data-table__sort-icon" aria-hidden="true"></span></th>
-                </tr>
-            </thead>
-            <tbody>
-                <tr><td colspan="6">
-                    <div class="empty-state" role="status" aria-live="polite">
-                        <div class="empty-state__icon" aria-hidden="true">⏳</div>
-                        <h2 class="empty-state__title">Loading agent/model efficiency</h2>
-                        <p class="empty-state__text">Efficiency rows are loaded from /api/dashboard/agents/efficiency.</p>
-                    </div>
-                </td></tr>
-            </tbody>
-        </table>
-    </div>
-</section>
-
-{% else %}
-<section class="card section-card" aria-label="Agent Deep Dive">
-    <div class="section-head">
-        <div>
-            <div class="card-title">Agent Deep Dive</div>
-            <div class="card-sub">模型、工具、失败信号与效率分析</div>
-        </div>
-    </div>
-</section>
-
-<section class="chart-card" data-chart-card="model-mix">
-    <div class="chart-card__head">
-        <div><div class="chart-card__title-row"><h2>Model Mix</h2></div></div>
-    </div>
-    <p class="chart-card__note">{{ chart_notes.model_mix }}</p>
-    <div class="table-wrap">
-        <table class="data-table" data-table-enhanced>
-            <thead><tr><th>Session Model Label</th><th class="numeric">Sessions</th><th class="numeric">Avg Whole-session Tokens</th><th class="numeric">Session Cache Read Ratio</th></tr></thead>
-            <tbody>
-                <tr><td colspan="4">
-                    <div class="empty-state" role="status" aria-live="polite">
-                        <div class="empty-state__icon" aria-hidden="true">⏳</div>
-                        <h2 class="empty-state__title">Loading model mix</h2>
-                        <p class="empty-state__text">Model rows are loaded from /api/dashboard/agents/{agent}/deep-dive.</p>
-                    </div>
-                </td></tr>
-            </tbody>
-        </table>
-    </div>
-</section>
-
-<section class="chart-card" data-chart-card="tool-dist">
-    <div class="chart-card__head">
-        <div><div class="chart-card__title-row"><h2>Tool Distribution</h2></div></div>
-    </div>
-    <p class="chart-card__note">当前 Agent 的已发布会话。按工具名统计已记录调用，不把整轮 Token 分摊给工具。</p>
-    <div class="chart-container" id="tool-dist-chart" data-dashboard-chart="tool-dist">
-        <p class="chart-empty" data-tool-distribution-note role="status">正在读取工具统计…</p>
-        <div class="table-wrap" data-tool-distribution-table hidden>
-            <table class="data-table">
-                <thead><tr><th>工具</th><th>调用占比</th><th class="numeric">调用数</th><th class="numeric">已记录失败 / 调用</th></tr></thead>
-                <tbody></tbody>
-            </table>
-        </div>
-    </div>
-</section>
-
-<section class="card section-card" aria-label="Failure Signals">
-    <div class="section-head"><h2 class="card-title">Failure Signals</h2></div>
-    <p data-failure-signal-summary role="status">正在读取失败信号…</p>
-    <a data-failure-signal-session hidden>查看最近一次有工具失败的会话</a>
-</section>
-
-<section class="card table-card" aria-label="Model Efficiency Detail">
-    <div class="table-toolbar">
-        <div>
-            <div class="card-title">Model Efficiency Detail</div>
-            <div class="card-sub">Grouped by indexed session model label. Metrics cover whole sessions, including calls to other models; they do not attribute usage to the model that handled each call.</div>
-        </div>
-    </div>
-    <div class="table-wrap">
-        <table class="data-table" data-table-enhanced>
-            <thead>
-                <tr><th>Session Model Label</th><th class="numeric">Sessions</th><th class="numeric">Avg Whole-session Tokens</th><th class="numeric" data-tooltip-def="Average source wall duration, not task activity or model execution">Avg Wall Duration</th><th class="numeric">Session Cache Read Ratio</th><th class="numeric">Tool Calls / Session</th><th class="numeric">Failed Tools / Session</th><th>Notes</th></tr>
-            </thead>
-            <tbody>
-                <tr><td colspan="8">
-                    <div class="empty-state" role="status" aria-live="polite">
-                        <div class="empty-state__icon" aria-hidden="true">⏳</div>
-                        <h2 class="empty-state__title">Loading model efficiency</h2>
-                        <p class="empty-state__text">Efficiency rows are loaded from /api/dashboard/agents/{agent}/deep-dive.</p>
-                    </div>
-                </td></tr>
-            </tbody>
-        </table>
-    </div>
-</section>
-
-<section class="sessions-cta" aria-label="View Sessions">
+<section class="card dashboard-panel dashboard-investigate" data-dashboard-investigate aria-labelledby="dashboard-investigate-title">
     <div>
-        <div class="sessions-cta__title">View Agent Sessions</div>
-        <div class="sessions-cta__meta">Session count is loaded from Dashboard APIs</div>
+        <h2 id="dashboard-investigate-title">已观察的工具失败</h2>
+        {% if affected_sessions > 0 %}
+        <p class="dashboard-note">当前范围内有 <strong>{{ affected_sessions }}</strong> 个会话记录了可定位的工具失败。</p>
+        {% else %}
+        <p class="dashboard-note" role="status">当前范围未观察到工具失败。执行结果可能缺失。</p>
+        {% endif %}
     </div>
-    <a href="/sessions?agent={{ agent_scope }}" class="btn primary sessions-cta__button" data-action="view-sessions-full">View Sessions</a>
+    {% if affected_sessions > 0 %}
+    <a class="btn primary" data-dashboard-failures href="{{ failure_url }}">排查工具失败</a>
+    {% endif %}
 </section>
-{% endif %}
-
-{% endif %}
-
-<div class="tooltip" id="chartTooltip" hidden></div>
-<div class="toast" id="toast"></div>
-
 {% endblock %}

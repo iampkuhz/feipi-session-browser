@@ -32,10 +32,10 @@ for (const [viewportName, size] of Object.entries(VIEWPORTS)) {
       });
     }
 
-    test('[UI-VISUAL-009] Dashboard has metric cards', async ({ page }) => {
+    test('[UI-VISUAL-009] Dashboard has one session trend', async ({ page }) => {
       await page.goto('/dashboard');
-      const cards = page.locator('.metric-card');
-      await expect(cards).toHaveCount(6);
+      await expect(page.locator('[data-chart-card="sessions"]')).toBeVisible();
+      await expect(page.locator('[data-dashboard-investigate]')).toBeVisible();
     });
 
     test('[UI-VISUAL-009] Sessions List has data table', async ({ page }) => {

@@ -320,6 +320,21 @@ public final class SqliteSessionQueryRepository implements SessionQueryPort {
     return execute("count sessions", () -> countSessionsSql(filter));
   }
 
+  @Override
+  public List<Long> countSessionsByFilter(List<SessionListFilter> filters) {
+    return execute(
+        "count session scopes",
+        () -> {
+          try (ReadTransaction transaction = indexConnection.readTransaction()) {
+            var counts = new ArrayList<Long>(filters.size());
+            for (SessionListFilter filter : filters) {
+              counts.add(executeCountQuery(transaction.connection(), buildFilterClauses(filter)));
+            }
+            return List.copyOf(counts);
+          }
+        });
+  }
+
   private long countSessionsSql(SessionListFilter filter) throws SQLException {
     Objects.requireNonNull(filter, "filter 不得为 null");
     WhereClauses clauses = buildFilterClauses(filter);

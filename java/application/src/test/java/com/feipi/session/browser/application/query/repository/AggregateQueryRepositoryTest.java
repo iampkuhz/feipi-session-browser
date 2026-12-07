@@ -3,19 +3,12 @@ package com.feipi.session.browser.application.query.repository;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-import com.feipi.session.browser.index.api.query.ActivityTrend;
-import com.feipi.session.browser.index.api.query.AgentEfficiency;
-import com.feipi.session.browser.index.api.query.AggregateMetrics;
-import com.feipi.session.browser.index.api.query.DashboardStats;
 import com.feipi.session.browser.index.api.query.ProjectStats;
-import com.feipi.session.browser.index.api.query.TokenBreakdown;
-import com.feipi.session.browser.index.api.query.TrendDay;
 import com.feipi.session.browser.index.store.sqlite.connection.IndexConnection;
 import com.feipi.session.browser.index.store.sqlite.connection.PragmaConfig;
 import com.feipi.session.browser.index.store.sqlite.repository.SqliteAggregateQueryRepository;
 import com.feipi.session.browser.index.store.sqlite.row.TopProjectRow;
 import com.feipi.session.browser.index.store.sqlite.schema.IndexSchema;
-import com.feipi.session.browser.query.api.AgentFilter;
 import com.feipi.session.browser.query.api.PageRequest;
 import com.feipi.session.browser.query.api.PageResult;
 import com.feipi.session.browser.query.api.ProjectListFilter;
@@ -23,12 +16,10 @@ import com.feipi.session.browser.query.api.ProjectSortField;
 import com.feipi.session.browser.query.api.Sort;
 import com.feipi.session.browser.query.api.SortOrder;
 import com.feipi.session.browser.query.api.TitleFilter;
-import com.feipi.session.browser.query.api.TrendFilter;
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.util.List;
-import java.util.Map;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -39,7 +30,7 @@ import org.junit.jupiter.api.io.TempDir;
 /**
  * {@link SqliteAggregateQueryRepository} 测试。
  *
- * <p>覆盖项目统计、Dashboard 聚合、趋势分析、分布查询、Top-N 排行、衍生指标和空数据库边界。
+ * <p>覆盖项目统计、Top-N 排行和空数据库边界。
  */
 @DisplayName("SqliteAggregateQueryRepository 测试")
 class AggregateQueryRepositoryTest {
@@ -491,87 +482,6 @@ class AggregateQueryRepositoryTest {
     }
   }
 
-  // ── Dashboard 查询 ──
-
-  @Nested
-  @DisplayName("dashboardStats：全局聚合")
-  class DashboardStatsTests {
-
-    @Test
-    @DisplayName("无过滤返回全部统计")
-    void unfilteredDashboard() throws Exception {
-      DashboardStats row = repo.dashboardStats(AgentFilter.NONE);
-      assertThat(row.totalSessions()).isEqualTo(3);
-      assertThat(row.claudeSessions()).isEqualTo(2);
-      assertThat(row.codexSessions()).isEqualTo(1);
-      assertThat(row.qoderSessions()).isEqualTo(0);
-      assertThat(row.projectCount()).isEqualTo(2);
-      assertThat(row.totalTokens()).isEqualTo(740000);
-      assertThat(row.totalToolCalls()).isEqualTo(160);
-      assertThat(row.totalFailedTools()).isEqualTo(3);
-    }
-
-    @Test
-    @DisplayName("agent 过滤")
-    void agentFilteredDashboard() throws Exception {
-      DashboardStats row = repo.dashboardStats(AgentFilter.of("claude_code"));
-      assertThat(row.totalSessions()).isEqualTo(2);
-      assertThat(row.claudeSessions()).isEqualTo(2);
-      assertThat(row.codexSessions()).isEqualTo(0);
-      assertThat(row.totalTokens()).isEqualTo(590000);
-    }
-  }
-
-  // ── Token 与分布查询 ──
-
-  @Nested
-  @DisplayName("tokenBreakdown：Token 分类统计")
-  class TokenBreakdownTests {
-
-    @Test
-    @DisplayName("全表 SUM 聚合正确")
-    void fullTableSum() throws Exception {
-      TokenBreakdown row = repo.tokenBreakdown();
-      // 非缓存输入合计：50000 + 40000 + 100000 = 190000
-      assertThat(row.totalFreshInput()).isEqualTo(190000);
-      // 输出合计：100000 + 80000 + 200000 = 380000
-      assertThat(row.totalOutput()).isEqualTo(380000);
-      // 缓存读取合计：30000 + 20000 + 50000 = 100000
-      assertThat(row.totalCacheRead()).isEqualTo(100000);
-      // 缓存写入合计：20000 + 10000 + 40000 = 70000
-      assertThat(row.totalCacheWrite()).isEqualTo(70000);
-      // 工具调用合计：50 + 30 + 80 = 160
-      assertThat(row.totalToolCalls()).isEqualTo(160);
-      // 失败工具合计：3 + 0 + 0 = 3
-      assertThat(row.totalFailedTools()).isEqualTo(3);
-    }
-  }
-
-  @Nested
-  @DisplayName("分布查询")
-  class Distributions {
-
-    @Test
-    @DisplayName("模型分布按计数降序")
-    void modelDistribution() throws Exception {
-      Map<String, Long> dist = repo.modelDistribution();
-      // claude-3-opus 出现 2 次，gpt-4 出现 1 次
-      assertThat(dist).hasSize(2);
-      assertThat(dist).containsEntry("claude-3-opus", 2L);
-      assertThat(dist).containsEntry("gpt-4", 1L);
-    }
-
-    @Test
-    @DisplayName("Agent 分布按计数降序")
-    void agentDistribution() throws Exception {
-      Map<String, Long> dist = repo.agentDistribution();
-      assertThat(dist).containsEntry("claude_code", 2L);
-      assertThat(dist).containsEntry("codex", 1L);
-      // claude_code 在前
-      assertThat(dist.keySet().iterator().next()).isEqualTo("claude_code");
-    }
-  }
-
   // ── Top-N 查询 ──
 
   @Nested
@@ -604,151 +514,6 @@ class AggregateQueryRepositoryTest {
     }
   }
 
-  // ── 衍生指标 ──
-
-  @Nested
-  @DisplayName("aggregateMetrics：聚合衍生指标")
-  class AggregateMetricsTests {
-
-    @Test
-    @DisplayName("计算衍生比率")
-    void computesDerivedRatios() throws Exception {
-      AggregateMetrics row = repo.aggregateMetrics();
-      // 输入侧总量 = 190000 + 100000 + 70000 = 360000
-      assertThat(row.inputSideTotal()).isEqualTo(360000);
-      // 总轮次 = 20 + 10 + 30 = 60
-      assertThat(row.totalRounds()).isEqualTo(60);
-      // 缓存复用比率 = 100000 / 360000 ≈ 0.2778
-      assertThat(row.cacheReuseRatio()).isNotNull();
-      assertThat(row.cacheReuseRatio()).isEqualTo(0.2778);
-      // 缓存写入比率 = 70000 / 360000 ≈ 0.1944
-      assertThat(row.cacheWriteRatio()).isNotNull();
-      assertThat(row.cacheWriteRatio()).isEqualTo(0.1944);
-      // 输出比率 = 380000 / 360000 ≈ 1.0556
-      assertThat(row.outputRatio()).isNotNull();
-      assertThat(row.outputRatio()).isEqualTo(1.0556);
-      // 每轮工具数 = 160 / 60 ≈ 2.67
-      assertThat(row.toolsPerRound()).isNotNull();
-      assertThat(row.toolsPerRound()).isEqualTo(2.67);
-    }
-  }
-
-  @Nested
-  @DisplayName("agentEfficiency：Agent 效率")
-  class AgentEfficiencyTests {
-
-    @BeforeEach
-    void markSyntheticObservationsAsMeasured() throws Exception {
-      // 本组明确验证已解析内容和完整 provider usage；手写 sessions 行本身不构成测量证据。
-      indexConnection
-          .writeQueue()
-          .submit(
-              c -> {
-                try (var statement = c.createStatement()) {
-                  statement.executeUpdate(
-                      """
-              INSERT INTO session_artifacts(session_key, artifact_type, path)
-              SELECT session_key, 'normalized', 'synthetic-observed-artifact' FROM sessions
-              """);
-                  statement.executeUpdate(
-                      """
-              UPDATE sessions SET content_measured = 1, fresh_input_token_precision = 'provider_reported',
-                cache_read_token_precision = 'provider_reported',
-                cache_write_token_precision = 'provider_reported',
-                output_token_precision = 'provider_reported'
-              """);
-                }
-              })
-          .get();
-    }
-
-    @Test
-    @DisplayName("按 agent + model 分组")
-    void groupsByAgentAndModel() throws Exception {
-      List<AgentEfficiency> rows = repo.agentEfficiency();
-      // claude-3-opus: 2 会话, gpt-4: 1 会话
-      assertThat(rows).hasSize(2);
-      AgentEfficiency first = rows.get(0);
-      assertThat(first.sessionCount()).isEqualTo(2);
-      assertThat(first.model()).isEqualTo("claude-3-opus");
-    }
-
-    @Test
-    @DisplayName("P95 时长正确计算")
-    void p95Duration() throws Exception {
-      List<AgentEfficiency> rows = repo.agentEfficiency();
-      // claude-3-opus 的正时长升序为 [3600.0, 5400.0]，共 2 个会话。
-      // P95 最近秩为 ceil(0.95 * 2) = 2（从 1 起），index = 1，对应 5400.0。
-      AgentEfficiency claude =
-          rows.stream().filter(r -> r.model().equals("claude-3-opus")).findFirst().orElseThrow();
-      assertThat(claude.durationSampleCount()).isEqualTo(2);
-      assertThat(claude.contentSampleCount()).isEqualTo(2);
-      assertThat(claude.p95Duration()).isEqualTo(5400.0);
-      // 平均时长 = (3600 + 5400) / 2 = 4500.0
-      assertThat(claude.avgDuration()).isEqualTo(4500.0);
-    }
-
-    @Test
-    @DisplayName("缓存复用率计算")
-    void cacheReuseRatio() throws Exception {
-      List<AgentEfficiency> rows = repo.agentEfficiency();
-      AgentEfficiency claude =
-          rows.stream().filter(r -> r.model().equals("claude-3-opus")).findFirst().orElseThrow();
-      // claude 缓存读取合计 = 30000 + 50000 = 80000
-      // claude 输入侧合计 = (50000+30000+20000) + (100000+50000+40000) = 290000
-      // 缓存复用比率 = 80000 / 290000 ≈ 0.2759
-      assertThat(claude.tokenSampleCount()).isEqualTo(2);
-      assertThat(claude.cacheReuseRatio()).isNotNull();
-      assertThat(claude.cacheReuseRatio()).isEqualTo(0.2759);
-    }
-  }
-
-  // ── 趋势查询 ──
-
-  @Nested
-  @DisplayName("trendData：每日趋势")
-  class TrendDataTests {
-
-    @Test
-    @DisplayName("大时间窗口包含所有测试数据")
-    void largeWindowIncludesAll() throws Exception {
-      TrendFilter filter = TrendFilter.ofDays(3650);
-      List<TrendDay> rows = repo.trendData(filter);
-      assertThat(rows).isNotEmpty();
-      // 所有日期行 total_count 之和等于 3
-      long totalCount = rows.stream().mapToLong(TrendDay::totalCount).sum();
-      assertThat(totalCount).isEqualTo(3);
-    }
-
-    @Test
-    @DisplayName("agent 过滤趋势数据")
-    void agentFilter() throws Exception {
-      TrendFilter filter = TrendFilter.defaults().withDays(3650).withAgent(AgentFilter.of("codex"));
-      List<TrendDay> rows = repo.trendData(filter);
-      long totalCount = rows.stream().mapToLong(TrendDay::totalCount).sum();
-      assertThat(totalCount).isEqualTo(1);
-    }
-  }
-
-  @Nested
-  @DisplayName("activityTrend：活动趋势")
-  class ActivityTrendTests {
-
-    @Test
-    @DisplayName("大时间窗口包含所有活动数据")
-    void largeWindowIncludesAll() throws Exception {
-      TrendFilter filter = TrendFilter.ofDays(3650);
-      List<ActivityTrend> rows = repo.activityTrend(filter);
-      assertThat(rows).isNotEmpty();
-      // 总 prompt 数 = 10 + 5 + 15 = 30
-      long totalPrompts = rows.stream().mapToLong(ActivityTrend::totalPrompts).sum();
-      assertThat(totalPrompts).isEqualTo(30);
-      // 总助手轮次 = 20 + 10 + 30 = 60
-      long totalTurns = rows.stream().mapToLong(ActivityTrend::assistantTurns).sum();
-      assertThat(totalTurns).isEqualTo(60);
-    }
-  }
-
   // ── 空数据库边界 ──
 
   @Nested
@@ -777,35 +542,8 @@ class AggregateQueryRepositoryTest {
           // 项目列表
           assertThat(emptyRepo.listProjects(ProjectListFilter.defaults()).isEmpty()).isTrue();
 
-          // Dashboard 全局统计
-          DashboardStats dash = emptyRepo.dashboardStats(AgentFilter.NONE);
-          assertThat(dash.totalSessions()).isEqualTo(0);
-          assertThat(dash.totalTokens()).isEqualTo(0);
-
-          // Token 分类统计
-          TokenBreakdown tokens = emptyRepo.tokenBreakdown();
-          assertThat(tokens.totalFreshInput()).isEqualTo(0);
-
-          // 分布查询
-          assertThat(emptyRepo.modelDistribution()).isEmpty();
-          assertThat(emptyRepo.agentDistribution()).isEmpty();
-
           // Top-N 排行
           assertThat(emptyRepo.topProjectsByTokens(10)).isEmpty();
-
-          // 衍生指标
-          AggregateMetrics metrics = emptyRepo.aggregateMetrics();
-          assertThat(metrics.inputSideTotal()).isEqualTo(0);
-          assertThat(metrics.cacheReuseRatio()).isNull();
-          assertThat(metrics.toolsPerRound()).isNull();
-
-          // Agent 效率
-          assertThat(emptyRepo.agentEfficiency()).isEmpty();
-
-          // 趋势
-          TrendFilter tf = TrendFilter.ofDays(30);
-          assertThat(emptyRepo.trendData(tf)).isEmpty();
-          assertThat(emptyRepo.activityTrend(tf)).isEmpty();
         }
       }
     }

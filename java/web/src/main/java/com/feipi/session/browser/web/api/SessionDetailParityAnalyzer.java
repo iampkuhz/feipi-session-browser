@@ -13,7 +13,6 @@ import com.feipi.session.browser.domain.normalized.SessionTiming;
 import com.feipi.session.browser.domain.normalized.TokenProvenance;
 import com.feipi.session.browser.index.api.query.SessionRecord;
 import com.feipi.session.browser.query.api.CallRound;
-import com.feipi.session.browser.web.api.DashboardApiResponses.RatioDto;
 import com.feipi.session.browser.web.api.PageApiDtos.TokenSegments;
 import java.io.BufferedReader;
 import java.io.IOException;

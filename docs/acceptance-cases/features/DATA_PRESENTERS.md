@@ -16,7 +16,7 @@
 | 用例 ID | 优先级 | 分层 | 场景 | 怎么测 | 必须断言 | 测试类型 | 关联检查 | 代码位置 |
 |---|---:|---|---|---|---|---|---|---|
 | DATA-PRESENTER-001 | P0 | data | Sessions Presenter 返回列表视图模型 | 调用 `fetch_sessions_view_model` 带有效 query params | 返回 dict 含 sessions 列表、pagination、aggregate_stats，每行含 agent/model/title 字段 | pytest | — | 待补充 |
-| DATA-PRESENTER-002 | P0 | data | Dashboard Presenter 构建完整视图模型 | 调用 `build_dashboard_view_model` | 返回含 stats/trend_data/model_distribution/agent_distribution 的 dict | pytest | — | 待补充 |
+| DATA-PRESENTER-002 | P0 | data | Dashboard 日期桶使用 Sessions 选择范围 | 在合成索引上点击非空日期桶 | 落地 Sessions 的总数和会话集合与日期桶一致 | Playwright | `browserTests` | `java/tests/playwright/dashboard-investigation.spec.js` |
 | DATA-PRESENTER-003 | P0 | data | Projects Presenter 返回项目列表视图模型 | 调用 `build_projects_view_model` | 返回含 projects 列表、aggregate、pagination | pytest | — | 待补充 |
 | DATA-PRESENTER-004 | P0 | data | Agent Presenter 返回 Agent 列表视图模型 | 调用 `build_agents_view_model` | 返回含 agents 列表、aggregate stats | pytest | — | 待补充 |
 | DATA-PRESENTER-005 | P0 | data | Session Detail 轮次构建（build_rounds） | 给定 ChatMessage + ToolCall 列表调用 `build_rounds` | 返回 ConversationRound 列表，每个 round 含 user_msg/assistant_msg/tools 关联正确 | pytest | — | 待补充 |

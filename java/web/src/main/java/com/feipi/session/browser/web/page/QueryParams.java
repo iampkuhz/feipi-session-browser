@@ -207,7 +207,7 @@ public final class QueryParams {
         new SessionInvestigationFilter(from, through, callModel, observedFailure));
   }
 
-  private static LocalDate date(Map<String, String> params, String key) {
+  static LocalDate date(Map<String, String> params, String key) {
     String value = params.getOrDefault(key, "").trim();
     if (value.isEmpty()) return null;
     LocalDate parsed = utcDate(value);
