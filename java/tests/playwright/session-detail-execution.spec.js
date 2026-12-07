@@ -264,6 +264,58 @@ test('failure locator finds an off-page round and opens the exact source tool an
   await expect(modal).toContainText('Synthetic result 26');
 });
 
+test('investigation opens the exact tool and preserves access to its declaring call', async ({ page, executionImport: { detail } }) => {
+  const call = 'token_usage_record:synthetic-response-25';
+  const execution = 'synthetic-action-27';
+  await page.goto(detail + '?' + new URLSearchParams({ call, execution }));
+  const entry = page.locator(`[data-tool-payload-pair][data-tool-id="${execution}"]`);
+  await expect(entry.locator('summary')).toBeFocused();
+  await expect(entry).toContainText('工具退出码 7');
+  await expect(entry.locator('pre').last()).toHaveText('Synthetic failure: exit 7');
+  const round = new URL(page.url()).searchParams.get('round');
+  const row = page.locator(`[data-trace-round-row][data-round="${round}"]`);
+  const modal = page.locator('dialog[open]');
+
+  await row.getByRole('button', { name: 'Request', exact: true }).click();
+  await expect(modal).toContainText('Synthetic result 26');
+  await expect(modal.locator('[data-request-trace="unavailable"]')).toContainText('实际发送项目未知');
+  await page.keyboard.press('Escape');
+  await row.getByRole('button', { name: 'Response', exact: true }).click();
+  await expect(modal).toContainText('合成模型输出 25');
+  await page.keyboard.press('Escape');
+  await page.locator(`[data-tool-call-id="${execution}"]`).getByRole('button', { name: 'Result', exact: true }).click();
+  await expect(modal).toContainText('工具退出码 7');
+  await expect(modal).toContainText('Synthetic failure: exit 7');
+
+  await page.goto(detail + '?' + new URLSearchParams({ call, execution: 'synthetic-action-1' }));
+  await expect(page.locator('[data-reading-navigation-error]')).toContainText('该工具不属于指定调用');
+  await expect(page.locator('[data-tool-payload-pair][open]')).toHaveCount(0);
+});
+
+test('investigation call links and legacy execution links retain their URL identity', async ({ page, request }) => {
+  const detail = '/sessions/claude_code/hifi-viz-session-001';
+  const back = '/sessions?agent=claude_code&q=synthetic+search&page=2';
+  for (const key of ['call', 'execution']) {
+    await page.goto(detail + '?' + new URLSearchParams({ [key]: 'C1', back }));
+    await expect(page.locator('[data-execution-call="C1"]')).toBeFocused();
+    const query = new URL(page.url()).searchParams;
+    expect(query.get(key)).toBe('C1');
+    expect(query.has(key === 'call' ? 'execution' : 'call')).toBe(false);
+    expect(query.get('back')).toBe(back);
+  }
+  const returnLink = page.getByRole('link', { name: '返回 Sessions', exact: true });
+  await expect(returnLink).toHaveAttribute('href', back);
+  await returnLink.click();
+  await expect(page).toHaveURL(url => url.pathname + url.search === back);
+
+  for (const invalid of ['//other.invalid/sessions', '///sessions', 'https://other.invalid/sessions',
+    '/sessions/claude_code', '/sessions/../sessions', '/%73essions', '/sessions#fragment']) {
+    const response = await request.get(detail + '?' + new URLSearchParams({ back: invalid }));
+    expect(response.status()).toBe(200);
+    expect(await response.text()).not.toContain('返回 Sessions</a>');
+  }
+});
+
 test('three tools declared by the same response remain together without reads of their bodies', async ({ page, executionImport: { api, detail } }) => {
   const reads = [];
   page.on('request', req => { if (req.url().includes(api + '/payload/')) reads.push(req.url()); });

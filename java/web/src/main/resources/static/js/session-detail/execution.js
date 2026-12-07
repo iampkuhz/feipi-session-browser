@@ -59,17 +59,24 @@ function applyExecutionSummary(page) {
   syncExecutionEvidenceVisibility();
 }
 
-async function locateExecution(id, current) {
+async function locateExecution(executionId, current, callId) {
+  var id = executionId || callId;
   var query = new URLSearchParams({ target: id });
+  if (callId) query.set('target_kind', executionId ? 'tool' : 'call');
   var slice = await readSessionContentPage(getApiBase() + '/execution?' + query);
   if (!current()) return;
-  var item = slice.items?.find(function (item) { return item.tool?.toolCallId === id; })
-    || slice.items?.find(function (item) { return item.group?.id === id; });
+  var tool = executionId && slice.items?.find(function (item) { return item.tool?.toolCallId === id; });
+  var item = tool;
+  if (!item && (!executionId || !callId)) {
+    item = slice.items?.find(function (item) { return item.group?.id === id; });
+  }
   if (!item?.group?.round) throw new Error('该动作没有可定位的轮次');
+  if (callId && item.group.id !== callId) throw new Error('该工具不属于指定调用');
   return jumpRound(document, item.group.round, {
-    execution: id,
+    call: callId,
+    execution: executionId,
     target: id,
-    targetKind: item.tool?.toolCallId === id ? 'tool' : 'call',
+    targetKind: tool ? 'tool' : 'call',
     subagent: item.group.subagentId || '',
     current: current
   });

@@ -24,6 +24,7 @@ public final class SessionListFilter {
   private final ModelFilter modelFilter;
   private final TitleFilter titleFilter;
   private final FailureStatus failureStatus;
+  private final SessionInvestigationFilter investigation;
   private final Sort sort;
   private final PageRequest page;
 
@@ -33,6 +34,7 @@ public final class SessionListFilter {
       ModelFilter modelFilter,
       TitleFilter titleFilter,
       FailureStatus failureStatus,
+      SessionInvestigationFilter investigation,
       Sort sort,
       PageRequest page) {
     this.agentFilter = agentFilter;
@@ -40,6 +42,7 @@ public final class SessionListFilter {
     this.modelFilter = modelFilter;
     this.titleFilter = titleFilter;
     this.failureStatus = failureStatus;
+    this.investigation = investigation;
     this.sort = sort;
     this.page = page;
   }
@@ -56,6 +59,7 @@ public final class SessionListFilter {
         ModelFilter.NONE,
         TitleFilter.NONE,
         FailureStatus.ALL,
+        SessionInvestigationFilter.NONE,
         Sort.DEFAULT_SESSION,
         PageRequest.DEFAULT);
   }
@@ -69,7 +73,14 @@ public final class SessionListFilter {
   public SessionListFilter withAgent(AgentFilter agentFilter) {
     Objects.requireNonNull(agentFilter, "agentFilter 不得为 null");
     return new SessionListFilter(
-        agentFilter, projectFilter, modelFilter, titleFilter, failureStatus, sort, page);
+        agentFilter,
+        projectFilter,
+        modelFilter,
+        titleFilter,
+        failureStatus,
+        investigation,
+        sort,
+        page);
   }
 
   /**
@@ -81,7 +92,14 @@ public final class SessionListFilter {
   public SessionListFilter withProject(ProjectFilter projectFilter) {
     Objects.requireNonNull(projectFilter, "projectFilter 不得为 null");
     return new SessionListFilter(
-        agentFilter, projectFilter, modelFilter, titleFilter, failureStatus, sort, page);
+        agentFilter,
+        projectFilter,
+        modelFilter,
+        titleFilter,
+        failureStatus,
+        investigation,
+        sort,
+        page);
   }
 
   /**
@@ -93,7 +111,14 @@ public final class SessionListFilter {
   public SessionListFilter withModel(ModelFilter modelFilter) {
     Objects.requireNonNull(modelFilter, "modelFilter 不得为 null");
     return new SessionListFilter(
-        agentFilter, projectFilter, modelFilter, titleFilter, failureStatus, sort, page);
+        agentFilter,
+        projectFilter,
+        modelFilter,
+        titleFilter,
+        failureStatus,
+        investigation,
+        sort,
+        page);
   }
 
   /**
@@ -105,7 +130,14 @@ public final class SessionListFilter {
   public SessionListFilter withTitle(TitleFilter titleFilter) {
     Objects.requireNonNull(titleFilter, "titleFilter 不得为 null");
     return new SessionListFilter(
-        agentFilter, projectFilter, modelFilter, titleFilter, failureStatus, sort, page);
+        agentFilter,
+        projectFilter,
+        modelFilter,
+        titleFilter,
+        failureStatus,
+        investigation,
+        sort,
+        page);
   }
 
   /**
@@ -117,7 +149,33 @@ public final class SessionListFilter {
   public SessionListFilter withFailureStatus(FailureStatus failureStatus) {
     Objects.requireNonNull(failureStatus, "failureStatus 不得为 null");
     return new SessionListFilter(
-        agentFilter, projectFilter, modelFilter, titleFilter, failureStatus, sort, page);
+        agentFilter,
+        projectFilter,
+        modelFilter,
+        titleFilter,
+        failureStatus,
+        investigation,
+        sort,
+        page);
+  }
+
+  /** 设置 Sessions 调查使用的时间与调用条件。 */
+  public SessionListFilter withInvestigation(SessionInvestigationFilter investigation) {
+    Objects.requireNonNull(investigation, "investigation 不得为 null");
+    return new SessionListFilter(
+        agentFilter,
+        projectFilter,
+        modelFilter,
+        titleFilter,
+        failureStatus,
+        investigation,
+        sort,
+        page);
+  }
+
+  /** 返回 Sessions 调查使用的时间与调用条件。 */
+  public SessionInvestigationFilter investigation() {
+    return investigation;
   }
 
   /**
@@ -129,7 +187,14 @@ public final class SessionListFilter {
   public SessionListFilter withSort(Sort sort) {
     Objects.requireNonNull(sort, "sort 不得为 null");
     return new SessionListFilter(
-        agentFilter, projectFilter, modelFilter, titleFilter, failureStatus, sort, page);
+        agentFilter,
+        projectFilter,
+        modelFilter,
+        titleFilter,
+        failureStatus,
+        investigation,
+        sort,
+        page);
   }
 
   /**
@@ -141,7 +206,14 @@ public final class SessionListFilter {
   public SessionListFilter withPage(PageRequest page) {
     Objects.requireNonNull(page, "page 不得为 null");
     return new SessionListFilter(
-        agentFilter, projectFilter, modelFilter, titleFilter, failureStatus, sort, page);
+        agentFilter,
+        projectFilter,
+        modelFilter,
+        titleFilter,
+        failureStatus,
+        investigation,
+        sort,
+        page);
   }
 
   /**
@@ -219,6 +291,8 @@ public final class SessionListFilter {
         + titleFilter
         + ", "
         + failureStatus
+        + ", "
+        + investigation
         + ", "
         + sort
         + ", "

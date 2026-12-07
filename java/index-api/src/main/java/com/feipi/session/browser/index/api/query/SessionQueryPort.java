@@ -3,6 +3,7 @@ package com.feipi.session.browser.index.api.query;
 import com.feipi.session.browser.query.api.PageResult;
 import com.feipi.session.browser.query.api.SessionListFilter;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 /** session 列表与查找查询读取端口。 */
@@ -32,6 +33,17 @@ public interface SessionQueryPort {
 
   /** 返回给定过滤条件下的 model 选项值。 */
   List<String> listModelOptions(SessionListFilter filter);
+
+  /** 返回当前会话范围内满足调用条件的实际模型。 */
+  default List<String> listCallModelOptions(SessionListFilter filter) {
+    return List.of();
+  }
+
+  /** 按会话键读取已分页会话的首个精确调查目标。 */
+  default Map<String, SessionInvestigationTarget> investigationTargets(
+      SessionListFilter filter, List<String> sessionKeys) {
+    return Map.of();
+  }
 
   /** 返回给定过滤条件下的 project 选项值。 */
   List<ProjectOption> listProjectOptions(SessionListFilter filter);

@@ -2,6 +2,7 @@ package com.feipi.session.browser.index.store.sqlite.repository;
 
 import com.feipi.session.browser.index.api.IndexQueryException;
 import com.feipi.session.browser.index.api.query.ProjectOption;
+import com.feipi.session.browser.index.api.query.SessionInvestigationTarget;
 import com.feipi.session.browser.index.api.query.SessionListSummary;
 import com.feipi.session.browser.index.api.query.SessionQueryPort;
 import com.feipi.session.browser.index.api.query.SessionRecord;
@@ -21,6 +22,7 @@ import com.feipi.session.browser.query.api.ModelFilter;
 import com.feipi.session.browser.query.api.PageRequest;
 import com.feipi.session.browser.query.api.PageResult;
 import com.feipi.session.browser.query.api.ProjectFilter;
+import com.feipi.session.browser.query.api.SessionInvestigationFilter;
 import com.feipi.session.browser.query.api.SessionListFilter;
 import com.feipi.session.browser.query.api.Sort;
 import com.feipi.session.browser.query.api.TitleFilter;
@@ -30,6 +32,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 
@@ -390,6 +393,34 @@ public final class SqliteSessionQueryRepository implements SessionQueryPort {
     return execute("list model options", () -> listModelOptionsSql(filter));
   }
 
+  @Override
+  public List<String> listCallModelOptions(SessionListFilter filter) {
+    return execute(
+        "list call model options",
+        () -> {
+          try (var transaction = indexConnection.readTransaction()) {
+            return SqliteSessionInvestigation.callModels(
+                transaction.connection(),
+                buildFilterClauses(filter.withInvestigation(SessionInvestigationFilter.NONE)),
+                filter.investigation());
+          }
+        });
+  }
+
+  @Override
+  public Map<String, SessionInvestigationTarget> investigationTargets(
+      SessionListFilter filter, List<String> sessionKeys) {
+    if (sessionKeys.isEmpty() || !filter.investigation().selectsCall()) return Map.of();
+    return execute(
+        "locate investigation targets",
+        () -> {
+          try (var transaction = indexConnection.readTransaction()) {
+            return SqliteSessionInvestigation.targets(
+                transaction.connection(), filter.investigation(), sessionKeys);
+          }
+        });
+  }
+
   private List<String> listModelOptionsSql(SessionListFilter filter) throws SQLException {
     Objects.requireNonNull(filter, "filter 不得为 null");
     WhereClauses clauses = buildFilterClauses(filter);
@@ -554,6 +585,13 @@ public final class SqliteSessionQueryRepository implements SessionQueryPort {
       clauses.add("failed_tool_count > 0");
     } else if (failureStatus == FailureStatus.SUCCESS_ONLY) {
       clauses.add("content_measured = 1 AND failed_tool_count = 0");
+    }
+
+    if (filter.investigation().selectsCall()) {
+      clauses.add(
+          "EXISTS (SELECT 1 FROM session_calls facts WHERE facts.session_key = sessions.session_key"
+              + SqliteSessionInvestigation.predicates(filter.investigation(), params)
+              + ")");
     }
 
     String whereFragment = clauses.isEmpty() ? "" : "WHERE " + String.join(" AND ", clauses);

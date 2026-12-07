@@ -190,6 +190,9 @@
         <div data-collaboration><p>正在读取有界协作事实…</p></div>
         <p data-collaboration-status role="status" aria-live="polite"></p>
     </details>
+    {% if sessions_return_url is defined and sessions_return_url %}
+    <a class="sd-btn sd-btn--secondary sd-btn--sm" href="{{ sessions_return_url }}">返回 Sessions</a>
+    {% endif %}
     <div class="sd-record-card">
     <div class="sd-trace-head" id="session-records" tabindex="-1">
         <div>

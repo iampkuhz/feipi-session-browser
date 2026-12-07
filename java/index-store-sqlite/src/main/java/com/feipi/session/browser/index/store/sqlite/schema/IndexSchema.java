@@ -12,7 +12,7 @@ import java.sql.Statement;
 public final class IndexSchema {
 
   /** 当前建库格式，通过 SQLite user_version 记录。 */
-  public static final SchemaVersion CURRENT_VERSION = new SchemaVersion(8);
+  public static final SchemaVersion CURRENT_VERSION = new SchemaVersion(9);
 
   private IndexSchema() {}
 

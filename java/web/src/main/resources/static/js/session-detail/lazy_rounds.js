@@ -652,13 +652,15 @@
 
   function toolObservationHtml(tool) {
     var observed = tool.observation;
-    if (!observed) return '';
-    var facts = [observed.source, observed.kind, observed.status, observed.issue].filter(Boolean);
-    var innerTime = observed.kind === 'inner_command' && innerCommandTime(observed);
+    var facts = [observed?.source, observed?.kind, observed?.status, observed?.issue].filter(Boolean);
+    var inner = observed?.kind === 'inner_command';
+    var innerTime = inner && innerCommandTime(observed);
     if (innerTime) {
       facts.push('子命令耗时 ' + innerTime + '（非外层总耗时）');
     }
-    if (observed.exitCode != null) facts.push('退出码 ' + observed.exitCode);
+    if (inner && Number.isInteger(observed.exitCode)) facts.push('子命令退出码 ' + observed.exitCode);
+    var exit = outerToolObservation(tool)?.exitCode ?? tool.exitCode;
+    if (Number.isInteger(exit)) facts.push('工具退出码 ' + exit);
     return facts.length ? '<p class="sd-chart-note">' + escapeRoundHtml(facts.join(' · ')) + '</p>' : '';
   }
 

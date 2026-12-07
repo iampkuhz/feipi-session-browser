@@ -221,6 +221,8 @@
     options = options || {};
     var url = new URL(window.location.href);
     url.searchParams.delete('tab');
+    if (options.call) url.searchParams.set('call', options.call);
+    else url.searchParams.delete('call');
     if (options.execution) url.searchParams.set('execution', options.execution);
     else url.searchParams.delete('execution');
     url.searchParams.set('round', roundId);

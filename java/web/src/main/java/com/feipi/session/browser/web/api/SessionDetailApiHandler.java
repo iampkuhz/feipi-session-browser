@@ -568,6 +568,17 @@ public final class SessionDetailApiHandler {
     if (!List.of("all", "failed").contains(filter))
       throw new BadRequestResponse("invalid execution status");
     String agent = Optional.ofNullable(ctx.queryParam("agent_context")).orElse("");
+    String target = ctx.queryParam("target");
+    var targetKind =
+        switch (Optional.ofNullable(ctx.queryParam("target_kind")).orElse("")) {
+          case "" -> SessionExecutionProjection.TargetKind.ANY;
+          case "call" -> SessionExecutionProjection.TargetKind.CALL;
+          case "tool" -> SessionExecutionProjection.TargetKind.TOOL;
+          default -> throw new BadRequestResponse("invalid execution target kind");
+        };
+    if (targetKind != SessionExecutionProjection.TargetKind.ANY
+        && (target == null || ctx.queryParam("cursor") != null))
+      throw new BadRequestResponse("invalid execution target or cursor combination");
     String scope =
         cursorScope(
             ctx, loaded, "execution", List.of(filter, String.valueOf(limit), agent).toString());
@@ -604,7 +615,7 @@ public final class SessionDetailApiHandler {
           SessionExecutionProjection.read(
               content,
               new SessionExecutionProjection.ReadRequest(
-                  scope, ctx.queryParam("cursor"), limit, ctx.queryParam("target"), filter, agent),
+                  scope, ctx.queryParam("cursor"), limit, target, filter, agent, targetKind),
               labels);
       if (page.total() == 0
           && "all".equals(filter)

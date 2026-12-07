@@ -601,7 +601,7 @@
         parent.querySelector('[data-payload-usage-fallback]')?.remove();
         state.replaceChildren();
         var identity = makeEl('p', 'sd-reading-token-note',
-          callLabel + (data.scope === 'subagent' ? ' · 子 Agent' : data.scope === 'main' ? ' · 主会话' : ''));
+          '服务商计量 · ' + callLabel + (data.scope === 'subagent' ? ' · 子 Agent' : data.scope === 'main' ? ' · 主会话' : ''));
         identity.dataset.attributionIdentity = '';
         state.append(identity);
         var parts = request ? [['fresh', '新鲜输入'], ['cacheRead', '缓存读取'], ['cacheWrite', '缓存写入']]
@@ -894,8 +894,11 @@
     var timestamp = localTime(evidence.declaredAt) || row?.dataset.toolObservedTimestamp || '未记录';
     var duration = observedToolTime({observation: evidence, durationMs: evidence.durationMs});
     var inner = evidence.innerCommand;
-    if (subtitle) subtitle.textContent = '模型声明时间 ' + timestamp + ' · 工具执行耗时 ' +
-      (duration === '未记录' ? row?.dataset.toolObservedTime || duration : duration);
+    if (subtitle) {
+      subtitle.textContent = '模型声明时间 ' + timestamp + ' · 工具执行耗时 ' +
+        (duration === '未记录' ? row?.dataset.toolObservedTime || duration : duration);
+      if (Number.isInteger(evidence.exitCode)) subtitle.textContent += ' · 工具退出码 ' + evidence.exitCode;
+    }
     var preview = origin.dataset.toolInputPreview || row?.querySelector('.sd-tool-cmd')?.title || '';
     var ui = appendReadingBlock(parent, name + ' · 工具参数',
       {text: preview || '尚未读取同一工具的参数。'}, 'tool');
@@ -1178,13 +1181,13 @@
         !traceCategoriesAreValid(trace.wire) || !traceCategoriesAreValid(trace.prepared)) {
       section.dataset.requestTrace = 'unavailable';
       section.append(makeEl('p', 'sd-reading-token-note',
-        '未取得当次 API 请求证据。本地记录与估算不能确认当次发送了哪些项目。'));
+        '未取得当次 API 请求证据。实际发送项目未知。'));
       return section;
     }
     section.dataset.requestTrace = 'verified';
     var views = makeEl('div', 'sd-request-trace-views');
     views.append(
-      requestTraceView('wire', 'API 请求实际发送项目', trace.continuation
+      requestTraceView('wire', '已匹配的实际发送项目', trace.continuation
         ? '续接此前响应；这里仅统计本次请求体包含的项目。'
         : '项目来自本次请求体；不包含服务商内部处理。', trace.wire),
       requestTraceView('prepared', 'Codex 发送前准备的上下文',
@@ -1213,7 +1216,7 @@
       composition.replaceChildren(makeEl('p', 'sd-reading-token-note', resultCompositionCaption(visible, composition.resultScope)));
       return;
     }
-    composition.replaceChildren(makeEl('h3', 'sd-reading-usage-heading', '本地内容估算'));
+    composition.replaceChildren(makeEl('h3', 'sd-reading-usage-heading', '本地记录与估算'));
     if (direction === 'Response' && isMeasuredToken(composition.compactionOutput) && composition.compactionOutput > 0) {
       composition.append(makeEl('p', 'sd-reading-token-note',
         '压缩响应输出：' + readingNumber.format(composition.compactionOutput) + ' tokens（用报告输出减去报告推理，不是单独上报）。'));
@@ -1458,7 +1461,7 @@
     var request = title === 'Request';
     var total = request ? tokens.input : tokens.output;
     var recorded = isMeasuredToken(total) ? readingNumber.format(total) + ' tokens' : '未记录';
-    var usage = makeEl('p', 'sd-reading-token-note', '来源报告' + (request ? '输入' : '输出') + '：' + recorded);
+    var usage = makeEl('p', 'sd-reading-token-note', '服务商计量 · 来源报告' + (request ? '输入' : '输出') + '：' + recorded);
     if (!request && isMeasuredToken(tokens.reasoning)) {
       usage.textContent += '；其中推理 ' + readingNumber.format(tokens.reasoning) + ' tokens。';
     }
@@ -1473,9 +1476,8 @@
     metadata.append(makeEl('summary', '', '来源与记录详情'));
     var meta = makeEl('dl', 'sd-payload-metadata');
     metadata.append(meta);
-    if (title !== 'Result') {
-      main.appendChild(makeEl("p", "sd-payload-warning", "仅展示本地记录，不等同于完整发送载荷；未公开推理范围未知。"));
-    }
+    if (title === 'Request') main.append(makeEl('p', 'sd-reading-usage-note', '输入正文与上下文来自本地记录。'));
+    if (title === 'Response') main.append(makeEl('p', 'sd-reading-usage-note', '响应正文来自本地记录。未公开推理的正文未知。'));
     if (payload.truncated) main.appendChild(makeEl("p", "sd-payload-warning", "内容已截断。"));
     var composition = makeEl('section', 'sd-reading-composition');
     composition.setAttribute('aria-label', title === 'Result' ? '工具输出大小' : '本地估算');

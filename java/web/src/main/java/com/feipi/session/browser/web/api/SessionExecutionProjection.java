@@ -48,6 +48,13 @@ final class SessionExecutionProjection {
         new SessionContextLabels());
   }
 
+  /** 精确定位可按调用或工具身份查找，旧入口允许任一身份。 */
+  enum TargetKind {
+    ANY,
+    CALL,
+    TOOL
+  }
+
   /**
    * 既有过程分页查询值，不包含内容、响应或显示目录。
    *
@@ -57,9 +64,21 @@ final class SessionExecutionProjection {
    * @param target 目标调用或工具
    * @param filter 动作状态筛选
    * @param agent 所选完整上下文
+   * @param targetKind 调用与工具身份分开；旧链接允许任一类型
    */
   record ReadRequest(
-      String scope, String cursor, int limit, String target, String filter, String agent) {}
+      String scope,
+      String cursor,
+      int limit,
+      String target,
+      String filter,
+      String agent,
+      TargetKind targetKind) {
+    ReadRequest(
+        String scope, String cursor, int limit, String target, String filter, String agent) {
+      this(scope, cursor, limit, target, filter, agent, TargetKind.ANY);
+    }
+  }
 
   static Page read(
       NormalizedSessionContent content, ReadRequest request, SessionContextLabels labels)
@@ -170,8 +189,12 @@ final class SessionExecutionProjection {
       boolean found = false;
       for (int i = 0; i < items.size(); i++) {
         var item = items.get(i);
-        if ((item.tool() != null && target.equals(item.tool().toolCallId()))
-            || target.equals(item.group().id())) {
+        boolean tool =
+            request.targetKind() != TargetKind.CALL
+                && item.tool() != null
+                && target.equals(item.tool().toolCallId());
+        boolean call = request.targetKind() != TargetKind.TOOL && target.equals(item.group().id());
+        if (tool || call) {
           offset = i;
           found = true;
           break;

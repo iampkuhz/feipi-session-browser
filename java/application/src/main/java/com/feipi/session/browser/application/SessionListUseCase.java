@@ -2,6 +2,7 @@ package com.feipi.session.browser.application;
 
 import com.feipi.session.browser.application.diagnostics.AnomalyDetector;
 import com.feipi.session.browser.index.api.query.ProjectOption;
+import com.feipi.session.browser.index.api.query.SessionInvestigationTarget;
 import com.feipi.session.browser.index.api.query.SessionListAggregate;
 import com.feipi.session.browser.index.api.query.SessionListSummary;
 import com.feipi.session.browser.index.api.query.SessionQueryPort;
@@ -16,6 +17,7 @@ import com.feipi.session.browser.validation.ValidationSupport;
 import jakarta.validation.constraints.NotNull;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -66,7 +68,12 @@ public final class SessionListUseCase {
     }
 
     List<SessionAnomalySummary> anomalies = AnomalyDetector.detectAll(page.items());
-    return new AnnotatedPageResult(page, anomalies);
+    var targets =
+        filter.investigation().selectsCall() && !page.items().isEmpty()
+            ? repository.investigationTargets(
+                filter, page.items().stream().map(SessionRecord::sessionKey).toList())
+            : Map.<String, SessionInvestigationTarget>of();
+    return new AnnotatedPageResult(page, anomalies, targets);
   }
 
   /**
@@ -141,6 +148,11 @@ public final class SessionListUseCase {
     return repository.listModelOptions(filter);
   }
 
+  /** 返回实际调用模型选项。 */
+  public List<String> callModelOptions(SessionListFilter filter) {
+    return repository.listCallModelOptions(filter);
+  }
+
   /**
    * 查询会话列表 project 筛选候选项。
    *
@@ -161,6 +173,7 @@ public final class SessionListUseCase {
         filter.modelFilter(),
         filter.titleFilter(),
         filter.failureStatus(),
+        filter.investigation(),
         filter.sort(),
         filter.page());
   }
@@ -170,13 +183,15 @@ public final class SessionListUseCase {
    *
    * @param page 原始分页结果
    * @param anomalies 每个会话的异常摘要，顺序与 page.items() 一致
+   * @param targets 由同一调用筛选选出的精确调查目标，按会话键索引
    */
   public record AnnotatedPageResult(
       /* 原始分页结果。 */
       @NotNull PageResult<SessionRecord> page,
 
       /* 每个会话的异常摘要，顺序与 page.items() 一致。 */
-      @NotNull List<SessionAnomalySummary> anomalies) {
+      @NotNull List<SessionAnomalySummary> anomalies,
+      Map<String, SessionInvestigationTarget> targets) {
 
     /**
      * 紧凑构造器，验证不变量。
@@ -184,7 +199,9 @@ public final class SessionListUseCase {
      * @throws NullPointerException 当必填字段为 null 时
      */
     public AnnotatedPageResult {
-      ValidationSupport.validateCanonicalConstructor(AnnotatedPageResult.class, page, anomalies);
+      ValidationSupport.validateCanonicalConstructor(
+          AnnotatedPageResult.class, page, anomalies, targets);
+      targets = Map.copyOf(targets);
       if (anomalies.size() != page.size()) {
         throw new IllegalArgumentException(
             "anomalies 大小必须与 page 一致; anomalies=" + anomalies.size() + ", page=" + page.size());
