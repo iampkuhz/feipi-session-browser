@@ -79,6 +79,12 @@ public final class ScanDiagnostics {
     return List.copyOf(result);
   }
 
+  static List<ScanFailure> withQuarantine(List<ScanIssue> issues, List<ScanFailure> quarantined) {
+    var result = new ArrayList<>(failures(issues));
+    result.addAll(quarantined);
+    return List.copyOf(result);
+  }
+
   /** 固定排查建议只依赖稳定代码，不插入外部异常文本。 */
   public static String hint(String code) {
     return switch (code) {
@@ -93,6 +99,7 @@ public final class ScanDiagnostics {
       case "CODEX_HISTORY_USAGE_UNSUPPORTED" -> "Codex 子会话继承历史中的累计用量归属无法验证；请反馈 Codex 版本和此错误码。";
       case "SOURCE_RETRYABLE_INCOMPLETE" -> "读取未完成；等待会话文件停止写入后重试。";
       case "BUFFER_OVERFLOW" -> "单条来源记录超出解析缓冲上限；反馈来源和行号，不必提供正文。";
+      case "SCAN_NO_VALID_CANDIDATES" -> "没有可发布的有效候选项；修复隔离来源后重试。";
       case "INVALID_UTF8" -> "来源文件不是有效的 UTF-8；检查文件是否损坏或被其他编码保存。";
       case "SOURCE_FATAL", "SOURCE_PARSER_EXCEPTION" -> "查看同次扫描的具体来源诊断；若复现，请反馈 scanLogId、来源和错误码。";
       case "SCAN_ARTIFACT_DIRECTORY_FAILED" -> "检查制品输出目录是否可写、是否被普通文件占用，以及磁盘可用空间。";
@@ -100,7 +107,8 @@ public final class ScanDiagnostics {
           "SCAN_LOG_START_FAILED",
           "SCAN_FINGERPRINT_LOAD_FAILED",
           "SCAN_INDEX_PREPARE_FAILED",
-          "SCAN_LOG_FINISH_FAILED" ->
+          "SCAN_LOG_FINISH_FAILED",
+          "SCAN_QUARANTINE_REMOVE_FAILED" ->
           "检查当前版本的索引目录及 SQLite 数据库是否可读写、是否被其他进程占用。";
       case "SCAN_JVM_OUT_OF_MEMORY" -> "扫描因 JVM 内存不足中止；检查 JVM 堆配置和机器可用内存，可先按单一来源复现。";
       case "SCAN_JVM_STACK_OVERFLOW" -> "扫描因 JVM 栈溢出中止；请反馈来源、阶段和代码栈帧。";

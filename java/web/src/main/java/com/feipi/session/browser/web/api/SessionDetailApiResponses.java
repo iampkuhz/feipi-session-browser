@@ -280,9 +280,11 @@ public final class SessionDetailApiResponses {
    *
    * @param schemaVersion 响应 schema 版本号。
    * @param filters 规范化后的过滤条件。
-   * @param roundCount round 数量。
-   * @param modelCallCount 具备模型调用边界证据的数量。
-   * @param recordGroupCount 未确定为独立模型调用的记录组数量。
+   * @param roundCount 当前筛选匹配的轮次数量。
+   * @param modelCallCount 当前筛选范围内具备模型调用边界证据的数量。
+   * @param recordGroupCount 当前筛选范围内未确定为独立模型调用的记录组数量。
+   * @param sessionModelCallCount 全会话已确认的模型调用数量。
+   * @param maxRoundTokens 全会话单轮 Token 总量的最大值。
    * @param rounds round 列表。
    * @param state 页面或 API 状态描述。
    */
@@ -292,6 +294,8 @@ public final class SessionDetailApiResponses {
       long roundCount,
       long modelCallCount,
       long recordGroupCount,
+      long sessionModelCallCount,
+      long maxRoundTokens,
       List<RoundIndexDto> rounds,
       PageStateDto state) {
 

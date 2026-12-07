@@ -1028,11 +1028,15 @@ public final class SqliteAggregateQueryRepository implements AggregateQueryPort 
         }
       }
 
-      // 说明:输入三段均实测且分母大于 0 的 eligible session 数
       long eligibleSessions;
+      Double weightedCacheReadRatio;
       try (PreparedStatement ps =
           conn.prepareStatement(
-              "SELECT COUNT(*) FROM sessions "
+              """
+              SELECT COUNT(*), SUM(cache_read_tokens) * 1.0
+                  / SUM(fresh_input_tokens + cache_read_tokens + cache_write_tokens)
+              FROM sessions
+              """
                   + agentWhere
                   + (agentWhere.isEmpty() ? " WHERE " : " AND ")
                   + MEASURED_CACHE_INPUT)) {
@@ -1040,6 +1044,7 @@ public final class SqliteAggregateQueryRepository implements AggregateQueryPort 
         try (ResultSet rs = ps.executeQuery()) {
           rs.next();
           eligibleSessions = rs.getLong(1);
+          weightedCacheReadRatio = eligibleSessions > 0 ? rs.getDouble(2) : null;
         }
       }
 
@@ -1166,7 +1171,8 @@ public final class SqliteAggregateQueryRepository implements AggregateQueryPort 
           userMessageSamples,
           assistantMessageSamples,
           avgUserMessages,
-          avgAssistantMessages);
+          avgAssistantMessages,
+          weightedCacheReadRatio);
     }
   }
 

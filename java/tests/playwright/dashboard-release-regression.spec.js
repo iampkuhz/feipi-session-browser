@@ -305,3 +305,45 @@ test('pending, an empty window, and observed zero render as three different stat
     await expect(card.locator('.x-axis > span')).toHaveCount(30);
   }
 });
+
+test('model tables label whole-session usage instead of claiming call-level model attribution', async ({ page }) => {
+  await page.goto('/dashboard');
+  const all = page.getByRole('region', { name: 'Agent / Model Efficiency', exact: true });
+  await expect(all.getByRole('columnheader', { name: 'Session Model Label' })).toBeVisible();
+  await expect(all.getByRole('columnheader', { name: 'Whole-session Tokens / Session' })).toBeVisible();
+  await expect(all).toContainText('they do not attribute usage to the model that handled each call');
+
+  await page.goto('/dashboard?agent=claude-code');
+  for (const section of [trendCard(page, 'model-mix'), page.getByRole('region', { name: 'Model Efficiency Detail' })]) {
+    await expect(section.getByRole('columnheader', { name: 'Session Model Label' })).toBeVisible();
+    await expect(section.getByRole('columnheader', { name: 'Avg Whole-session Tokens' })).toBeVisible();
+    await expect(section).toContainText('they do not attribute usage to the model that handled each call');
+  }
+});
+
+test('top and All Agents failure rates divide by observed tools, not prompts', async ({ page }) => {
+  await page.route('**/api/dashboard/summary?*', async route => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...await response.json(), failedTools: 2, toolCalls: 10, userMessages: 3 } });
+  });
+  await page.route('**/api/dashboard/agents/contribution?*', async route => {
+    const response = await route.fetch();
+    const json = await response.json();
+    const denominators = { claude_code: 10, codex: 0, qoder: null };
+    json.rows = json.rows.map(row => ({
+      ...row, failedTools: row.agent === 'claude_code' ? 2 : 0, toolCalls: denominators[row.agent], prompts: 3,
+    }));
+    await route.fulfill({ response, json });
+  });
+  await page.goto('/dashboard');
+  const rate = page.getByRole('article', { name: 'Failed Tools' })
+    .locator('[data-secondary-tooltip="Failure Rate"] .metric-card__secondary-value');
+  await expect(rate).toHaveText('20.0%');
+  const agents = dashboardTable(page, 'All Agents');
+  const failureRates = ['Claude Code', 'Codex', 'Qoder'].map(agent =>
+    agents.getByRole('row').filter({ has: page.getByRole('link', { name: agent, exact: true }) }).getByRole('cell').last());
+  await expect(failureRates[0]).toContainText('20.0%');
+  await expect(failureRates[1]).toContainText('N/A');
+  await expect(failureRates[2]).toContainText('N/A');
+  await expect(agents).not.toContainText('/ prompt');
+});

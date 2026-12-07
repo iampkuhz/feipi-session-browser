@@ -26,6 +26,11 @@ public interface KpiSupplement {
   /** 返回输入三段均为 provider 上报且输入侧 token 大于零的会话数。 */
   long eligibleSessions();
 
+  /** 返回可测子集的缓存读取总量除以同一子集的输入总量，无样本时返回 null。 */
+  default Double weightedCacheReadRatio() {
+    return null;
+  }
+
   /** 返回符合条件会话的缓存读取比率中位数；不可计算时返回 {@code null}。 */
   Double p50CacheRatio();
 

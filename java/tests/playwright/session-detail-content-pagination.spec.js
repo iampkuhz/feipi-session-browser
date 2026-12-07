@@ -45,6 +45,132 @@ test('round pages are explicitly loaded and retain the first page and exact tota
   await expect(page.locator('[data-content-pagination="rounds"] button')).toHaveCount(0);
 });
 
+test('Trace keeps the full-session scale and confirmed call count through paging, filtering and deep links', async ({ page }) => {
+  const requests = [];
+  const rawReads = [];
+  page.on('request', req => {
+    if (new URL(req.url()).pathname.includes('/payload/')) rawReads.push(req.url());
+  });
+  await page.route('**/rounds*', async route => {
+    const url = new URL(route.request().url());
+    const status = url.searchParams.get('trace_status');
+    const cursor = url.searchParams.get('cursor');
+    const target = url.searchParams.get('target');
+    requests.push([status, cursor, target]);
+    const response = await route.fetch({ url: url.origin + url.pathname });
+    const original = await response.json();
+    const tail = Boolean(cursor || target);
+    const roundIndex = tail ? 2 : 1;
+    const total = status === 'failed' || status === 'low-cache' ? 1 : 2;
+    await route.fulfill({ response, json: { ...original, total, roundCount: total,
+      offset: tail ? 1 : 0, nextCursor: !tail && total === 2 ? 'synthetic-tail' : null,
+      sessionModelCallCount: 3, modelCallCount: total === 1 ? 1 : 3, maxRoundTokens: 2000,
+      rounds: [{ ...original.rounds[0], roundIndex, status: tail ? 'ok' : 'failed',
+        tokens: { ...original.rounds[0].tokens, total: tail ? 2000 : 950 },
+        parity: { ...original.rounds[0].parity, hasIssues: !tail, isLowCache: !tail } }],
+    } });
+  });
+  await page.route('**/api/**/round/2', async route => {
+    await route.fulfill({ response: await route.fetch({ url: route.request().url().replace(/2$/, '1') }) });
+  });
+
+  const confirmed = page.locator('[data-trace-boundaries]');
+  const matches = page.locator('[data-trace-matches]');
+  const row = (index) => page.locator(`[data-trace-round-row][data-round="${index}"]`);
+  const scale = (index) => row(index).locator('.tokenbar-wrap');
+  await page.goto(SESSION);
+  await expect(page.locator('body')).toHaveAttribute('data-session-api-hydrated', 'true');
+  await expect(confirmed).toHaveText('全会话模型调用（已确认）：3');
+  await expect(matches).toHaveText('当前匹配轮次：2');
+  await expect(scale(1)).toHaveCSS('--token-total-width', '47.5%');
+  await expect(scale(1)).toHaveAttribute('aria-label', /全会话最大轮次的 47\.5%.*不等于可见正文/);
+  await page.locator('[data-content-pagination="rounds"] button').click();
+  await expect(scale(2)).toHaveCSS('--token-total-width', '100%');
+  await expect(scale(1)).toHaveCSS('--token-total-width', '47.5%');
+  for (const status of ['failed', 'low-cache']) {
+    await page.locator(`[data-action="status-${status}"]`).click();
+    await expect(matches).toHaveText('当前匹配轮次：1');
+    await expect(confirmed).toHaveText('全会话模型调用（已确认）：3');
+    await expect(scale(1)).toHaveCSS('--token-total-width', '47.5%');
+    await expect(row(2)).toHaveCount(0);
+  }
+  await page.locator('[data-action="status-all"]').click();
+  await expect(matches).toHaveText('当前匹配轮次：2');
+
+  await page.goto(SESSION + '?round=2');
+  await expect(scale(2)).toHaveCSS('--token-total-width', '100%');
+  await expect(row(2).locator('[data-action="toggle-round"]')).toHaveAttribute('aria-expanded', 'true');
+  await expect(confirmed).toHaveText('全会话模型调用（已确认）：3');
+  await expect(matches).toHaveText('当前匹配轮次：2');
+  expect(requests).toEqual([[null, null, null], [null, 'synthetic-tail', null],
+    ['failed', null, null], ['low-cache', null, null], ['all', null, null], [null, null, null], [null, null, '2']]);
+  expect(rawReads).toEqual([]);
+});
+
+test('filtered Trace deep links use matching counts for first and later rounds', async ({ page }) => {
+  const requests = [];
+  const rawReads = [];
+  page.on('request', req => {
+    if (new URL(req.url()).pathname.includes('/payload/')) rawReads.push(req.url());
+  });
+  await page.route('**/api/**/rounds*', async route => {
+    const url = new URL(route.request().url());
+    const status = url.searchParams.get('trace_status');
+    const target = url.searchParams.get('target');
+    const cursor = url.searchParams.get('cursor');
+    requests.push([status, target, cursor]);
+    const failures = status === 'failed';
+    const ids = failures ? [1, 4] : [1, 2, 3, 4];
+    const offset = target ? ids.indexOf(Number(target)) : cursor ? 1 : 0;
+    if (offset < 0) return route.fulfill({ status: 404, json: { message: 'round target not found in this scope' } });
+
+    const response = await route.fetch({ url: url.origin + url.pathname });
+    const original = await response.json();
+    const roundIndex = ids[offset];
+    const failed = roundIndex === 1 || roundIndex === 4;
+    await route.fulfill({ response, json: { ...original,
+      offset, roundCount: ids.length, total: ids.length, sessionModelCallCount: 5, maxRoundTokens: 2000,
+      nextCursor: offset < ids.length - 1 ? 'matching-tail' : null,
+      rounds: [{ ...original.rounds[0], roundIndex, status: failed ? 'failed' : 'ok',
+        parity: { ...original.rounds[0].parity, hasIssues: failed } }],
+    } });
+  });
+  await page.route(/\/api\/.*\/round\/[24]$/, async route => {
+    await route.fulfill({ response: await route.fetch({ url: route.request().url().replace(/[24]$/, '1') }) });
+  });
+
+  const confirmed = page.locator('[data-trace-boundaries]');
+  const matches = page.locator('[data-trace-matches]');
+  const pager = page.locator('[data-content-pagination="rounds"]');
+  const row = (index) => page.locator(`[data-trace-round-row][data-round="${index}"]`);
+  for (const target of [1, 4]) {
+    await page.goto(SESSION + `?trace_status=failed&round=${target}`);
+    await expect(row(target).locator('[data-action="toggle-round"]')).toHaveAttribute('aria-expanded', 'true');
+    await expect(confirmed).toHaveText('全会话模型调用（已确认）：5');
+    await expect(matches).toHaveText('当前匹配轮次：2');
+    await expect(page).toHaveURL(/trace_status=failed/);
+    if (target === 1) {
+      await pager.locator('[data-action="load-content-page"]').click();
+      await expect(row(4)).toBeVisible();
+    } else {
+      await pager.getByRole('button', { name: '返回首段' }).click();
+      await expect(row(1)).toBeVisible();
+      await expect(page).toHaveURL(/trace_status=failed/);
+    }
+  }
+
+  await page.goto(SESSION + '?trace_status=failed&round=2');
+  await expect(row(2).locator('[data-action="toggle-round"]')).toHaveAttribute('aria-expanded', 'true');
+  await expect(matches).toHaveText('当前匹配轮次：4');
+  await expect(page).not.toHaveURL(/trace_status=/);
+  expect(requests).toEqual([
+    [null, null, null], ['failed', '1', null], ['failed', null, 'matching-tail'],
+    [null, null, null], ['failed', '4', null], ['failed', null, null],
+    [null, null, null], ['failed', '2', null], [null, '2', null],
+  ]);
+  expect(rawReads).toEqual([]);
+});
+
 test('failure filter applies to appended rounds and clearing it restores the first page', async ({ page }) => {
   const requests = [];
   await page.route('**/rounds*', async route => {

@@ -227,11 +227,13 @@ public final class SessionDetailApiHandler {
             loaded.annotated().content(),
             loaded.allowSourceFiles());
     String traceStatus = ApiQueryParams.normalizeAll(ctx.queryParam("trace_status"));
-    List<RoundIndexDto> rows =
-        roundRows(loaded, parity).stream()
-            .filter(round -> statusMatches(traceStatus, round))
-            .toList();
-    var counts = RoundCounts.from(rows);
+    var sessionRows = roundRows(loaded, parity);
+    boolean unfiltered = "all".equals(traceStatus);
+    var rows =
+        unfiltered
+            ? sessionRows
+            : sessionRows.stream().filter(round -> statusMatches(traceStatus, round)).toList();
+    var stats = RoundStats.from(sessionRows, rows, unfiltered);
     String target = ctx.queryParam("target");
     if (paged(ctx, loaded) || target != null) {
       if (target != null && ctx.queryParam("cursor") != null)
@@ -242,7 +244,7 @@ public final class SessionDetailApiHandler {
           rows,
           "rounds",
           traceStatus,
-          counts,
+          stats,
           target == null ? -1 : RoundTarget.rowOffset(rows, target));
       return;
     }
@@ -251,8 +253,10 @@ public final class SessionDetailApiHandler {
             ApiResponses.SCHEMA_VERSION,
             loaded.echo().withTraceStatus(traceStatus),
             rows.size(),
-            counts.confirmed(),
-            counts.unconfirmedRounds(),
+            stats.filtered().confirmed(),
+            stats.filtered().unconfirmedRounds(),
+            stats.sessionModelCallCount(),
+            stats.maxRoundTokens(),
             rows,
             roundState(rows.size(), traceStatus)));
   }
@@ -355,7 +359,7 @@ public final class SessionDetailApiHandler {
       List<T> rows,
       String section,
       String filter,
-      RoundCounts roundCounts,
+      RoundStats roundStats,
       long targetOffset) {
     int limit = windowLimit(ctx);
     String scope = cursorScope(ctx, loaded, section, filter);
@@ -372,7 +376,7 @@ public final class SessionDetailApiHandler {
             rows.size(),
             offset,
             end < rows.size() ? SessionContentCursor.encode(scope, end) : null,
-            roundCounts));
+            roundStats));
   }
 
   private static void sendPage(
@@ -388,9 +392,12 @@ public final class SessionDetailApiHandler {
     response.put(rounds ? "roundCount" : "payloadCount", window.total());
     response.put("total", window.total());
     response.put("offset", window.offset());
-    if (window.roundCounts() != null) {
-      response.put("modelCallCount", window.roundCounts().confirmed());
-      response.put("recordGroupCount", window.roundCounts().unconfirmedRounds());
+    if (window.roundStats() != null) {
+      var stats = window.roundStats();
+      response.put("modelCallCount", stats.filtered().confirmed());
+      response.put("recordGroupCount", stats.filtered().unconfirmedRounds());
+      response.put("sessionModelCallCount", stats.sessionModelCallCount());
+      response.put("maxRoundTokens", stats.maxRoundTokens());
     }
     response.put(section, window.rows());
     response.put("nextCursor", window.next());
@@ -816,10 +823,27 @@ public final class SessionDetailApiHandler {
    * @param total 筛选后的全量记录数
    * @param offset 当前页在筛选结果中的起始偏移
    * @param next 下一页游标，末页为空
-   * @param roundCounts 已确认调用和未确认记录组数量，非 Trace 资源为空
+   * @param roundStats Trace 的筛选与整会话统计，非 Trace 资源为空
    */
   private record PageWindow(
-      List<?> rows, long total, long offset, String next, RoundCounts roundCounts) {}
+      List<?> rows, long total, long offset, String next, RoundStats roundStats) {}
+
+  /**
+   * 分别保存全会话统计和用于本次筛选的统计。
+   *
+   * @param filtered 筛选结果的调用与记录组统计
+   * @param sessionModelCallCount 全会话已确认模型调用数
+   * @param maxRoundTokens 全会话最大轮次用量，是条宽的共同分母
+   */
+  private record RoundStats(RoundCounts filtered, long sessionModelCallCount, long maxRoundTokens) {
+    private static RoundStats from(
+        List<RoundIndexDto> sessionRows, List<RoundIndexDto> rows, boolean unfiltered) {
+      var sessionCounts = RoundCounts.from(sessionRows);
+      long max = sessionRows.stream().mapToLong(row -> row.tokens().total()).max().orElse(0);
+      return new RoundStats(
+          unfiltered ? sessionCounts : RoundCounts.from(rows), sessionCounts.confirmed(), max);
+    }
+  }
 
   /**
    * 两种计数单位不可相减：一个任务轮可以包含多个已确认调用。

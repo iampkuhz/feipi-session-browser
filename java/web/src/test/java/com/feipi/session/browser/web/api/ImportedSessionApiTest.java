@@ -125,6 +125,16 @@ class ImportedSessionApiTest {
               assertThat(body.at("/parity/sessionFilePath").asText()).isEmpty();
             }
           }
+          for (String query :
+              new String[] {
+                "", "?target=1&limit=1", "?trace_status=failed", "?trace_status=low-cache"
+              }) {
+            var response = client.get(BASE + "/rounds" + query);
+            assertThat(response.code()).isEqualTo(200);
+            var rounds = MAPPER.readTree(response.body().string());
+            assertThat(rounds.path("maxRoundTokens").asLong()).isEqualTo(2000);
+            assertThat(rounds.path("sessionModelCallCount").asLong()).isZero();
+          }
           assertThat(client.get(BASE + "/round/1").code()).isEqualTo(200);
           var execution = client.get(BASE + "/execution");
           assertThat(execution.code()).isEqualTo(200);

@@ -39,6 +39,23 @@ class ScanStatusApiTest {
                 .isEqualTo("unknown");
             long initial = writer.startScan(0, "full");
             writer.completeScan(initial, 1, Map.of());
+            long mixed = writer.startScan(2, "incremental");
+            writer.completeScan(
+                mixed,
+                3,
+                Map.of("codex", 2),
+                List.of(
+                    new ScanFailure("codex", "", "QUARANTINE", "INVALID_UTF8", 42),
+                    new ScanFailure("codex", "", "QUARANTINE_CHILD", "INVALID_UTF8", 12)));
+            var published =
+                new ObjectMapper().readTree(client.get("/api/scan-status").body().string());
+            assertThat(published.path("status").asText()).isEqualTo("success");
+            assertThat(published.path("processedCount").asInt()).isEqualTo(3);
+            assertThat(published.path("publishedProcessedCount").asInt()).isEqualTo(2);
+            assertThat(published.path("quarantinedCount").asInt()).isEqualTo(2);
+            assertThat(published.path("errorCount").asInt()).isZero();
+            assertThat(published.path("message").asText())
+                .contains("published valid data", "excluded");
             long failed = writer.startScan(2, "incremental");
             writer.failScan(
                 failed,

@@ -171,7 +171,8 @@ class ManagedSourceLifecycleTest {
         ScanConfig.defaults(List.of(new ScanConfig.SourceEntry(adapter, directory)), output),
         writer,
         new NormalizationEngine(),
-        new NormalizedArtifactWriter());
+        new NormalizedArtifactWriter(),
+        new java.util.LinkedHashMap<>());
   }
 
   /** 测试 owner 持有一个合法小序列，关闭与读取失败均可观察。 */

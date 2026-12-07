@@ -12,13 +12,19 @@
 
     function display(status) {
         target.replaceChildren();
-        if (status.status === 'success') return;
+        var quarantined = Number.isInteger(status.quarantinedCount) && status.quarantinedCount > 0;
+        var partial = status.status === 'success' && quarantined;
+        if (status.status === 'success' && !partial) return;
         var panel = node('section', 'state-strip', '');
         var content = node('div', '', '');
         panel.appendChild(content);
         panel.setAttribute('role', status.status === 'failure' ? 'alert' : 'status');
-        content.appendChild(node('div', 'state-title', status.status === 'failure' ? '最新扫描失败' : '扫描状态'));
-        content.appendChild(node('p', 'muted', status.message || '扫描状态暂不可用，请刷新状态重试。'));
+        var heading = partial ? '已发布可用会话，扫描覆盖不完整' : (status.status === 'failure' ? '最新扫描失败' : '扫描状态');
+        content.appendChild(node('div', 'state-title', heading));
+        var description = partial ? '本批发布 ' + status.publishedProcessedCount + ' 个会话，排除 '
+            + status.quarantinedCount + ' 个非 UTF-8 Codex 会话。原始文件未修改。'
+            : (status.message || '扫描状态暂不可用，请刷新状态重试。');
+        content.appendChild(node('p', 'muted', description));
         if (status.status === 'failure') {
             content.appendChild(node('p', 'mono', 'Processed: ' + status.processedCount + ' · Published from this scan: ' + status.publishedProcessedCount + ' · Errors: ' + status.errorCount));
             (status.reasons || []).forEach(function (reason) {

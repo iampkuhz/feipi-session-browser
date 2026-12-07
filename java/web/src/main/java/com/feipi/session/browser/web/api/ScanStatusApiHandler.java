@@ -32,6 +32,7 @@ public final class ScanStatusApiHandler {
               0,
               0,
               0,
+              0,
               false,
               List.of(),
               "No scan status is recorded; current data coverage is unknown.",
@@ -50,6 +51,17 @@ public final class ScanStatusApiHandler {
                         failure.line(),
                         explanation(failure.code())))
             .toList();
+    int quarantinedCandidates =
+        (int)
+            status.failures().stream()
+                .filter(failure -> "QUARANTINE".equals(failure.phase()))
+                .count();
+    int quarantinedCount =
+        quarantinedCandidates
+            + (int)
+                status.failures().stream()
+                    .filter(failure -> "QUARANTINE_CHILD".equals(failure.phase()))
+                    .count();
     String message =
         switch (status.status()) {
           case "failure" ->
@@ -58,15 +70,19 @@ public final class ScanStatusApiHandler {
                   : "Latest scan failed. No successfully published index is available; this failed scan published no partial results.";
           case "running" ->
               "Scan is running. Previously published data remains unchanged until atomic publication.";
-          case "success" -> "Latest scan completed and its valid data was published atomically.";
+          case "success" ->
+              quarantinedCount == 0
+                  ? "Latest scan completed and its valid data was published atomically."
+                  : "Latest scan published valid data atomically; some Codex rollouts were excluded because they are not valid UTF-8.";
           default -> "Scan status is unknown.";
         };
     context.json(
         new Response(
             status.status(),
-            status.processedCount(),
+            status.processedCount() + quarantinedCandidates,
             "success".equals(status.status()) ? status.processedCount() : 0,
             status.errorCount(),
+            quarantinedCount,
             status.publishedDataAvailable(),
             reasons,
             message,
@@ -75,6 +91,8 @@ public final class ScanStatusApiHandler {
 
   private static String explanation(String code) {
     return switch (code) {
+      case "INVALID_UTF8" -> "The rollout is not valid UTF-8. Its source bytes were not changed.";
+      case "SCAN_NO_VALID_CANDIDATES" -> "No valid candidate was available to publish.";
       case "BUFFER_OVERFLOW" ->
           "Source parsing reached its bounded buffer limit; source content was not fully processed.";
       case "NORMALIZED_CALL_LIMIT_EXCEEDED" ->
@@ -106,6 +124,7 @@ public final class ScanStatusApiHandler {
    * @param processedCount 本次已经处理的候选项数量
    * @param publishedProcessedCount 本次已处理且成功发布的候选项数量，失败为零
    * @param errorCount 失败候选或阶段问题数量，不等同于诊断明细条数
+   * @param quarantinedCount 因无效 UTF-8 被隔离的 Codex rollout 数量（含附属子会话）
    * @param publishedDataAvailable 是否仍有有效已发布数据
    * @param reasons 安全错误原因
    * @param message 状态说明
@@ -116,6 +135,7 @@ public final class ScanStatusApiHandler {
       int processedCount,
       int publishedProcessedCount,
       int errorCount,
+      int quarantinedCount,
       boolean publishedDataAvailable,
       List<Reason> reasons,
       String message,

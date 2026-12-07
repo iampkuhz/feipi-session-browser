@@ -451,7 +451,7 @@ for (const viewport of ATTRIBUTION_VIEWPORTS) {
         'fixture-attribution-key · 主会话', request ? '3' : '2',
       ]);
       const parts = disclosure.locator('.sd-attribution-summary-grid .sd-reading-usage-part');
-      await expect(parts.locator('span:first-child')).toHaveText(request ? ['新鲜输入', '缓存读取', '缓存写入'] : ['输出']);
+      await expect(parts.locator('span:first-child')).toHaveText(request ? ['新鲜输入', '缓存读取', '缓存写入'] : ['服务商输出']);
       await expect(parts.locator('strong')).toHaveText(request ? ['120', '30', '0'] : ['90']);
       await expect(disclosure.locator('.sd-reading-usage-band')).toHaveCount(0);
       await expect(modal.locator('.sd-reading-usage-band')).toHaveCount(1);

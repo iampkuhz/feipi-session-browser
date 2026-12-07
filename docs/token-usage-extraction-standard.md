@@ -13,7 +13,7 @@
 | `Fresh` | UI tokenbar 的互斥新输入分段 | Anthropic/Qoder 直接用 provider input；OpenAI/Codex 使用 `input_tokens - cached_input_tokens` |
 | `Cache Read` | provider 报告的缓存读取输入 token | provider cache read 字段 |
 | `Cache Write` | provider 报告的缓存写入输入 token | provider cache creation/write 字段；未报告为 `0` 或 unavailable |
-| `Output` | provider 报告的可见输出 token | provider output/completion 字段；隐藏 reasoning 不并入 |
+| `Output` | 按 provider 口径归一的输出用量，不等于可见正文 | 具体看下表。Codex 保留已包含推理的输出；已上报的推理数作为子项，不重复计入 |
 | `Total` | UI 展示总量 | `Fresh + Cache Read + Cache Write + Output` |
 
 当 provider 的 cache read 是 input token 子集（OpenAI/Codex）时，`Fresh` 必须扣除 `Cache Read`，避免 Total 重复计入同一批输入。provider raw request input 可在 attribution 摘要单独展示；provider raw `total_tokens` 只作诊断或 total-only fallback。

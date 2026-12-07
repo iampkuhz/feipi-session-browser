@@ -5,6 +5,7 @@ import com.feipi.session.browser.domain.normalized.NormalizedSessionContent;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -41,6 +42,23 @@ public interface IndexWriterPort {
 
   /** 原子发布扫描写入、逻辑版本及成功日志。 */
   void completeScan(long scanLogId, double finishedAt, Map<String, Integer> perSourceCount);
+
+  /** 原子发布有效写入和隔离诊断；不支持隔离的端口不得静默忽略。 */
+  default void completeScan(
+      long scanLogId,
+      double finishedAt,
+      Map<String, Integer> perSourceCount,
+      List<ScanFailure> quarantined) {
+    if (!quarantined.isEmpty()) {
+      throw new UnsupportedOperationException("Scan quarantine is not supported");
+    }
+    completeScan(scanLogId, finishedAt, perSourceCount);
+  }
+
+  /** 在扫描事务内移除某个候选项此前发布的索引数据，不修改来源文件。 */
+  default void removeIndexedSession(String sessionKey) {
+    throw new UnsupportedOperationException("Indexed session removal is not supported");
+  }
 
   /** 放弃扫描内写入、保留此前有效索引及版本，并持久化失败日志。 */
   void failScan(long scanLogId, double finishedAt, Map<String, Integer> perSourceCount);

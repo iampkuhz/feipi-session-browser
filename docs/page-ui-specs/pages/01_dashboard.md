@@ -251,47 +251,25 @@ Cache Health 固定作为 Trend 总览区第二行右侧 chart card；`Token Tre
 
 #### 单 agent 模式：Model Mix
 
-- `Model Mix` 固定展示为一张 mix card，包含圆环分布图和多个紧凑明细表。
-- 圆环图优先展示 `Token Share` 分布，因为 token 消耗比 session 数更能体现模型成本贡献；圆环 tooltip 固定展示 `Model`、`Tokens`、`Token Share`、`Sessions`、`Session Share`。
-- mix card 内固定展示两张紧凑表：`Session Distribution` 和 `Token Distribution`。
-- `Session Distribution` 表列固定为 `Model`、`Sessions`、`Session Share`，按 session share 降序。
-- `Token Distribution` 表列固定为 `Model`、`Tokens`、`Token Share`，按 token share 降序。
-- tooltip 使用 `common.md` 的 `Chart Tooltip` 布局。
-- tooltip 固定展示 `Model`、`Sessions`、`Session Share`、`Tokens`、`Token Share`、`Cache Read Ratio`、`Failed/session`。
-- tooltip 示例固定包含 `claude-sonnet-4.5 · Sessions 641 · Tokens 23.8M · Token Share 76.3% · Cache 63.0% · Failed 0.12/session`。
+- 表格按索引里的会话模型标签分组。Token、缓存和失败数据来自整段会话，包含同会话内其他模型的调用，不代表实际模型归因。
+- 模型标签下钻仍打开按该标签筛选的会话列表。
 
 #### 单 agent 模式：Tool Distribution
 
-- `Tool Distribution` 固定展示为一张横向柱状图，不渲染配套明细表。
-- 图表类型固定为横向柱状图。
-- y 轴显示 tool name；x 轴显示 tool calls。
-- 柱子排序固定为 calls 降序。
-- 工具名缺失时显示 `Unknown tool`。
-- 每个柱子右侧显示 call share 和 failure rate。
-- tooltip 使用 `common.md` 的 `Chart Tooltip` 布局。
-- tooltip 固定展示 `Tool`、`Calls`、`Call Share`、`Tokens`、`Token Share`、`Failed`、`Failure Rate`。
-- tooltip 示例固定包含 `Bash · Calls 1,840 · Call Share 20.6% · Tokens 5.4M · Failed 76 · Failure 4.1%`。
+- 从当前 agent 的已发布会话制品读取工具名、已记录调用数和被标记失败数；不读取原始输入和工具结果。
+- 按调用数降序展示最多 15 项。横条表示该工具占已纳入统计的工具调用比例，旁边显示绝对调用数和失败率。未按工具计量 Token，不分摊整轮用量。
+- 常驻显示有工具统计制品的会话数和已索引会话总数。区分尚未生成或无法读取统计、没有会话、以及已覆盖样本内没有工具调用。过长或超出每个会话名称上限的名称合计在 Other tools。
 
 #### 单 agent 模式：Failure Signals
 
-- `Failure Signals` 只在单 agent 模式展示。
-- 该卡片展示当前 agent 的聚合异常信号，不展示跨 agent 热点 session。
-- 表格列固定为 `Signal Type`、`Severity`、`Count / Rate`、`Representative Session`、`Last Seen`。
-- `Signal Type` 候选固定为 `Tool failure`、`Cache read drop`、`Long duration`、`Unknown model`。
-- `Severity` 候选固定为 `High`、`Medium`、`Low`。
-- `Representative Session` 点击进入 Session Detail。
-- 同一 signal type 有多个 session 时，代表 session 固定选择 `Last Seen` 最新的一条。
-- 列含义和示例：
-  - `Signal Type`：聚合信号类型；示例值 `Cache read drop`。
-  - `Severity`：严重级别；示例值 `High`。
-  - `Count / Rate`：命中次数加当前 agent 范围内的占比；示例值 `18 · 2.1%`。
-  - `Representative Session`：该信号最新代表 session；示例值 `fde647cf`。
-  - `Last Seen`：该信号最新出现时间；示例值 `16 min ago`。
+- 展示当前 agent 有工具调用记录的会话中，被标记至少一次工具失败和多次工具失败的会话数。没有失败记录不等于执行成功。
+- 最近一条按会话最后活动时间选取。链接进入该会话的 Failed 筛选，不把会话时间标作失败发生时间。
+- 不从工具失败信号推断缓存异常或执行耗时异常。
 
 #### 单 agent 模式：Model Efficiency Detail
 
 - `Model Efficiency Detail` 表固定展示在三张分析卡下方。
-- 表格列固定为 `Model`、`Sessions`、`Avg Tokens`、`Avg Wall Duration`、`Cache Read`、`Tool Calls / Session`、`Failure`、`Notes`。
+- 列：`Session Model Label`、`Sessions`、`Avg Whole-session Tokens`、`Avg Wall Duration`、`Session Cache Read Ratio`、`Tool Calls / Session`、`Failed Tools / Session`、`Notes`。含义与 Model Mix 相同，是按会话分组。
 - 表格排序固定为 `Sessions` 降序。
 - `Notes` 只显示固定标签：`Primary model`、`High input`、`Low cache reuse`、`High failure`、`Low sample`、`Normal`。
 - 每行点击跳转到 `/sessions?agent=<agent>&model=<model>`。
@@ -372,7 +350,7 @@ Cache Health 固定作为 Trend 总览区第二行右侧 chart card；`Token Tre
 
 - `Input-side Tokens = Fresh + Cache Read + Cache Write`。
 - `Total Tokens = Fresh + Cache Read + Cache Write + Output`。
-- `Cache Read Ratio = Cache Read / Input-side Tokens`。
+- 缓存主值是已测会话的 token 加权比率：只对输入三段均由服务商上报、输入总量大于零的会话，计算其合计 Cache Read / 合计 Input-side Tokens。常驻显示参与数和已索引总数；无有效样本显示 N/A。会话 P50 使用同一子集，表示单会话比率的中位数。
 - token 类型颜色固定且全页面一致：
   - Fresh：蓝色。
   - Cache Read：绿色。

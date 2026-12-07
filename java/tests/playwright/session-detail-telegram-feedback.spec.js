@@ -137,7 +137,11 @@ for (const width of [1440, 1024]) {
     await expect(page.locator('[data-tool-payload-pair][data-tool-id="synthetic-action-27"] > summary')).toBeFocused();
     await expect(failed).toHaveAttribute('data-status', 'failed');
     await expect(failed).toContainText('7');
-    const failedResult = page.waitForResponse(r => decodeURIComponent(new URL(r.url()).pathname).endsWith('/payload/tool:result:synthetic-action-27'));
+    const failedResult = page.waitForResponse(r => {
+      const url = new URL(r.url());
+      return decodeURIComponent(url.pathname).endsWith('/payload/tool:result:synthetic-action-27')
+        && url.searchParams.get('view') === 'local_results';
+    });
     await openResult(page, 27);
     // 正文可读与命令成功是两个维度：真实来源 exit 7 的 Result 仍为 available。
     expect((await (await failedResult).json()).payload.status).toBe('available');

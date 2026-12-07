@@ -150,7 +150,7 @@ test.describe('正文弹框内的归因布局', () => {
     const grid = disclosure.locator('.sd-attribution-summary-grid');
     await expect(summary).toHaveText(/^输出用量明细 · 来源报告 [\d,]+ tokens · 推理等非正文用量未单列$/);
     await expect(grid.locator('.sd-kv > span:first-child')).toHaveText(['调用', '已记录工具指令']);
-    await expect(grid.locator('.sd-reading-usage-part > span:first-child')).toHaveText('输出');
+    await expect(grid.locator('.sd-reading-usage-part > span:first-child')).toHaveText('服务商输出');
     await expect(grid.locator('.sd-reading-usage-band')).toHaveCount(0);
     const reading = modal.locator('.sd-content-block').first();
     await expect(reading).toBeVisible();

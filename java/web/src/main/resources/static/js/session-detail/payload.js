@@ -572,7 +572,7 @@
         state.replaceChildren();
         appendKv(state, '调用', (data.callKey || roundLabel) + (data.scope === 'subagent' ? ' · 子 agent' : ' · 主会话'));
         var parts = request ? [['fresh', '新鲜输入'], ['cacheRead', '缓存读取'], ['cacheWrite', '缓存写入']]
-          : [['output', '输出']];
+          : [['output', '服务商输出']];
         renderReportedUsage(summary, state, label, tokens, parts, reasoning, total);
         if (request) appendCacheReadSplit(section, tokens, total);
         var count = request ? data.requestToolResultCount : data.responseToolCallCount;
@@ -1051,6 +1051,7 @@
         '本次' + composition.dataset.direction + '来源报告总量：' + format(total) + ' tokens。' +
           (valid ? '比例以该方向的总量为分母。' : '可见估算与已报告分项之和超过总量，不计算比例或负余量。');
     if (!result && total === 0) caption += ' 来源显式上报为零。';
+    if (composition.dataset.direction === 'Response') caption += ' ' + providerOutputNote;
     if (reasoning === 0) caption += ' 推理：来源显式上报为 0 tokens。';
     if (!result && hasDenominator) caption += ' 有依据的分项覆盖' +
       (visible > 0 ? '约 ' : ' ') + TokenProvenance.percent(accounted / total * 100) + '。';

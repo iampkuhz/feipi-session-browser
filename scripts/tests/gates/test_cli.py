@@ -182,7 +182,7 @@ def test_parser_exposes_exact_current_command_surface() -> None:
         action for action in parser._actions if isinstance(action, argparse._SubParsersAction)
     )
 
-    assert set(subcommands.choices) == {'list', 'explain', 'plan', 'run', 'health'}
+    assert set(subcommands.choices) == {'list', 'explain', 'plan', 'run', 'inspect', 'health'}
     health_options = {
         option
         for action in subcommands.choices['health']._actions

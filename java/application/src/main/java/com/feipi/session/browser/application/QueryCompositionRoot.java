@@ -18,6 +18,7 @@ public final class QueryCompositionRoot {
   private final SessionListUseCase sessionList;
   private final ProjectListUseCase projectList;
   private final DashboardUseCase dashboard;
+  private final DashboardInspectionUseCase dashboardInspection;
   private final SessionDetailUseCase sessionDetail;
   private final DiagnosticsUseCase diagnostics;
   private final QueryCache cache;
@@ -58,6 +59,8 @@ public final class QueryCompositionRoot {
             cache,
             schemaVersion);
     this.dashboard = new DashboardUseCase(aggregateRepository, cache, schemaVersion);
+    this.dashboardInspection =
+        new DashboardInspectionUseCase(detailRepository, artifactReader, cache, schemaVersion);
     this.sessionDetail =
         new SessionDetailUseCase(
             Objects.requireNonNull(detailRepository, "detailRepository 不得为 null"),
@@ -113,6 +116,11 @@ public final class QueryCompositionRoot {
   /** 获取仪表板聚合查询用例。 */
   public DashboardUseCase dashboard() {
     return dashboard;
+  }
+
+  /** 获取单 Agent 工具和失败信号查询用例。 */
+  public DashboardInspectionUseCase dashboardInspection() {
+    return dashboardInspection;
   }
 
   /** 获取会话详情 use case。 */

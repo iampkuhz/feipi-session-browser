@@ -212,7 +212,7 @@
     <div class="table-toolbar">
         <div>
             <div class="card-title">All Agents</div>
-            <div class="card-sub">Agent-level summary across all indexed sessions</div>
+            <div class="card-sub">Agent-level summary across all indexed sessions. Tool Failure Rate = observed failures / observed tool calls.</div>
         </div>
     </div>
     <div class="table-wrap">
@@ -224,7 +224,7 @@
                     <th class="numeric sortable" data-sort-key="tokens">Tokens <span class="c-data-table__sort-icon" aria-hidden="true"></span></th>
                     <th class="numeric sortable" data-sort-key="prompts">Prompt Activity <span class="c-data-table__sort-icon" aria-hidden="true"></span></th>
                     <th class="numeric sortable" data-sort-key="projects">Projects <span class="c-data-table__sort-icon" aria-hidden="true"></span></th>
-                    <th class="numeric sortable" data-sort-key="failure">Failure <span class="c-data-table__sort-icon" aria-hidden="true"></span></th>
+                    <th class="numeric sortable" data-sort-key="failure">Tool Failure Rate <span class="c-data-table__sort-icon" aria-hidden="true"></span></th>
                 </tr>
             </thead>
             <tbody>
@@ -244,7 +244,7 @@
     <div class="table-toolbar">
         <div>
             <div class="card-title">Agent / Model Efficiency</div>
-            <div class="card-sub">Per agent + model combination efficiency metrics</div>
+            <div class="card-sub">Grouped by agent and indexed session model label. Metrics cover whole sessions, including calls to other models; they do not attribute usage to the model that handled each call.</div>
         </div>
     </div>
     <div class="table-wrap">
@@ -252,11 +252,11 @@
             <thead>
                 <tr>
                     <th class="sortable" data-sort-key="agent">Agent <span class="c-data-table__sort-icon" aria-hidden="true"></span></th>
-                    <th class="sortable" data-sort-key="model">Model <span class="c-data-table__sort-icon" aria-hidden="true"></span></th>
+                    <th class="sortable" data-sort-key="model">Session Model Label <span class="c-data-table__sort-icon" aria-hidden="true"></span></th>
                     <th class="numeric sortable" data-sort-key="sessions">Sessions <span class="c-data-table__sort-icon" aria-hidden="true"></span></th>
-                    <th class="numeric sortable" data-sort-key="tokens-per-session">Tokens / Session <span class="c-data-table__sort-icon" aria-hidden="true"></span></th>
-                    <th class="numeric sortable" data-sort-key="cache-read">Cache Read <span class="c-data-table__sort-icon" aria-hidden="true"></span></th>
-                    <th class="numeric sortable" data-sort-key="failure">Failure <span class="c-data-table__sort-icon" aria-hidden="true"></span></th>
+                    <th class="numeric sortable" data-sort-key="tokens-per-session">Whole-session Tokens / Session <span class="c-data-table__sort-icon" aria-hidden="true"></span></th>
+                    <th class="numeric sortable" data-sort-key="cache-read">Session Cache Read Ratio <span class="c-data-table__sort-icon" aria-hidden="true"></span></th>
+                    <th class="numeric sortable" data-sort-key="failure">Failed Tools / Session <span class="c-data-table__sort-icon" aria-hidden="true"></span></th>
                 </tr>
             </thead>
             <tbody>
@@ -289,7 +289,7 @@
     <p class="chart-card__note">{{ chart_notes.model_mix }}</p>
     <div class="table-wrap">
         <table class="data-table" data-table-enhanced>
-            <thead><tr><th>Model</th><th class="numeric">Sessions</th><th class="numeric">Avg Tokens</th><th class="numeric">Cache Read</th></tr></thead>
+            <thead><tr><th>Session Model Label</th><th class="numeric">Sessions</th><th class="numeric">Avg Whole-session Tokens</th><th class="numeric">Session Cache Read Ratio</th></tr></thead>
             <tbody>
                 <tr><td colspan="4">
                     <div class="empty-state" role="status" aria-live="polite">
@@ -307,23 +307,35 @@
     <div class="chart-card__head">
         <div><div class="chart-card__title-row"><h2>Tool Distribution</h2></div></div>
     </div>
-    <p class="chart-card__note">{{ chart_notes.tool_dist }}</p>
+    <p class="chart-card__note">当前 Agent 的已发布会话。按工具名统计已记录调用，不把整轮 Token 分摊给工具。</p>
     <div class="chart-container" id="tool-dist-chart" data-dashboard-chart="tool-dist">
-        <p class="chart-empty">Tool distribution data unavailable. Current index stores aggregate tool-call counts but not tool names.</p>
+        <p class="chart-empty" data-tool-distribution-note role="status">正在读取工具统计…</p>
+        <div class="table-wrap" data-tool-distribution-table hidden>
+            <table class="data-table">
+                <thead><tr><th>工具</th><th>调用占比</th><th class="numeric">调用数</th><th class="numeric">已记录失败 / 调用</th></tr></thead>
+                <tbody></tbody>
+            </table>
+        </div>
     </div>
+</section>
+
+<section class="card section-card" aria-label="Failure Signals">
+    <div class="section-head"><h2 class="card-title">Failure Signals</h2></div>
+    <p data-failure-signal-summary role="status">正在读取失败信号…</p>
+    <a data-failure-signal-session hidden>查看最近一次有工具失败的会话</a>
 </section>
 
 <section class="card table-card" aria-label="Model Efficiency Detail">
     <div class="table-toolbar">
         <div>
             <div class="card-title">Model Efficiency Detail</div>
-            <div class="card-sub">Per model efficiency within selected agent</div>
+            <div class="card-sub">Grouped by indexed session model label. Metrics cover whole sessions, including calls to other models; they do not attribute usage to the model that handled each call.</div>
         </div>
     </div>
     <div class="table-wrap">
         <table class="data-table" data-table-enhanced>
             <thead>
-                <tr><th>Model</th><th class="numeric">Sessions</th><th class="numeric">Avg Tokens</th><th class="numeric" data-tooltip-def="Average source wall duration, not task activity or model execution">Avg Wall Duration</th><th class="numeric">Cache Read</th><th class="numeric">Tool Calls / Session</th><th class="numeric">Failure</th><th>Notes</th></tr>
+                <tr><th>Session Model Label</th><th class="numeric">Sessions</th><th class="numeric">Avg Whole-session Tokens</th><th class="numeric" data-tooltip-def="Average source wall duration, not task activity or model execution">Avg Wall Duration</th><th class="numeric">Session Cache Read Ratio</th><th class="numeric">Tool Calls / Session</th><th class="numeric">Failed Tools / Session</th><th>Notes</th></tr>
             </thead>
             <tbody>
                 <tr><td colspan="8">

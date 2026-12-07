@@ -1,5 +1,6 @@
 package com.feipi.session.browser.index.api.query;
 
+import com.feipi.session.browser.query.api.AgentFilter;
 import java.util.List;
 import java.util.Optional;
 
@@ -14,4 +15,9 @@ public interface SessionDetailPort {
 
   /** 查找与单个 session 关联的标准化 artifact。 */
   Optional<SessionArtifactRecord> findNormalizedArtifact(String sessionKey);
+
+  /** 查询指定 Agent 的会话计数和同一代次内的制品引用。 */
+  default List<AgentInspectionCandidate> agentInspectionCandidates(AgentFilter agent) {
+    return List.of();
+  }
 }

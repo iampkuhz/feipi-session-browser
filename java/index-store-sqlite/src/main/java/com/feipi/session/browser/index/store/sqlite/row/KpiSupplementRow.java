@@ -31,6 +31,7 @@ import jakarta.validation.constraints.PositiveOrZero;
  * @param assistantMessageSampleCount 助手消息有效测量样本数
  * @param avgUserMessagesPerSession 用户消息有效样本均值，无样本为空
  * @param avgAssistantMessagesPerSession 助手消息有效样本均值，无样本为空
+ * @param weightedCacheReadRatio 仅符合条件会话的 token 加权缓存读取比率
  */
 public record KpiSupplementRow(
     /* 最近 24 小时内有 session 的 project 去重数。 */ @PositiveOrZero long activeProjects24h,
@@ -53,7 +54,8 @@ public record KpiSupplementRow(
     @PositiveOrZero long userMessageSampleCount,
     @PositiveOrZero long assistantMessageSampleCount,
     @Finite @PositiveOrZero Double avgUserMessagesPerSession,
-    @Finite @PositiveOrZero Double avgAssistantMessagesPerSession)
+    @Finite @PositiveOrZero Double avgAssistantMessagesPerSession,
+    @Ratio Double weightedCacheReadRatio)
     implements KpiSupplement {
 
   /** 兼容未提供独立消息测量的调用者，不从内容覆盖推断消息覆盖。 */
@@ -91,6 +93,7 @@ public record KpiSupplementRow(
         contentSampleCount,
         0,
         0,
+        null,
         null,
         null);
   }
@@ -149,6 +152,7 @@ public record KpiSupplementRow(
         userMessageSampleCount,
         assistantMessageSampleCount,
         avgUserMessagesPerSession,
-        avgAssistantMessagesPerSession);
+        avgAssistantMessagesPerSession,
+        weightedCacheReadRatio);
   }
 }

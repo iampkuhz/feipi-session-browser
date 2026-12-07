@@ -196,6 +196,7 @@ def test_full_gate_receipt_rejects_incomplete_evidence(tmp_path, monkeypatch, ca
     output = tmp_path / 'output'
     monkeypatch.setenv('GITHUB_OUTPUT', str(output))
     plan = {
+        'schemaVersion': 6,
         'planFingerprint': 'test',
         'mode': 'full',
         'selector': None,
@@ -220,6 +221,7 @@ def test_full_gate_receipt_rejects_incomplete_evidence(tmp_path, monkeypatch, ca
     other = copy.deepcopy(gate)
     other['gate'] = 'h'
     summary = {
+        'schemaVersion': 6,
         'kind': 'gate-run-receipt',
         'runId': 'r',
         'status': 'PASS',

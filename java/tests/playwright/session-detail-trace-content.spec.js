@@ -300,6 +300,7 @@ test('[UI-SD-044] side-specific attribution is linked to the expanded record; to
   await expect(output).toHaveAttribute('data-attribution-call', 'synthetic-call-8');
   await expect(output.locator(':scope > .sd-reading-usage-heading')).toContainText('来源报告 890 tokens');
   await expect(output.locator(':scope > .sd-reading-usage-heading')).toContainText('推理等非正文用量未单列');
+  await expect(response.locator('.sd-reading-composition')).toContainText('不等于可见正文');
   await expect(output.locator('.sd-reading-usage-band')).toHaveCount(0);
   await expect(response.locator('.sd-reading-usage-band')).toHaveCount(1);
   await expect(output).not.toContainText('4,567');
@@ -446,6 +447,7 @@ test('one Token bar per direction separates visible categories, reported reasoni
   }
   await navigation.click();
   await expect(composition.locator('p').first()).toContainText('本次Response来源报告总量：8,000 tokens');
+  await expect(composition.locator('p').first()).toContainText('包含已计入的推理，不等于可见正文');
   await expect(legend.filter({ hasText: '推理（来源报告）' })).toContainText('50 tokens');
   await expect(legend.last()).toContainText('约 7,850 tokens');
   await expect(bar).toHaveCount(1);

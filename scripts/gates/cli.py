@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """负责提供 Gate 控制面的唯一公开 CLI；不负责实现各阶段业务逻辑。
 
-命令行入口只编排 ``list``、``explain``、``plan``、``run`` 与 ``health`` 子命令。"""
+命令行入口只编排 ``list``、``explain``、``plan``、``run``、``inspect`` 与 ``health`` 子命令。"""
 
 from __future__ import annotations
 
@@ -24,6 +24,7 @@ from scripts.gates.catalog import (  # noqa: E402
     target_preset_by_name,
 )
 from scripts.gates.evidence import store_run_receipt  # noqa: E402
+from scripts.gates.evidence.receipt_reader import read_run_receipt  # noqa: E402
 from scripts.gates.execution import (  # noqa: E402
     ExecutionEvent,
     adapt_recipe_step,
@@ -43,6 +44,7 @@ from scripts.gates.presentation import (  # noqa: E402
     render_run_receipt,
     render_terminal_event,
 )
+from scripts.gates.presentation.receipt_inspection import render_receipt_inspection  # noqa: E402
 
 _FORMATS = ('human', 'json')
 
@@ -75,6 +77,11 @@ def _parser() -> argparse.ArgumentParser:
     _plan_arguments(
         commands.add_parser('run', help='Compile, execute, and store receipt'), include_format=False
     )
+    inspect = commands.add_parser('inspect', help='Read an existing Gate receipt without executing')
+    inspect.add_argument(
+        'run_id', nargs='?', metavar='run-id', help='Defaults to the latest receipt'
+    )
+    inspect.add_argument('--gate', help='Expand one Gate by name from the receipt')
     health = commands.add_parser('health', help='Check Gate control-plane health')
     health.add_argument('--format', choices=_FORMATS, default='human')
     return parser
@@ -185,6 +192,9 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.command == 'run':
             return _run(args, repo_root)
+        if args.command == 'inspect':
+            print(render_receipt_inspection(read_run_receipt(repo_root, args.run_id), args.gate))
+            return 0
         return _health(args, repo_root)
     except KeyboardInterrupt:
         print('DONE status=FAIL reason=interrupted', file=sys.stderr)

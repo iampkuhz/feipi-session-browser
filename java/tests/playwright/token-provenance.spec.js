@@ -388,7 +388,7 @@ test('Context precision marks partial shares and excludes huge tool estimates fr
   const bars = context.locator('.sd-context-segment');
   await expect(bars).toHaveCount(4);
   expect(await bars.evaluateAll((elements) => elements.map((element) => element.style.getPropertyValue('--seg-width')))).toEqual(['92.4%', '5%', '2%', '0.6%']);
-  await expect(context.locator('.sd-context-budget__item > span')).toHaveText(['缓存输入', '新输入', '缓存写入', '输出']);
+  await expect(context.locator('.sd-context-budget__item > span')).toHaveText(['缓存输入', '新输入', '缓存写入', '输出用量']);
   await expect(context.locator('.sd-context-budget__item > b')).toHaveText([
     '≈924 · ≈92.4%', '≈50 · ≈5%', '≈20 · ≈2%', '≈6 · ≈0.6%',
   ]);
@@ -408,31 +408,26 @@ test('Token 构成只展示正占比，区分实测与估算，不把未知或�
   await expect(page.locator('body')).toHaveAttribute('data-session-api-hydrated', 'true');
   const context = page.locator('.sd-token-composition');
   await expect(context.locator('.sd-context-segment')).toHaveCount(2);
-  await expect(context.locator('.sd-context-budget__item > span')).toHaveText(['缓存输入', '输出']);
+  await expect(context.locator('.sd-context-budget__item > span')).toHaveText(['缓存输入', '输出用量']);
   await expect(context.locator('.sd-context-budget__item > b')).toHaveText(['30 · 75%', '≈10 · ≈25%']);
 });
 
 for (const state of ['mixed', 'unknown', 'provider_reported']) {
-  test(`Cache precision guards stale SSR pp badge for ${state} input`, async ({ page }) => {
-    await page.addInitScript(() => document.addEventListener('DOMContentLoaded', () => {
-      const card = Array.from(document.querySelectorAll('.metric-card--kpi')).find((element) =>
-        element.querySelector('.metric-card__label')?.textContent.trim() === 'Cache Read Ratio');
-      const badge = document.createElement('span');
-      badge.className = 'metric-card__badge';
-      badge.dataset.syntheticCacheBadge = '';
-      badge.textContent = '-30.1pp';
-      (card.querySelector('.metric-card__primary-row') || card).appendChild(badge);
-    }));
+  test(`Whole-scope ${state} provenance does not control the cache read subset KPI`, async ({ page }) => {
     await syntheticApis(page);
     await page.route(/\/api\/dashboard\/summary(?:\?|$)/, async (route) => fulfillIndexedJson(route, {
-      ...summary, tokens: agentSegments(100, state), cacheReadRatio: { value: state === 'provider_reported' ? 0 : null },
+      ...summary,
+      tokens: agentSegments(100, state),
+      cacheReadRatio: { value: state === 'provider_reported' ? 0 : null },
+      cacheReadStatistics: {
+        eligibleSessions: 1, excludedSessions: state === 'provider_reported' ? 0 : 1,
+        weightedReadRatio: 0.25, p50SessionRatio: 0.25, lowReadSessions: 0, basis: 'provider_reported_input',
+      },
     }));
     await page.goto('/dashboard');
-    const card = page.locator('.metric-card--kpi').filter({ has: page.locator('.metric-card__label', { hasText: 'Cache Read Ratio' }) });
-    await expect(card.locator('.metric-card__value')).toHaveText(state === 'provider_reported' ? '0%' : 'N/A');
-    await expect(card).toBeVisible();
-    if (state === 'provider_reported') await expect(card.locator('[data-synthetic-cache-badge]')).toHaveText('-30.1pp');
-    else await expect(card).not.toContainText(/\d(?:\.\d+)?\s*pp/);
+    const card = page.getByRole('article', { name: 'Cache Read Ratio' });
+    await expect(card.locator('.metric-card__value')).toHaveText('25.00%');
+    await expect(card.locator('[data-token-provenance]')).toHaveCount(0);
   });
 }
 

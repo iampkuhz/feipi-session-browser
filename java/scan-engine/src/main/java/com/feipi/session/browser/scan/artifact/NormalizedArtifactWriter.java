@@ -206,7 +206,9 @@ public final class NormalizedArtifactWriter {
     Map<String, String> sanitizedFingerprints = sanitizeFingerprintKeys(sourceFingerprints);
 
     // 4. 构建 meta（使用注入 clock 保证确定性）
-    ArtifactMeta meta = buildMeta(contentHash, dataBytes.length, sanitizedFingerprints);
+    var toolCounts = new ArtifactToolCounts();
+    artifact.toolExecutions().forEach(toolCounts::add);
+    ArtifactMeta meta = buildMeta(contentHash, dataBytes.length, sanitizedFingerprints, toolCounts);
 
     // 5. 序列化 meta（确定性字节输出）
     byte[] metaBytes = canonicalJsonWriter.serializeObject(meta);
@@ -254,14 +256,15 @@ public final class NormalizedArtifactWriter {
         Files.createTempFile(outputDir, ArtifactConstants.TEMP_FILE_PREFIX, ".content");
     try {
       MessageDigest digest = newDigest();
+      ArtifactToolCounts toolCounts;
       try (var stream = new DigestOutputStream(Files.newOutputStream(temporary), digest)) {
-        canonicalJsonWriter.writeContent(stream, content);
+        toolCounts = canonicalJsonWriter.writeContent(stream, content);
       }
       long size = Files.size(temporary);
       String hash = HexFormat.of().formatHex(digest.digest());
       byte[] metaBytes =
           canonicalJsonWriter.serializeObject(
-              buildMeta(hash, size, sanitizeFingerprintKeys(fingerprints)));
+              buildMeta(hash, size, sanitizeFingerprintKeys(fingerprints), toolCounts));
       try (var channel = FileChannel.open(temporary, StandardOpenOption.READ)) {
         channel.force(true);
       }
@@ -411,10 +414,14 @@ public final class NormalizedArtifactWriter {
    * @param contentHash 数据内容 SHA-256 hash
    * @param contentSize 数据内容字节长度
    * @param fingerprints 源 fingerprint 映射
+   * @param toolCounts 已记录的工具用量
    * @return 构建完成的 ArtifactMeta
    */
   private ArtifactMeta buildMeta(
-      String contentHash, long contentSize, Map<String, String> fingerprints) {
+      String contentHash,
+      long contentSize,
+      Map<String, String> fingerprints,
+      ArtifactToolCounts toolCounts) {
     String generatedAt = ISO_FORMATTER.format(clock.instant().atOffset(ZoneOffset.UTC));
     return new ArtifactMeta(
         NormalizedConstants.SCHEMA_VERSION,
@@ -422,7 +429,8 @@ public final class NormalizedArtifactWriter {
         contentHash,
         contentSize,
         generatedAt,
-        fingerprints);
+        fingerprints,
+        toolCounts.result());
   }
 
   /**

@@ -14,6 +14,7 @@
 | `explain` | 一个 Gate/分组检查什么、何时触发？ | 否 | 否 |
 | `plan` | 这次会选哪些 Gate、启动多少命令？ | 否 | 否 |
 | `run` | 执行计划后结果是什么？ | 是 | 是 |
+| `inspect` | 某次已记录的运行结论是什么、失败从哪里看？ | 否 | 否 |
 | `health` | 规则目录、计划编译、命令适配和 Harness 是否可用？ | 只执行一个 Harness doctor | 否 |
 
 常用入口：
@@ -30,6 +31,9 @@ python3 scripts/gates/cli.py run --mode incremental
 python3 scripts/gates/cli.py run --mode full
 python3 scripts/gates/cli.py run --mode full --gate javaBuildVerification
 python3 scripts/gates/cli.py run --mode full --target agent-governance
+
+python3 scripts/gates/cli.py inspect
+python3 scripts/gates/cli.py inspect <run-id> --gate javaBuildVerification
 
 python3 scripts/gates/cli.py health
 python3 scripts/gates/cli.py health --format json
@@ -88,15 +92,30 @@ python3 scripts/gates/cli.py health --format json
 `run` 将输入快照、触发原因、HEAD/base、内容指纹、系统命令、类型化结果、日志和 canonical rerun 保存到新的
 `tmp/quality/runs/<run-id>/`。run-id 目录不可覆盖，`latest.json` 只用于导航。
 
+新运行写入 v6 凭证：
+
+- `summary.json` 保存输入标识、执行结果、输入漂移、重跑命令和日志入口，不再复制计划的路径、触发和环境。
+- `plan.json` 保存完整文件清单 `snapshot.files` 和规则表 `matchRules`。`matches` 按原顺序保存
+  `[文件下标, 规则下标]`；不能逐字匹配文件清单的路径保留字面值。调用的 `environmentFromPlan` 引用
+  运行粒度和变更文件环境，其他值原样保存（仍按原有规则脱敏）。
+- 两份文件通过 `planFingerprint` 关联；v6 指纹是紧凑计划正文（不含指纹字段）的规范 JSON SHA-256。
+  需要展开记录的调用环境和匹配时，可用 `scripts.gates.evidence.receipt_reader.read_run_plan`：
+  它先核对指纹与输入标识，再还原为逐条记录，不执行任何命令。已生成的 v5 凭证不改写，`inspect` 继续支持两版。
+
 ### 按凭证定位问题
 
-1. 打开本轮 `summary.json`。先检查 `inputValidation`；输入漂移时按[下节](#输入漂移与写入冲突)处理，
-   不把原步骤结果当本轮验证证据。
+1. 先运行 `inspect <run-id>`，看回执记录的结论、输入校验和失败位置。省略 ID 时通过 `latest.json` 定位，
+   不重新检查当前工作区。输入漂移时按[下节](#输入漂移与写入冲突)处理，不把原步骤结果当本轮验证证据。
 2. 输入有效时，定位首个相关失败的 Gate、步骤和调用日志。对 `BLOCKED` 重现日志中的具体违规；对 `FAIL`
    先恢复相关输入或执行条件。例：`agentConfigurationPolicy` 下的 `agentEntrypoints` 是静态角色检查，
    不代表已经派工，见[原生委派入口](../agent-runtime.md#原生-subagent-委派)。
 3. 按[共享修复闭环](../../skills/authoring/feipi-quality-gate-diagnosis/references/repair-loop.md#选择与流转)
    做单点复验、相关回归和完整交付检查。其他获准且不受影响的工作可以继续。
+
+`inspect --gate <name>` 展开指定 Gate 的步骤、调用、日志位置和原有重跑命令；未触发时显示原因。
+默认只预览输入问题路径和失败层级各最多 5 项，更多信息仍在 `summary.json`，触发规则和命令环境仍在 `plan.json`。
+路径相对于运行命令的 checkout。成功读取返回 0，即使回执记录的是 `BLOCKED` 或 `FAIL`；
+读取失败（含无效回执或未知 Gate）返回 2。此命令不读日志正文、不运行 Gate、不写回执或最新指针。
 
 ### 输入漂移与写入冲突
 
@@ -215,5 +234,5 @@ endlegend
 | S9 进程启动、heartbeat 或清理异常 | `supervise_process` | 一个系统命令、工作目录、日志路径 | `ProcessObservation` |
 | S9 PASS/BLOCKED/FAIL 分类异常 | `classify_owner_outcome` | 系统命令及进程观察结果 | `InvocationResult` |
 | S9 Gate 内步骤合并异常 | `orchestrate_gate_run` | 冻结执行计划 | `StepResult` 与 `GateResult` |
-| S10 凭证、日志或重跑命令异常 | `store_run_receipt` | 执行计划与 Gate 结果 | schema v5 `RunReceipt` |
+| S10 凭证、日志或重跑命令异常 | `store_run_receipt` | 执行计划与 Gate 结果 | schema v6 `RunReceipt` |
 | S2–S5 health 结果异常 | `audit_gate_health` | 当前 repo 与事件输出入口 | `GateHealthAudit` |

@@ -1,3 +1,7 @@
+  function setTraceMatchCount(count) {
+    setText('[data-trace-matches]', '当前匹配轮次：' + formatNumber(count));
+  }
+
   function setFilter(page, status) {
     status = status || 'all';
     qsa(page, '[data-action="status-all"]').forEach(function (b) {
@@ -11,6 +15,7 @@
     });
 
     // 中文说明：维护当前前端逻辑，原注释作为代码上下文保留：`Toggle round-row visibility`
+    var matching = 0;
     qsa(page, '[data-trace-round-row]').forEach(function (round) {
       var rowStatus = (round.getAttribute('data-status') || '').toLowerCase();
       var hasIssues = round.getAttribute('data-has-issues') === 'true';
@@ -21,12 +26,14 @@
         || (status === 'failed' && hasIssues)
         || (status === 'low-cache' && isLowCache)
       );
+      if (shouldShow) matching++;
       round.classList.toggle('is-filtered-out', !shouldShow);
       var roundId = round.getAttribute('data-round');
       var detail = roundId ? document.getElementById('round-' + roundId + '-detail') : null;
       if (detail && !shouldShow) detail.hidden = true;
       else if (detail && round.classList.contains('is-open')) detail.hidden = false;
     });
+    if (sessionDetailState.roundsLoaded && !sessionDetailState.roundsPaged) setTraceMatchCount(matching);
     if (window.history && window.URLSearchParams) {
       var url = new URL(window.location.href);
       if (status === 'all') url.searchParams.delete('trace_status');
@@ -270,13 +277,23 @@
     var current = options.current || function () { return true; };
     var findRow = function () { return qs(page, '[data-trace-round-row][data-round="' + cssEscape(roundId) + '"]'); };
     var round = findRow();
-    if (!round || round.classList.contains('is-filtered-out')) {
+    var status = options.traceStatus || '';
+    if (status || !round || round.classList.contains('is-filtered-out')) {
       var ticket = ++sessionDetailState.filterTicket;
-      var response = await readSessionContentPage(getApiBase() + '/rounds?target=' + encodeURIComponent(roundId));
+      var url = getApiBase() + '/rounds?target=' + encodeURIComponent(roundId);
+      var response;
+      try {
+        response = await readSessionContentPage(url + (status ? '&trace_status=' + encodeURIComponent(status) : ''));
+      } catch (error) {
+        if (!current() || ticket !== sessionDetailState.filterTicket) return;
+        if (!status || error.httpStatus !== 404) throw error;
+        status = '';
+        response = await readSessionContentPage(url);
+      }
       if (!current() || ticket !== sessionDetailState.filterTicket) return;
-      sessionDetailState.roundFilter = '';
-      setFilter(page, 'all');
+      sessionDetailState.roundFilter = status;
       applySessionRounds(response);
+      setFilter(page, status || 'all');
       round = findRow();
     }
     if (!round) throw new Error('当前索引中没有此轮次');

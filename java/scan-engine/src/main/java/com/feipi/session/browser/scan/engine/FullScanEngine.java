@@ -7,6 +7,7 @@ import com.feipi.session.browser.domain.normalized.NormalizedSessionContent;
 import com.feipi.session.browser.domain.normalized.NormalizedSessionMetadata;
 import com.feipi.session.browser.index.api.write.IndexWriterPort;
 import com.feipi.session.browser.index.api.write.MissingTranscriptSession;
+import com.feipi.session.browser.index.api.write.ScanFailure;
 import com.feipi.session.browser.normalization.NormalizationEngine;
 import com.feipi.session.browser.scan.artifact.NormalizedArtifactWriter;
 import com.feipi.session.browser.scan.artifact.WriteResult;
@@ -15,6 +16,7 @@ import com.feipi.session.browser.source.spi.Candidate;
 import com.feipi.session.browser.source.spi.SourceAdapter;
 import com.feipi.session.browser.source.spi.SourceDiagnostic;
 import com.feipi.session.browser.source.spi.SourceFingerprintMaps;
+import com.feipi.session.browser.source.spi.SourceId;
 import com.feipi.session.browser.source.spi.SourceNormalizationInputs;
 import com.feipi.session.browser.source.spi.SourceResult;
 import com.feipi.session.browser.source.spi.SourceRoot;
@@ -203,6 +205,7 @@ public final class FullScanEngine {
 
       // 3. 处理各源
       List<ScanIssue> issues = new ArrayList<>();
+      var quarantined = new LinkedHashMap<Path, ScanFailure>();
       Map<com.feipi.session.browser.source.spi.SourceId, Integer> perSourceCount =
           new LinkedHashMap<>();
       Map<String, Integer> perSourceCountByValue = new LinkedHashMap<>();
@@ -280,7 +283,8 @@ public final class FullScanEngine {
                     config,
                     indexWriter,
                     normalizationEngine,
-                    artifactWriter);
+                    artifactWriter,
+                    quarantined);
           }
 
           switch (result.outcome) {
@@ -291,6 +295,7 @@ public final class FullScanEngine {
               perSourceCountByValue.merge(agentValue, 1, Integer::sum);
             }
             case SKIPPED -> skippedCount++;
+            case QUARANTINED -> {}
             case ERROR -> {
               counters[2]++;
               issues.add(result.issue(candidate.sessionKey(), agentValue));
@@ -328,6 +333,10 @@ public final class FullScanEngine {
         }
       }
 
+      if (!quarantined.isEmpty() && counters[1] == 0 && issues.isEmpty()) {
+        issues.add(
+            new ScanIssue("", "codex", ScanIssue.ScanPhase.PARSE, "", "SCAN_NO_VALID_CANDIDATES"));
+      }
       scanFailed = scanFailed || !issues.isEmpty() || counters[2] > 0;
 
       // 5. 完成 scan_log
@@ -341,13 +350,18 @@ public final class FullScanEngine {
               endEpoch,
               perSourceCountByValue,
               Math.max(counters[2], issues.size()),
-              ScanDiagnostics.failures(issues));
+              ScanDiagnostics.withQuarantine(issues, List.copyOf(quarantined.values())));
         } else {
           if (config.agentFilter().isEmpty()) {
             indexWriter.saveScanLogicVersion(
                 IncrementalScanEngine.CURRENT_SCAN_LOGIC_VERSION, Instant.ofEpochMilli(endMs));
           }
-          indexWriter.completeScan(scanLogId, endEpoch, perSourceCountByValue);
+          if (quarantined.isEmpty()) {
+            indexWriter.completeScan(scanLogId, endEpoch, perSourceCountByValue);
+          } else {
+            indexWriter.completeScan(
+                scanLogId, endEpoch, perSourceCountByValue, List.copyOf(quarantined.values()));
+          }
         }
         scanLogFinalized = true;
       } catch (RuntimeException e) {
@@ -364,7 +378,8 @@ public final class FullScanEngine {
           duration,
           scanLogId,
           perSourceCount,
-          issues);
+          issues,
+          quarantined.size());
     } catch (Error error) {
       fatal.report(error);
       throw error;
@@ -392,6 +407,7 @@ public final class FullScanEngine {
    * @param indexWriter index 写入端口
    * @param normEngine 归一化引擎
    * @param artWriter 制品写入器
+   * @param quarantined 本轮内部文件去重与安全隔离记录
    * @return 候选项处理结果
    */
   static CandidateResult processCandidate(
@@ -400,7 +416,8 @@ public final class FullScanEngine {
       ScanConfig config,
       IndexWriterPort indexWriter,
       NormalizationEngine normEngine,
-      NormalizedArtifactWriter artWriter) {
+      NormalizedArtifactWriter artWriter,
+      Map<Path, ScanFailure> quarantined) {
 
     try {
       // 1. 解析
@@ -417,6 +434,21 @@ public final class FullScanEngine {
             CandidateOutcome.SKIPPED, ScanIssue.ScanPhase.PARSE, skipped.reason());
       }
       if (parseResult instanceof SourceResult.Fatal fatal) {
+        if (adapter.sourceId() == SourceId.CODEX
+            && candidate.sessionKey().startsWith("codex:")
+            && "CODEX_ROLLOUT_INVALID_UTF8".equals(fatal.code())
+            && fatal.diagnostics().size() == 1
+            && "BAD_JSON:INVALID_UTF8".equals(fatal.diagnostics().getFirst().code())) {
+          quarantined.put(
+              SourceNormalizationInputs.transcriptPath(candidate).toAbsolutePath().normalize(),
+              new ScanFailure(
+                  "codex",
+                  "",
+                  "QUARANTINE",
+                  "INVALID_UTF8",
+                  fatal.diagnostics().getFirst().lineNo()));
+          return new CandidateResult(CandidateOutcome.QUARANTINED, ScanIssue.ScanPhase.PARSE, "");
+        }
         return parseFailure(fatal.code(), fatal.diagnostics());
       }
       if (parseResult instanceof SourceResult.RetryableIncomplete retryable) {
@@ -429,6 +461,16 @@ public final class FullScanEngine {
 
       CandidateResult processed = null;
       try (success) {
+        if (isPersonalCodexCandidate(adapter, candidate)) {
+          for (var diagnostic : success.diagnostics()) {
+            if (isChildQuarantine(diagnostic)) {
+              quarantined.putIfAbsent(
+                  Path.of(diagnostic.locator()),
+                  new ScanFailure(
+                      "codex", "", "QUARANTINE_CHILD", "INVALID_UTF8", diagnostic.lineNo()));
+            }
+          }
+        }
         processed =
             processParsedCandidate(
                 candidate, adapter, config, indexWriter, normEngine, artWriter, success);
@@ -443,6 +485,16 @@ public final class FullScanEngine {
       return new CandidateResult(
           CandidateOutcome.ERROR, ScanIssue.ScanPhase.NORMALIZE, exceptionMessage(e));
     }
+  }
+
+  private static boolean isPersonalCodexCandidate(SourceAdapter adapter, Candidate candidate) {
+    return adapter.sourceId() == SourceId.CODEX && candidate.sessionKey().startsWith("codex:");
+  }
+
+  private static boolean isChildQuarantine(SourceDiagnostic diagnostic) {
+    return diagnostic.severity() == com.feipi.session.browser.source.spi.ParseSeverity.WARNING
+        && "CODEX_CHILD_ROLLOUT_INVALID_UTF8".equals(diagnostic.code())
+        && !diagnostic.locator().isEmpty();
   }
 
   private static CandidateResult parseFailure(String code, List<SourceDiagnostic> diagnostics) {
@@ -463,7 +515,12 @@ public final class FullScanEngine {
       NormalizedArtifactWriter artWriter,
       SourceResult.Success success) {
     try {
-      String sourceErrors = ScanDiagnostics.sourceErrors(success.diagnostics());
+      var diagnostics = success.diagnostics();
+      if (isPersonalCodexCandidate(adapter, candidate)) {
+        diagnostics =
+            diagnostics.stream().filter(diagnostic -> !isChildQuarantine(diagnostic)).toList();
+      }
+      String sourceErrors = ScanDiagnostics.sourceErrors(diagnostics);
       if (!sourceErrors.isEmpty()) {
         return new CandidateResult(
             CandidateOutcome.ERROR, ScanIssue.ScanPhase.PARSE, "SOURCE_ERRORS:" + sourceErrors);
@@ -471,7 +528,6 @@ public final class FullScanEngine {
 
       // 2. 归一化
       Path filePath = SourceNormalizationInputs.transcriptPath(candidate);
-      List<SourceDiagnostic> diagnostics = success.diagnostics();
       NormalizedSessionContent content =
           success.hasManagedRecords()
               ? normEngine.normalizeContent(
@@ -715,6 +771,7 @@ public final class FullScanEngine {
   enum CandidateOutcome {
     SUCCESS,
     SKIPPED,
+    QUARANTINED,
     ERROR
   }
 }

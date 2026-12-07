@@ -2,7 +2,6 @@ package com.feipi.session.browser.web.page;
 
 import com.feipi.session.browser.application.DashboardUseCase;
 import com.feipi.session.browser.application.QueryCompositionRoot;
-import com.feipi.session.browser.domain.normalized.TokenProvenance;
 import com.feipi.session.browser.index.api.IndexQueryException;
 import com.feipi.session.browser.index.api.query.ActivityTrend;
 import com.feipi.session.browser.index.api.query.AgentBreakdown;
@@ -164,18 +163,8 @@ public final class DashboardPage {
     return AgentFilter.of(dbAgent);
   }
 
-  /** 仅完整 provider 上报的输入可形成精确缓存比例及其变化。 */
-  private static boolean reportedInput(TokenProvenance precision) {
-    return List.of(precision.freshInput(), precision.cacheRead(), precision.cacheWrite()).stream()
-        .allMatch("provider_reported"::equals);
-  }
-
   private static List<Map<String, Object>> buildKpis(
       DashboardStats stats, KpiSupplement supplement) {
-    long inputSide =
-        stats.totalFreshInputTokens()
-            + stats.totalCacheReadTokens()
-            + stats.totalCacheWriteTokens();
     long totalSessions = stats.totalSessions();
     long totalToolCalls = stats.totalToolCalls();
     long totalFailedTools = stats.totalFailedTools();
@@ -203,10 +192,7 @@ public final class DashboardPage {
     long assistantMessageSamples = supplement.assistantMessageSampleCount();
     Double avgAssistantMessages = supplement.avgAssistantMessagesPerSession();
     Double promptsPerSession = supplement.avgUserMessagesPerSession();
-    Double cacheRatio =
-        inputSide > 0 && reportedInput(stats.tokenProvenance())
-            ? (double) stats.totalCacheReadTokens() / inputSide
-            : null;
+    Double cacheRatio = supplement.weightedCacheReadRatio();
     Double failureRate = totalToolCalls > 0 ? (double) totalFailedTools / totalToolCalls : null;
 
     return List.of(
@@ -324,17 +310,19 @@ public final class DashboardPage {
             new KpiCard(
                 "Cache Read Ratio",
                 cacheRatio != null
-                    ? String.format(java.util.Locale.ROOT, "%.1f%%", cacheRatio * 100.0)
+                    ? String.format(java.util.Locale.ROOT, "%.2f%%", cacheRatio * 100.0)
                     : "N/A",
-                "Cache Read / 输入侧 token 总量",
+                "仅已测子集：缓存读取 token 总量 / 同一子集的输入 token 总量（按 token 加权）。",
                 "⚡",
                 "purple",
                 cacheRatioBadge,
                 cacheRatioBadgeTone,
                 List.of(
                     secondary(
-                        "Eligible Sessions",
-                        formatDashboardInteger(supplement.eligibleSessions()),
+                        "Measured Sessions",
+                        formatDashboardInteger(supplement.eligibleSessions())
+                            + " / "
+                            + formatDashboardInteger(totalSessions),
                         "输入三段均为 provider 上报且 Input-side Tokens > 0 的 session 数；缺测及零分母会话不参与。"),
                     secondary(
                         "P50 Session Ratio",
@@ -363,7 +351,7 @@ public final class DashboardPage {
                         failureRate != null
                             ? String.format(java.util.Locale.ROOT, "%.1f%%", failureRate * 100.0)
                             : "N/A",
-                        "Failed Tools / Tool Calls；tool calls 为 0 时显示 N/A。"),
+                        "已观察到的失败数 / 工具调用数；工具调用数为零或未知时显示 N/A。"),
                     secondary(
                         "Affected Sessions",
                         formatDashboardInteger(supplement.affectedFailureSessions()),
@@ -621,7 +609,10 @@ public final class DashboardPage {
     notes.put(
         "cache_health",
         cohort + "归组 " + scope + " 的 Cache Read Ratio；仅用来源可确认且大于零的输入分母，按 token 加权。");
-    notes.put("model_mix", "当前 Java index 暂未暴露完整模型占比图数据时显示明细表或空态。");
+    notes.put(
+        "model_mix",
+        "Grouped by the indexed session model label. Metrics cover whole sessions, including calls"
+            + " to other models; they do not attribute usage to the model that handled each call.");
     notes.put("tool_dist", "当前 index 保存聚合工具调用数，不保存工具名称分布。");
     return notes;
   }

@@ -40,7 +40,8 @@ async function syntheticPage(page, { timingValue = timing, statistics, injectSou
       data = { tokens, timing: timingValue, durationSeconds: 90000, modelExecutionSeconds: 89880,
         toolExecutionSeconds: 0, parity: { activeSeconds: 90000, waitingSeconds: 0, modelTimeAvailable: true, toolTimeAvailable: true,
           lowCacheRoundsAvailable: lowCacheAvailable, lowCacheRounds: 0 },
-        totalCount: 1, sessionCount: 1, totalSessions: 1, cacheReadStatistics: statistics };
+        totalCount: 1, sessionCount: statistics ? statistics.eligibleSessions + statistics.excludedSessions : 1,
+        totalSessions: 1, cacheReadStatistics: statistics };
     }
     if (pathname.endsWith('/meta')) data = { title: 'Synthetic overnight task', filters: {},
       createdAt: start, updatedAt: '2026-01-03T01:00:00.000Z' };
@@ -135,22 +136,18 @@ for (const url of ['/sessions', '/projects/test-hifi-project']) {
 }
 
 for (const statistics of [
-  { eligibleSessions: 2, p50SessionRatio: 0, lowReadSessions: 2, excludedSessions: 3, basis: 'provider_reported_input' },
-  { eligibleSessions: 0, p50SessionRatio: null, lowReadSessions: 0, excludedSessions: 5, basis: 'provider_reported_input' },
+  { eligibleSessions: 2, weightedReadRatio: 0.9877, p50SessionRatio: 0.5, lowReadSessions: 1, excludedSessions: 3, basis: 'provider_reported_input' },
+  { eligibleSessions: 0, weightedReadRatio: null, p50SessionRatio: null, lowReadSessions: 0, excludedSessions: 5, basis: 'provider_reported_input' },
 ]) {
   test(`cache distribution shows measurable subset with ${statistics.eligibleSessions} eligible sessions`, async ({ page }) => {
     await syntheticPage(page, { statistics });
     await page.goto('/dashboard');
     const card = page.locator('.metric-card--kpi').filter({ has: page.locator('.metric-card__label', { hasText: 'Cache Read Ratio' }) });
+    await expect(card.locator('.metric-card__value')).toHaveText(statistics.eligibleSessions ? '98.77%' : 'N/A');
     await expect(card.locator('.metric-card__secondary-value')).toHaveText([
-      String(statistics.eligibleSessions), statistics.eligibleSessions ? '0.0%' : 'N/A', String(statistics.lowReadSessions),
+      `${statistics.eligibleSessions} / 5`, statistics.eligibleSessions ? '50.0%' : 'N/A', String(statistics.lowReadSessions),
     ]);
-    const toggle = card.locator('[data-token-provenance] summary');
-    await expect(toggle).toHaveText('计量详情');
-    await expect(card.locator('[data-cache-measurement]')).toBeHidden();
-    await toggle.click();
-    await expect(card.locator('[data-cache-measurement]')).toBeVisible();
-    await expect(card.locator('[data-cache-measurement]')).toContainText(`Excluded: ${statistics.excludedSessions} sessions`);
-    await expect(card.locator('[data-cache-measurement]')).toContainText('provider-reported input');
+    await expect(card.locator('[data-kpi-tooltip="Cache Read Ratio"]')).toHaveAttribute('data-tooltip-def', /仅已测子集/);
+    await expect(card.locator('[data-token-provenance]')).toHaveCount(0);
   });
 }

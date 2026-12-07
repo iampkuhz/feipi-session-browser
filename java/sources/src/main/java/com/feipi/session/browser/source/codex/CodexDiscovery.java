@@ -9,8 +9,10 @@ import com.feipi.session.browser.source.spi.SourcePathOps;
 import com.feipi.session.browser.validation.ValidationSupport;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
-import java.io.BufferedReader;
+import java.io.BufferedInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
@@ -412,7 +414,7 @@ public final class CodexDiscovery {
   }
 
   /**
-   * 读取 JSONL 文件的第一行事件，解析为扁平字符串映射。
+   * 读取 JSONL 文件的首个非空物理行，解析为扁平字符串映射。
    *
    * <p>委托 {@link #flattenPayloadFields} 做 payload 扁平化。
    *
@@ -420,9 +422,9 @@ public final class CodexDiscovery {
    * @return 事件字段映射；文件为空或解析失败时返回 null
    */
   private static Map<String, String> readFirstEventAsMap(Path filePath) {
-    try (BufferedReader reader = Files.newBufferedReader(filePath, StandardCharsets.UTF_8)) {
-      String line = reader.readLine();
-      if (line == null || line.trim().isEmpty()) {
+    try {
+      String line = readMetadataLine(filePath);
+      if (line == null) {
         return null;
       }
       ObjectMapper mapper = new ObjectMapper();
@@ -439,6 +441,30 @@ public final class CodexDiscovery {
       return result;
     } catch (IOException e) {
       LOG.log(Level.FINE, "读取 rollout 文件首行失败: " + filePath, e);
+      return null;
+    }
+  }
+
+  /** 按物理行隔离编码验证，读取首个非空行，不对后续正文解码。 */
+  static String readMetadataLine(Path path) throws IOException {
+    // UTF-8 最多四字节一字符，独立限制原始字节和解码后的长度。
+    try (var input = new BufferedInputStream(Files.newInputStream(path));
+        var line = new ByteArrayOutputStream()) {
+      for (int i = 0; i < 4 * 65536; i++) {
+        int next = input.read();
+        if (next == -1 || next == '\n' || next == '\r') {
+          String value =
+              StandardCharsets.UTF_8
+                  .newDecoder()
+                  .decode(ByteBuffer.wrap(line.toByteArray()))
+                  .toString();
+          if (!value.isBlank()) return value.length() < 65536 ? value : null;
+          if (next == -1) return null;
+          line.reset();
+        } else {
+          line.write(next);
+        }
+      }
       return null;
     }
   }

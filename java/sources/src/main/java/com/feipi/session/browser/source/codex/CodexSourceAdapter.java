@@ -28,7 +28,6 @@ import com.feipi.session.browser.source.spi.SourceResult;
 import com.feipi.session.browser.validation.ValidationSupport;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.PositiveOrZero;
-import java.io.BufferedReader;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -131,7 +130,8 @@ public final class CodexSourceAdapter implements SourceAdapter {
       try {
         SourceFingerprint fp;
         if (disc.hasFile()) {
-          fp = fingerprint(disc.rolloutPath());
+          // 已发现的文件读取失败属于扫描错误，不得伪装成 transcript 缺失。
+          fp = readRolloutFingerprint(disc.rolloutPath());
         } else {
           // rollout 缺失：零值指纹，locator 使用 sessionId
           fp =
@@ -144,7 +144,10 @@ public final class CodexSourceAdapter implements SourceAdapter {
         String projectKey = meta.getOrDefault("cwd", "");
         Candidate candidate = new Candidate(fp, sessionKey, projectKey, meta);
         candidates.add(candidate);
-      } catch (Exception e) {
+      } catch (IOException e) {
+        throw new IllegalStateException(
+            "Codex rollout fingerprint failed (" + e.getClass().getSimpleName() + ")", e);
+      } catch (RuntimeException e) {
         LOG.log(Level.FINE, "Codex 候选构建失败: " + disc.sessionId(), e);
         throw new IllegalStateException(
             "Codex 候选构建失败 (" + e.getClass().getSimpleName() + "): " + disc.sessionId(), e);
@@ -714,24 +717,10 @@ public final class CodexSourceAdapter implements SourceAdapter {
     return childRolloutFiles(rolloutPath, parentSessionId).size();
   }
 
-  /** 元数据只读有界首行，避免邻居大正文进入 discovery。 */
-  private static String metadataLine(BufferedReader reader) throws IOException {
-    StringBuilder line = new StringBuilder();
-    for (int i = 0; i < 65536; i++) {
-      int value = reader.read();
-      if (value < 0) return line.isEmpty() ? null : line.toString();
-      if (value == '\n') {
-        if (!line.toString().isBlank()) return line.toString();
-        line.setLength(0);
-      } else line.append((char) value);
-    }
-    return null;
-  }
-
   private static Map<String, String> readFirstSessionMeta(Path candidate) {
-    try (BufferedReader reader = Files.newBufferedReader(candidate, StandardCharsets.UTF_8)) {
-      String line;
-      if ((line = metadataLine(reader)) != null) {
+    try {
+      String line = CodexDiscovery.readMetadataLine(candidate);
+      if (line != null) {
         JsonNode event = MAPPER.readTree(line);
         if (event != null
             && event.isObject()
@@ -785,16 +774,7 @@ public final class CodexSourceAdapter implements SourceAdapter {
     Objects.requireNonNull(filePath, "filePath 不得为 null");
 
     try {
-      long size = Files.size(filePath);
-      long lastModified = Files.getLastModifiedTime(filePath).toMillis();
-      String hash = SourcePathOps.computeSha256(filePath);
-      return new SourceFingerprint(
-          filePath.toAbsolutePath().toString(),
-          SourceId.CODEX,
-          size,
-          lastModified,
-          Optional.of(hash),
-          Optional.of(SourceConstants.DEFAULT_HASH_ALGORITHM));
+      return readRolloutFingerprint(filePath);
     } catch (IOException e) {
       // 文件不存在或无法访问，返回零值指纹
       LOG.log(Level.FINE, "无法生成文件指纹: " + filePath, e);
@@ -806,6 +786,19 @@ public final class CodexSourceAdapter implements SourceAdapter {
           Optional.empty(),
           Optional.empty());
     }
+  }
+
+  private static SourceFingerprint readRolloutFingerprint(Path filePath) throws IOException {
+    long size = Files.size(filePath);
+    long lastModified = Files.getLastModifiedTime(filePath).toMillis();
+    String hash = SourcePathOps.computeSha256(filePath);
+    return new SourceFingerprint(
+        filePath.toAbsolutePath().toString(),
+        SourceId.CODEX,
+        size,
+        lastModified,
+        Optional.of(hash),
+        Optional.of(SourceConstants.DEFAULT_HASH_ALGORITHM));
   }
 
   /**
@@ -843,7 +836,7 @@ public final class CodexSourceAdapter implements SourceAdapter {
     }
 
     Path filePath = Path.of(candidate.fingerprint().locator());
-    if (!Files.exists(filePath)) {
+    if (Files.notExists(filePath)) {
       return new SourceResult.Skipped(List.of(), "文件不存在: " + filePath);
     }
 
@@ -857,6 +850,12 @@ public final class CodexSourceAdapter implements SourceAdapter {
         String metaModel = candidate.metadata().get("model");
         String initialModel = metaModel == null || metaModel.isBlank() ? "" : metaModel;
         diagnostics.addAll(result.diagnostics());
+        if (candidate.sessionKey().startsWith("codex:") && invalidUtf8(diagnostics)) {
+          return new SourceResult.Fatal(
+              List.copyOf(diagnostics),
+              "Invalid UTF-8 in local Codex rollout",
+              "CODEX_ROLLOUT_INVALID_UTF8");
+        }
         var range = CodexActivityRange.create(batch.events(), result.diagnostics());
         if (CodexEmptySideChat.matches(batch)) {
           return new SourceResult.Skipped(List.of(), "CODEX_EMPTY_SIDE_CHAT");
@@ -936,8 +935,24 @@ public final class CodexSourceAdapter implements SourceAdapter {
         continue;
       }
       try (var batch = CodexEventBatch.read(jsonlReader, child)) {
-        context.diagnostics.addAll(batch.result().diagnostics());
-        var range = CodexActivityRange.create(batch.events(), batch.result().diagnostics());
+        var childDiagnostics = batch.result().diagnostics();
+        if (invalidUtf8(childDiagnostics)) {
+          context.diagnostics.add(
+              new SourceDiagnostic(
+                  ParseSeverity.WARNING,
+                  ParseIssueType.BAD_JSON,
+                  "Invalid UTF-8 in a linked Codex child rollout",
+                  childDiagnostics.getFirst().lineNo(),
+                  Optional.empty(),
+                  "CODEX_CHILD_ROLLOUT_INVALID_UTF8",
+                  child.toAbsolutePath().normalize().toString(),
+                  OptionalInt.empty(),
+                  OptionalInt.empty(),
+                  OptionalInt.empty()));
+          continue;
+        }
+        context.diagnostics.addAll(childDiagnostics);
+        var range = CodexActivityRange.create(batch.events(), childDiagnostics);
         var descendants = context.children(id);
         var childRelations =
             spawnRelations(range.events(), descendants, context.diagnostics, child.toString());
@@ -1056,16 +1071,26 @@ public final class CodexSourceAdapter implements SourceAdapter {
     }
   }
 
-  /** 仅在超限时合并重复的非错误诊断；真正的解析错误始终优先保留。 */
+  private static boolean invalidUtf8(List<SourceDiagnostic> diagnostics) {
+    return diagnostics.size() == 1
+        && diagnostics.getFirst().severity() == ParseSeverity.ERROR
+        && "BAD_JSON:INVALID_UTF8".equals(diagnostics.getFirst().code());
+  }
+
+  /** 保留逐文件隔离证据，再按错误级别保留普通诊断；仅在超限时合并其他非错误诊断。 */
   private static List<SourceDiagnostic> boundedDiagnostics(List<SourceDiagnostic> diagnostics) {
     if (diagnostics.size() <= SourceResult.MAX_DIAGNOSTICS) return diagnostics;
     int detailLimit = SourceResult.MAX_DIAGNOSTICS - 1;
     List<SourceDiagnostic> retained = new ArrayList<>();
+    diagnostics.stream()
+        .filter(d -> "CODEX_CHILD_ROLLOUT_INVALID_UTF8".equals(d.code()))
+        .forEach(retained::add);
     for (var severity : List.of(ParseSeverity.ERROR, ParseSeverity.WARNING, ParseSeverity.INFO)) {
       Set<String> seenCodes = new HashSet<>();
       for (var diagnostic : diagnostics) {
         if (retained.size() == detailLimit) break;
         if (diagnostic.severity() == severity
+            && !"CODEX_CHILD_ROLLOUT_INVALID_UTF8".equals(diagnostic.code())
             && (severity == ParseSeverity.ERROR || seenCodes.add(diagnostic.code()))) {
           retained.add(diagnostic);
         }

@@ -5,6 +5,7 @@ import com.feipi.session.browser.application.imports.ImportedSessionUseCase;
 import com.feipi.session.browser.index.api.IndexQueryException;
 import com.feipi.session.browser.web.api.ApiResponses.ApiErrorResponse;
 import com.feipi.session.browser.web.api.DashboardApiHandler;
+import com.feipi.session.browser.web.api.DashboardInspectionApiHandler;
 import com.feipi.session.browser.web.api.ExportApiHandler;
 import com.feipi.session.browser.web.api.GlossaryApiHandler;
 import com.feipi.session.browser.web.api.ImportedSessionApiHandler;
@@ -266,6 +267,9 @@ public final class WebCompositionRoot {
     javalinConfig.routes.post("/api/local/skill-reference", SessionSkillReference::reveal);
     IndexSnapshotGuard snapshot = new IndexSnapshotGuard(queryRoot::publishedGeneration);
     DashboardApiHandler dashboardApiHandler = new DashboardApiHandler(queryRoot);
+    var dashboardInspection = new DashboardInspectionApiHandler(queryRoot.dashboardInspection());
+    javalinConfig.routes.get(
+        "/api/dashboard/agents/{agent}/inspection", snapshot.wrap(dashboardInspection::handle));
     javalinConfig.routes.get(
         "/api/dashboard/summary", snapshot.wrap(dashboardApiHandler::handleSummary));
     javalinConfig.routes.get(

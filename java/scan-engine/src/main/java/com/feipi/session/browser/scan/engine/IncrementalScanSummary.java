@@ -32,6 +32,7 @@ import java.util.Map;
  * @param newCount 新发现的候选项数
  * @param retryableCount 重试的候选项数
  * @param rebuildTriggered scan logic version 变化是否触发了全量重建
+ * @param quarantinedCount 因无效 UTF-8 被隔离的 Codex 候选项数
  */
 public record IncrementalScanSummary(
     /* 发现的候选项总数。 */
@@ -71,7 +72,40 @@ public record IncrementalScanSummary(
     @PositiveOrZero int retryableCount,
 
     /* scan logic version 变化是否触发了全量重建。 */
-    boolean rebuildTriggered) {
+    boolean rebuildTriggered,
+    @PositiveOrZero int quarantinedCount) {
+
+  /** 构造未隔离候选项的汇总。 */
+  public IncrementalScanSummary(
+      int totalCandidates,
+      int successCount,
+      int skippedCount,
+      int errorCount,
+      long scanDurationMs,
+      long scanLogId,
+      Map<SourceId, Integer> perSourceCount,
+      List<ScanIssue> issues,
+      int unchangedCount,
+      int changedCount,
+      int newCount,
+      int retryableCount,
+      boolean rebuildTriggered) {
+    this(
+        totalCandidates,
+        successCount,
+        skippedCount,
+        errorCount,
+        scanDurationMs,
+        scanLogId,
+        perSourceCount,
+        issues,
+        unchangedCount,
+        changedCount,
+        newCount,
+        retryableCount,
+        rebuildTriggered,
+        0);
+  }
 
   /**
    * 紧凑构造器，验证不变量并执行防御性拷贝。
@@ -93,7 +127,8 @@ public record IncrementalScanSummary(
         changedCount,
         newCount,
         retryableCount,
-        rebuildTriggered);
+        rebuildTriggered,
+        quarantinedCount);
     perSourceCount = ScanSummarySupport.copyPerSourceCount(perSourceCount);
     issues = ScanSummarySupport.copyIssues(issues);
   }
@@ -129,6 +164,7 @@ public record IncrementalScanSummary(
         changedCount,
         newCount,
         retryableCount,
-        rebuildTriggered);
+        rebuildTriggered,
+        base.quarantinedCount());
   }
 }

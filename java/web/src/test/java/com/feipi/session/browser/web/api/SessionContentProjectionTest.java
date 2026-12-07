@@ -292,7 +292,7 @@ class SessionContentProjectionTest {
   }
 
   @Test
-  void confirmedSideTaskMembersAreCountedIndividuallyOnEveryRoundPage() {
+  void roundPagesShareSessionMaximumAndCountConfirmedMembersAcrossFilters() {
     var detail = SessionDetailParityAnalyzerTest.healthDetail(false, 0);
     var content = content(List.of(sideTaskCall(1), sideTaskCall(2), call(3, "unconfirmed")));
     var annotated =
@@ -321,11 +321,24 @@ class SessionContentProjectionTest {
           var second =
               mapper.readTree(client.get("/rounds?limit=1&cursor=" + next).body().string());
           assertThat(first.at("/rounds/0/callCount").asInt()).isEqualTo(2);
-          for (var page : List.of(first, second)) {
+          var lowCache =
+              mapper.readTree(client.get("/rounds?trace_status=low-cache").body().string());
+          var failed = mapper.readTree(client.get("/rounds?trace_status=failed").body().string());
+          var target = mapper.readTree(client.get("/rounds?target=2").body().string());
+          for (var page : List.of(first, second, lowCache, failed, target)) {
+            assertThat(page.path("sessionModelCallCount").asLong()).isEqualTo(2);
+            assertThat(page.path("maxRoundTokens").asLong()).isEqualTo(6);
+          }
+          for (var page : List.of(first, second, target)) {
             assertThat(page.path("roundCount").asInt()).isEqualTo(2);
             assertThat(page.path("modelCallCount").asInt()).isEqualTo(2);
             assertThat(page.path("recordGroupCount").asInt()).isEqualTo(1);
           }
+          assertThat(lowCache.path("roundCount").asInt()).isOne();
+          assertThat(lowCache.path("modelCallCount").asInt()).isZero();
+          assertThat(lowCache.at("/rounds/0/tokens/total").asLong()).isEqualTo(2);
+          assertThat(failed.path("roundCount").asInt()).isZero();
+          assertThat(target.at("/rounds/0/roundIndex").asInt()).isEqualTo(2);
         });
   }
 
@@ -340,7 +353,7 @@ class SessionContentProjectionTest {
         Optional.of("synthetic-side-task"),
         "synthetic-model",
         Optional.empty(),
-        NormalizedCallUsage.empty(),
+        new NormalizedCallUsage(2, 0, 0, 1, 3),
         NormalizedCallRequest.empty(),
         NormalizedCallResponse.empty(),
         List.of(),

@@ -4,8 +4,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -43,6 +45,47 @@ class ScanCommandTest {
 
   /** 单次 CLI 执行的输出捕获结果。 */
   private record CliExecution(String stdout, String stderr, int exitCode) {}
+
+  @Test
+  void mixedCodexRolloutsPublishWithSafeQuarantineCount() throws Exception {
+    Path home = Files.createDirectories(tempDir.resolve("synthetic-home"));
+    Path codex = Files.createDirectories(home.resolve(".codex"));
+    Path sessions = Files.createDirectories(codex.resolve("sessions/2026/01/01"));
+    Files.writeString(
+        codex.resolve("session_index.jsonl"),
+        """
+        {"id":"fixture-private-damaged"}
+        {"id":"fixture-private-valid"}
+        """);
+    Files.writeString(
+        sessions.resolve("rollout-fixture-private-valid.jsonl"),
+        "{\"type\":\"session_meta\",\"payload\":{\"id\":\"fixture-private-valid\"}}\n");
+    byte[] prefix =
+        "{\"type\":\"session_meta\",\"payload\":{\"id\":\"fixture-private-damaged\"}}\n"
+            .getBytes(StandardCharsets.UTF_8);
+    byte[] damaged = Arrays.copyOf(prefix, prefix.length + 1);
+    damaged[prefix.length] = (byte) 0xff;
+    Files.write(sessions.resolve("rollout-fixture-private-damaged.jsonl"), damaged);
+    String oldHome = System.getProperty("user.home");
+    try {
+      System.setProperty("user.home", home.toString());
+      var result =
+          execute(
+              "scan",
+              "--full",
+              "--agent",
+              "codex",
+              "--index-dir",
+              tempDir.resolve("synthetic-index").toString());
+      assertThat(result.exitCode()).isZero();
+      assertThat(result.stdout())
+          .contains("quarantined=1 source=codex code=INVALID_UTF8", "published successfully")
+          .doesNotContain("fixture-private-damaged");
+      assertThat(result.stderr()).doesNotContain("No partial results", "fixture-private-damaged");
+    } finally {
+      System.setProperty("user.home", oldHome);
+    }
+  }
 
   @Nested
   @DisplayName("scan --help 输出契约")

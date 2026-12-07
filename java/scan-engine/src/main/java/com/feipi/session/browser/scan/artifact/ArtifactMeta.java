@@ -3,6 +3,7 @@ package com.feipi.session.browser.scan.artifact;
 import com.feipi.session.browser.common.validation.ImmutableCopies;
 import com.feipi.session.browser.domain.annotation.CoreField;
 import com.feipi.session.browser.domain.annotation.DomainModel;
+import com.feipi.session.browser.domain.normalized.ToolOutcomeCounts;
 import com.feipi.session.browser.validation.ValidationSupport;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.PositiveOrZero;
@@ -27,6 +28,7 @@ import java.util.Map;
  * @param contentSize 数据文件内容的字节长度
  * @param generatedAt 生成时间戳，ISO-8601 格式 UTC
  * @param sourceFingerprints 源路径到内容哈希的映射
+ * @param toolOutcomes 工具名称到已记录调用及失败数；null 表示未生成统计
  */
 @DomainModel
 public record ArtifactMeta(
@@ -46,7 +48,8 @@ public record ArtifactMeta(
     @NotBlank @CoreField String generatedAt,
 
     /* 源路径到内容哈希的映射。 */
-    @CoreField Map<String, String> sourceFingerprints) {
+    @CoreField Map<String, String> sourceFingerprints,
+    Map<String, ToolOutcomeCounts> toolOutcomes) {
 
   /**
    * 紧凑构造器，验证非空约束并执行防御性拷贝。
@@ -62,7 +65,20 @@ public record ArtifactMeta(
         contentHash,
         contentSize,
         generatedAt,
-        sourceFingerprints);
+        sourceFingerprints,
+        toolOutcomes);
     sourceFingerprints = ImmutableCopies.mapOrEmpty(sourceFingerprints);
+    toolOutcomes = toolOutcomes == null ? null : Map.copyOf(toolOutcomes);
+  }
+
+  /** 创建不含工具统计的元数据。 */
+  public ArtifactMeta(
+      String schemaVersion,
+      String generator,
+      String contentHash,
+      long contentSize,
+      String generatedAt,
+      Map<String, String> sourceFingerprints) {
+    this(schemaVersion, generator, contentHash, contentSize, generatedAt, sourceFingerprints, null);
   }
 }

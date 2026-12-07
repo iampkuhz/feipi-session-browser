@@ -914,7 +914,7 @@
             var activeScope = getActiveScope();
             var paths = ['summary', 'trends/sessions', 'trends/tokens', 'trends/prompts', 'trends/cache-health', 'agents/contribution', 'agents/efficiency',
                 'agents/' + encodeURIComponent(activeScope === 'all' ? 'claude-code' : activeScope) + '/deep-dive'];
-            return dashboardSnapshot.load(paths.map(function (path, index) {
+            var jobs = paths.map(function (path, index) {
                 var url = '/api/dashboard/' + path + '?' + params.toString();
                 if (path.indexOf('trends/') === 0) return trendJob(path.slice(7), url);
                 return { key: 'dashboard/' + path, url: url, apply: function (part) {
@@ -924,7 +924,79 @@
                     if (index === 6 || index === 7) updateAgentEfficiency(dashboardParts[6], dashboardParts[7]);
                     scheduleRender();
                 } };
-            }));
+            });
+            if (activeScope !== 'all') {
+                jobs.push(inspectionJob('/api/dashboard/agents/' + encodeURIComponent(activeScope) + '/inspection'));
+            }
+            return dashboardSnapshot.load(jobs);
+        }
+
+        function inspectionJob(url) {
+            var note = document.querySelector('[data-tool-distribution-note]');
+            var table = document.querySelector('[data-tool-distribution-table]');
+            var summary = document.querySelector('[data-failure-signal-summary]');
+            var link = document.querySelector('[data-failure-signal-session]');
+            return {
+                key: 'dashboard/agent-inspection',
+                url: url,
+                validate: function (part) {
+                    if (!part || !Array.isArray(part.tools)) throw new Error('Invalid agent inspection response');
+                },
+                apply: function (part) {
+                    note.textContent = '工具统计覆盖 ' + formatNumber(part.artifactSessions) + ' / '
+                        + formatNumber(part.sessions) + ' 个会话。';
+                    if (part.artifactSessions === 0 && part.sessions > 0) {
+                        note.textContent += ' 当前索引缺少工具明细；重新扫描可生成工具统计。';
+                    } else if (!part.tools.length) {
+                        note.textContent += part.artifactSessions > 0 ? ' 覆盖范围内未记录工具调用。' : ' 当前 Agent 无会话。';
+                    } else if (part.toolNames > part.tools.length) {
+                        note.textContent += ' 显示调用最多的 ' + part.tools.length + ' 项，共 ' + part.toolNames + ' 项。';
+                    }
+                    table.hidden = !part.tools.length;
+                    var rows = part.tools.map(function (tool) {
+                        var row = document.createElement('tr');
+                        row.insertCell().textContent = tool.name;
+                        var meter = document.createElement('meter');
+                        meter.max = part.recordedTools;
+                        meter.value = tool.calls;
+                        meter.setAttribute('aria-hidden', 'true');
+                        var share = row.insertCell();
+                        share.append(meter, document.createTextNode(' ' + formatPct(tool.calls / part.recordedTools * 100)));
+                        var count = row.insertCell();
+                        count.className = 'numeric';
+                        count.textContent = formatNumber(tool.calls);
+                        var failure = row.insertCell();
+                        failure.className = 'numeric';
+                        failure.textContent = formatNumber(tool.failed) + ' · ' + formatPct(tool.failed / tool.calls * 100);
+                        return row;
+                    });
+                    table.querySelector('tbody').replaceChildren(...rows);
+                    summary.textContent = part.toolSessions > 0
+                        ? formatNumber(part.affectedSessions) + ' / ' + formatNumber(part.toolSessions)
+                            + ' 个有工具调用记录的会话被标记为有失败，其中 '
+                            + formatNumber(part.repeatedFailureSessions) + ' 个有多次失败。无失败记录不代表工具执行成功。'
+                        : '无可用于判断失败信号的工具调用记录。';
+                    var href = part.latestFailureUrl;
+                    link.hidden = typeof href !== 'string' || !href.startsWith('/sessions/');
+                    if (!link.hidden) link.setAttribute('href', href);
+                    else link.removeAttribute('href');
+                },
+                error: function (error, retry) {
+                    table.hidden = true;
+                    link.hidden = true;
+                    note.textContent = '工具与失败统计读取失败：' + error.message + '。';
+                    summary.textContent = '失败信号暂不可用。';
+                    var button = document.createElement('button');
+                    button.type = 'button';
+                    button.className = 'btn';
+                    button.textContent = '重试';
+                    button.addEventListener('click', function () {
+                        button.disabled = true;
+                        retry().finally(function () { button.disabled = false; });
+                    });
+                    note.append(' ', button);
+                }
+            };
         }
 
         function updateDashboardSummary(summary) {
@@ -933,9 +1005,10 @@
             setKpiValue('Projects', formatNumber(summary.projectCount));
             setKpiValue('Total Tokens', TokenProvenance.total(summary.tokens, formatTokens), summary.tokens);
             setKpiValue('Prompt Activity', formatNumber(summary.userMessages));
-            setKpiValue('Failed Tools', formatNumber(summary.failedTools));
-            setKpiValue('Cache Read Ratio', TokenProvenance.ratio(summary.tokens, summary.cacheReadRatio), summary.tokens);
-            applyCacheReadStatistics(summary.cacheReadStatistics, summary.tokens);
+            setKpiValue('Failed Tools', formatCount(summary.failedTools));
+            var failure = document.querySelector('[data-secondary-tooltip="Failure Rate"] .metric-card__secondary-value');
+            if (failure) failure.textContent = formatFailureRate(toolFailureRate(summary));
+            applyCacheReadStatistics(summary.cacheReadStatistics);
             applyMessageStatistics(summary);
         }
 
@@ -964,28 +1037,27 @@
             });
         }
 
-        function applyCacheReadStatistics(statistics, tokens) {
+        function applyCacheReadStatistics(statistics) {
             var card = Array.from(document.querySelectorAll('.metric-card--kpi')).find(function(item) {
                 var label = item.querySelector('.metric-card__label');
                 return label && label.textContent.trim() === 'Cache Read Ratio';
             });
             if (!card) return;
             var validBasis = statistics && statistics.basis === 'provider_reported_input';
-            function count(key) {
-                var value = validBasis && statistics[key];
-                return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? formatNumber(value) : 'N/A';
-            }
-            var median = validBasis && Number(statistics.eligibleSessions) > 0 ? statistics.p50SessionRatio : null;
-            var values = [count('eligibleSessions'), typeof median === 'number' && median >= 0 && median <= 1 ? formatPct(median * 100) : 'N/A', count('lowReadSessions')];
+            var eligible = validBasis ? statistics.eligibleSessions : null;
+            var excluded = validBasis ? statistics.excludedSessions : null;
+            var median = eligible > 0 ? statistics.p50SessionRatio : null;
+            var weighted = eligible > 0 ? statistics.weightedReadRatio : null;
+            var low = validBasis ? statistics.lowReadSessions : null;
+            setKpiValue('Cache Read Ratio', knownNumber(weighted) && weighted <= 1
+                ? (weighted * 100).toFixed(2) + '%' : 'N/A');
+            var coverage = knownNumber(eligible) && knownNumber(excluded)
+                ? formatNumber(eligible) + ' / ' + formatNumber(eligible + excluded) : 'N/A';
+            var values = [coverage, knownNumber(median) && median <= 1 ? formatPct(median * 100) : 'N/A',
+                knownNumber(low) ? formatNumber(low) : 'N/A'];
             card.querySelectorAll('.metric-card__secondary-value').forEach(function(value, index) {
                 value.textContent = values[index] || 'N/A';
             });
-            var note = document.createElement('p');
-            note.setAttribute('data-cache-measurement', '');
-            note.textContent = validBasis ? 'Cache ratio uses cache-read tokens divided by reported input tokens. Session statistics use ' + count('eligibleSessions')
-                + ' sessions with positive provider-reported input. Excluded: ' + count('excludedSessions') + ' sessions.'
-                : 'Cache session distribution not reported by API; measurable subset is unknown.';
-            TokenProvenance.attach(card, tokens, note);
         }
 
         function setKpiValue(label, value, tokens) {
@@ -995,7 +1067,7 @@
                 if (!labelEl || labelEl.textContent.trim() !== label) continue;
                 var valueEl = cards[i].querySelector('.metric-card__value');
                 if (valueEl) valueEl.textContent = value;
-                if (tokens && label !== 'Cache Read Ratio') TokenProvenance.attach(cards[i], tokens);
+                if (tokens) TokenProvenance.attach(cards[i], tokens);
                 if (tokens && label === 'Total Tokens') {
                     cards[i].querySelectorAll('.metric-card__secondary-row').forEach(function(row) {
                         var secondaryLabel = row.querySelector('.metric-card__secondary-label');
@@ -1004,16 +1076,7 @@
                         if (value && key) value.textContent = TokenProvenance.value(tokens, key, formatTokens);
                     });
                 }
-                if (label === 'Cache Read Ratio' && !TokenProvenance.measuredInput(tokens || {})) {
-                    cards[i].querySelectorAll('.metric-card__secondary-value').forEach(function(value) {
-                        value.textContent = 'N/A';
-                    });
-                    cards[i].querySelectorAll('.metric-card__badge').forEach(function(badge) {
-                        badge.textContent = 'N/A';
-                        badge.removeAttribute('data-kpi-badge-tooltip');
-                        badge.removeAttribute('data-tooltip-def');
-                    });
-                }
+
             }
         }
 
@@ -1178,7 +1241,7 @@
                 });
                 var detail = description;
                 if (label === 'Total Tokens') detail += ' 仅比较四段完整 provider 测量桶；估算/部分/未知不推断涨跌。';
-                if (label === 'Cache Read Ratio') detail += ' 输入三段均实测且分母大于零才可比较；缺测不跳桶回溯。';
+                if (label === 'Cache Read Ratio') detail += ' 该 badge 比较 Cache Health 的相邻趋势桶，与卡片的已测子集加权值独立；输入三段均实测且分母大于零才可比较，缺测不跳桶回溯。';
                 if (label === 'Prompt Activity' || label === 'Failed Tools') detail += ' 仅已观测事件计数，不代表完整源覆盖。';
                 badge.setAttribute('data-kpi-badge-tooltip', label);
                 badge.setAttribute('data-tooltip-def', detail);
@@ -1218,6 +1281,15 @@
             if (el) el.textContent = label + ': ' + (trendLoading(trends[key]) ? 'Loading…' : text);
         }
 
+        function toolFailureRate(row) {
+            return knownNumber(row.failedTools) && knownNumber(row.toolCalls) && row.toolCalls > 0
+                ? row.failedTools / row.toolCalls : null;
+        }
+
+        function formatFailureRate(rate) {
+            return rate == null ? 'N/A' : formatPct(rate * 100);
+        }
+
         function updateAgentContribution(resp) {
             if (!resp || !Array.isArray(resp.rows)) return;
             renderContributionBar('session-share', resp.rows, 'sessionCount', 'sessionShare', formatNumber);
@@ -1228,6 +1300,7 @@
             var tbody = table.querySelector('tbody');
             if (!tbody) return;
             setTableBodyMarkup(tbody, resp.rows.map(function(row) {
+                var failureRate = toolFailureRate(row);
                 return '<tr class="agent-row" data-drilldown>' +
                     '<td data-sort-value="' + escapeHtml(row.label) + '"><a data-drilldown-link class="agent-badge agent-badge--' + escapeHtml(row.agent) +
                     '" href="' + escapeHtml(agentScopeUrl(dashboardScope(row.agent))) + '">' + escapeHtml(row.label) + '</a></td>' +
@@ -1235,7 +1308,8 @@
                     '<td class="numeric token-cell" data-sort-value="' + escapeHtml(row.tokens && row.tokens.total) + '">' + escapeHtml(TokenProvenance.total(row.tokens, formatTokens)) + ' <span class="muted">· ' + formatPct(row.tokenShare) + '</span></td>' +
                     '<td class="numeric" data-sort-value="' + escapeHtml(row.prompts) + '">' + formatNumber(row.prompts) + ' <span class="muted">· ' + formatPct(row.promptShare) + '</span></td>' +
                     '<td class="numeric" data-sort-value="' + escapeHtml(row.projectCount) + '">' + formatNumber(row.projectCount) + '</td>' +
-                    '<td class="numeric" data-sort-value="' + escapeHtml(row.failedTools) + '">' + formatNumber(row.failedTools) + ' failed <span class="muted">· ' + (Number(row.prompts) > 0 ? (Number(row.failedTools || 0) / Number(row.prompts)).toFixed(2) : 'N/A') + ' / prompt</span></td></tr>';
+                    '<td class="numeric" data-sort-value="' + escapeHtml(failureRate) + '">' + formatFailureRate(failureRate) + ' <span class="muted">· '
+                        + formatCount(row.failedTools) + ' failed</span></td></tr>';
             }).join(''));
             Array.from(tbody.rows).forEach(function(tr, index) {
                 TokenProvenance.attach(tr.querySelector('.token-cell'), resp.rows[index].tokens);

@@ -1,5 +1,7 @@
   var sessionDetailState = { diagnosticsParity: null, rounds: [], maxRoundTokens: 0, filterTicket: 0 };
 
+  var providerOutputNote = '服务商输出用量包含已计入的推理，不等于可见正文。';
+
   function setupTokenTooltips() { TokenProvenance.bindTooltips(document); }
   function setupTokenRoundTooltips() { TokenProvenance.bindTooltips(document); }
 
@@ -47,6 +49,7 @@
         if (pending.params.get('execution')) return locateExecution(pending.params.get('execution'), current);
         return jumpRound(pending.root, pending.params.get('round'), {
           current: current,
+          traceStatus: pending.traceStatus,
           subagent: pending.params.get('subagent') || '',
           subagentRound: pending.params.get('subagentround') || pending.params.get('subagent_round') || ''
         });
@@ -98,12 +101,13 @@
             var params = new URLSearchParams(window.location.search || '');
             var root = document.querySelector('[data-trace-page]') || document;
             var status = params.get('trace_status') || 'all';
-            if (status === 'failed' || status === 'low-cache') {
-              setFilter(root, status);
-              if (!params.get('round') && !params.get('execution')) reloadPagedRoundsFilter(status);
+            var traceStatus = status === 'failed' || status === 'low-cache' ? status : '';
+            if (traceStatus) {
+              setFilter(root, traceStatus);
+              if (!params.get('round') && !params.get('execution')) reloadPagedRoundsFilter(traceStatus);
             }
             if (params.get('round') || params.get('execution')) {
-              pendingDeepLink = { root: root, params: params, rounds: sessionDetailState.rounds };
+              pendingDeepLink = { root: root, params: params, traceStatus: traceStatus, rounds: sessionDetailState.rounds };
             }
           }
           if (name === 'diagnostics') document.body.setAttribute('data-session-anomaly-count', String(part.anomalyCount || 0));
@@ -261,7 +265,7 @@
       first.className = 'sd-btn sd-btn--secondary sd-btn--sm';
       first.textContent = '返回首段';
       first.onclick = function () {
-        runReadingNavigation(function () { return reloadPagedRoundsFilter('all'); });
+        runReadingNavigation(function () { return reloadPagedRoundsFilter(sessionDetailState.roundFilter || 'all'); });
       };
       pager.prepend(first);
     }
@@ -432,7 +436,7 @@
       measuredTokenSubline('新输入', metrics.tokens, 'fresh'),
       measuredTokenSubline('缓存读取', metrics.tokens, 'cacheRead'),
       measuredTokenSubline('缓存写入', metrics.tokens, 'cacheWrite'),
-      measuredTokenSubline('输出', metrics.tokens, 'output')
+      measuredTokenSubline('输出用量', metrics.tokens, 'output')
     ]);
     var inputSide = TokenProvenance.inputTotal(metrics.tokens);
     var measuredInput = inputSide != null;
@@ -484,11 +488,11 @@
     var tbody = qs(document, '.trace-table[data-trace-list] tbody');
     if (!tbody || !roundsResponse) return;
     var boundaries = qs(document, '[data-trace-boundaries]');
-    if (boundaries && roundsResponse.modelCallCount != null) {
-      boundaries.textContent = roundsResponse.modelCallCount > 0
-        ? '模型调用（已确认）：' + formatNumber(roundsResponse.modelCallCount)
-        : '模型调用：未确认';
+    if (boundaries && roundsResponse.sessionModelCallCount != null) {
+      boundaries.textContent = '全会话模型调用（已确认）：' + formatNumber(roundsResponse.sessionModelCallCount);
     }
+    setTraceMatchCount(roundsResponse.roundCount ?? roundsResponse.total ?? 0);
+    sessionDetailState.maxRoundTokens = Number(roundsResponse.maxRoundTokens || 0);
     sessionDetailState.roundsEpoch = (sessionDetailState.roundsEpoch || 0) + 1;
     var previousPager = document.querySelector('[data-content-pagination="rounds"]');
     if (previousPager) previousPager.remove();
@@ -517,9 +521,6 @@
       if (sessionDetailState.diagnosticsParity) renderDiagnosticsCards(sessionDetailState.diagnosticsParity);
       return;
     }
-    sessionDetailState.maxRoundTokens = rows.reduce(function (max, round) {
-      return Math.max(max, Number(round && round.tokens && round.tokens.total || 0));
-    }, 0);
     tbody.replaceChildren.apply(tbody, rows.map(function (round) {
       return roundRow(round, sessionDetailState.maxRoundTokens);
     }));
@@ -783,7 +784,7 @@
   }
 
   function contextBudgetHtml(segments) {
-    var labels = { 'Provider Cached Input': '缓存输入', 'Fresh Input': '新输入', 'Cache Write': '缓存写入', Output: '输出' };
+    var labels = { 'Provider Cached Input': '缓存输入', 'Fresh Input': '新输入', 'Cache Write': '缓存写入', Output: '输出用量' };
     var colors = { 'Provider Cached Input': 2, 'Fresh Input': 3, 'Cache Write': 4, Output: 5 };
     var measured = segments.flatMap(function (segment) {
       var partial = segment.precision === 'estimated' || segment.precision === 'mixed' || segment.shareStatus === 'partial';
@@ -862,11 +863,12 @@
     var amount = tokens[key];
     var toneRatio = value !== 'N/A' && Number.isFinite(amount) && Number.isFinite(tokens.total)
       && tokens.total > 0 ? amount / tokens.total * 100 : null;
+    var note = share ? label + ' share: ' + share : TokenProvenance.note(tokens);
     return {
       label: label,
       value: share ? value + ' · ' + share : value,
       valueClass: 'sd-kpi-token-share sd-kpi-token-share--' + tokenShareTone(toneRatio),
-      title: share ? label + ' share: ' + share : TokenProvenance.note(tokens)
+      title: key === 'output' ? [providerOutputNote, note].filter(Boolean).join(' ') : note
     };
   }
 
@@ -882,8 +884,10 @@
     var read = TokenProvenance.share(tokens, 'cacheRead') || 0;
     var write = TokenProvenance.share(tokens, 'cacheWrite') || 0;
     var out = TokenProvenance.share(tokens, 'output') || 0;
-    var scale = maxRoundTokens > 0 ? Math.max(2, Math.min(100, Math.round((total / maxRoundTokens) * 1000) / 10)) : 100;
-    var scaleLabel = '条宽为最大 Round 的 ' + TokenProvenance.percent(scale) + '；各分段占比仍以本轮总量为分母';
+    var scale = maxRoundTokens > 0 ? total / maxRoundTokens * 100 : 0;
+    var scaleLabel = (maxRoundTokens > 0
+      ? '条宽为全会话最大轮次的 ' + TokenProvenance.percent(scale) + '；各分段占比以本轮总量为分母。'
+      : '未记录可用于比较的轮次 Token 总量。') + ' ' + providerOutputNote;
     return '<div class="token-group"><span class="metric-token">' + escapeHtml(TokenProvenance.total(tokens, formatSessionCompact)) + '</span>'
       + '<span class="tokenbar-wrap" tabindex="0" data-token-breakdown="' + escapeHtml(JSON.stringify({ tokens: tokens, scale: scaleLabel })) + '" aria-label="' + escapeHtml(scaleLabel) + '" style="--token-total-width:' + scale + '%;">'
       + '<span class="tokenbar"><span class="tokenbar-seg fresh" style="--segment-width:' + fresh + '%"></span>'

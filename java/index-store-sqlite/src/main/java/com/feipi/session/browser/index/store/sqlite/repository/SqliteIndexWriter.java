@@ -137,6 +137,28 @@ public final class SqliteIndexWriter implements IndexWriterPort {
   }
 
   @Override
+  public void removeIndexedSession(String sessionKey) {
+    if (scanSavepoint == null) {
+      throw new IllegalStateException("Indexed session removal requires an active scan");
+    }
+    try (PreparedStatement artifacts =
+            conn.prepareStatement("DELETE FROM session_artifacts WHERE session_key = ?");
+        PreparedStatement metadata =
+            conn.prepareStatement("DELETE FROM index_metadata WHERE key = ?");
+        PreparedStatement sessions =
+            conn.prepareStatement("DELETE FROM sessions WHERE session_key = ?")) {
+      artifacts.setString(1, sessionKey);
+      metadata.setString(1, CANDIDATE_METADATA_PREFIX + sessionKey);
+      sessions.setString(1, sessionKey);
+      publicationRequired |= artifacts.executeUpdate() > 0;
+      publicationRequired |= metadata.executeUpdate() > 0;
+      publicationRequired |= sessions.executeUpdate() > 0;
+    } catch (SQLException e) {
+      throw new IndexWriteException("Remove indexed session failed", e);
+    }
+  }
+
+  @Override
   public long startScan(double startedAt, String mode) {
     Objects.requireNonNull(mode, "mode 不得为 null");
     if (scanSavepoint != null) throw new IllegalStateException("A scan is already active");
@@ -159,9 +181,27 @@ public final class SqliteIndexWriter implements IndexWriterPort {
 
   @Override
   public void completeScan(long scanLogId, double finishedAt, Map<String, Integer> perSourceCount) {
+    completeScan(scanLogId, finishedAt, perSourceCount, List.of());
+  }
+
+  @Override
+  public void completeScan(
+      long scanLogId,
+      double finishedAt,
+      Map<String, Integer> perSourceCount,
+      List<ScanFailure> quarantined) {
     try {
       flushPendingWrites();
       finishScan(scanLogId, finishedAt, perSourceCount, "success");
+      if (!quarantined.isEmpty()) {
+        try (PreparedStatement statement =
+            conn.prepareStatement("UPDATE scan_log SET failures_json = ? WHERE id = ?")) {
+          statement.setString(
+              1, new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(quarantined));
+          statement.setLong(2, scanLogId);
+          statement.executeUpdate();
+        }
+      }
       boolean hasGeneration;
       try (PreparedStatement statement =
               conn.prepareStatement(
@@ -183,7 +223,7 @@ public final class SqliteIndexWriter implements IndexWriterPort {
       scanSavepoint = null;
       publicationRequired = false;
       conn.setAutoCommit(scanAutoCommit);
-    } catch (SQLException e) {
+    } catch (SQLException | com.fasterxml.jackson.core.JsonProcessingException e) {
       throw new IndexWriteException("Scan publication failed", e);
     }
   }

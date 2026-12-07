@@ -1,6 +1,7 @@
 package com.feipi.session.browser.scan.engine;
 
 import com.feipi.session.browser.index.api.write.IndexWriterPort;
+import com.feipi.session.browser.index.api.write.ScanFailure;
 import com.feipi.session.browser.index.api.write.StoredSessionFingerprint;
 import com.feipi.session.browser.normalization.NormalizationEngine;
 import com.feipi.session.browser.scan.artifact.NormalizedArtifactWriter;
@@ -10,6 +11,7 @@ import com.feipi.session.browser.source.spi.SourceAdapter;
 import com.feipi.session.browser.source.spi.SourceRoot;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -54,7 +56,7 @@ public final class IncrementalScanEngine {
   private static final int FLUSH_INTERVAL = 100;
 
   /** 当前扫描逻辑版本；同发行版重扫以排除只有启动记录的侧聊。 */
-  public static final int CURRENT_SCAN_LOGIC_VERSION = 20;
+  public static final int CURRENT_SCAN_LOGIC_VERSION = 21;
 
   private final NormalizationEngine normalizationEngine;
   private final NormalizedArtifactWriter artifactWriter;
@@ -283,6 +285,7 @@ public final class IncrementalScanEngine {
 
       // 5. 处理各源
       List<ScanIssue> issues = new ArrayList<>();
+      var quarantined = new LinkedHashMap<Path, ScanFailure>();
 
       int[] stateCounts = new int[4]; // 状态计数：新增、变化、未变、可重试
       int successCount = 0;
@@ -426,7 +429,8 @@ public final class IncrementalScanEngine {
                     config,
                     indexWriter,
                     normalizationEngine,
-                    artifactWriter);
+                    artifactWriter,
+                    quarantined);
           }
 
           switch (result.outcome()) {
@@ -437,6 +441,17 @@ public final class IncrementalScanEngine {
               perSourceCountByValue.merge(agentValue, 1, Integer::sum);
             }
             case SKIPPED -> skippedByAgeCount++;
+            case QUARANTINED -> {
+              if (stored != null && !rebuildTriggered) {
+                try {
+                  indexWriter.removeIndexedSession(sessionKey);
+                } catch (RuntimeException e) {
+                  issues.add(
+                      fatal.setupFailure(
+                          ScanIssue.ScanPhase.INDEX_WRITE, "SCAN_QUARANTINE_REMOVE_FAILED", e));
+                }
+              }
+            }
             case ERROR -> {
               errorCount++;
               issues.add(result.issue(sessionKey, agentValue));
@@ -472,6 +487,10 @@ public final class IncrementalScanEngine {
         }
       }
 
+      if (!quarantined.isEmpty() && successCount + stateCounts[2] == 0 && issues.isEmpty()) {
+        issues.add(
+            new ScanIssue("", "codex", ScanIssue.ScanPhase.PARSE, "", "SCAN_NO_VALID_CANDIDATES"));
+      }
       scanFailed = scanFailed || !issues.isEmpty() || errorCount > 0;
 
       // 7. 完成 scan_log
@@ -485,12 +504,17 @@ public final class IncrementalScanEngine {
               endEpoch,
               perSourceCountByValue,
               Math.max(errorCount, issues.size()),
-              ScanDiagnostics.failures(issues));
+              ScanDiagnostics.withQuarantine(issues, List.copyOf(quarantined.values())));
         } else {
           if (config.agentFilter().isEmpty()) {
             indexWriter.saveScanLogicVersion(CURRENT_SCAN_LOGIC_VERSION, clock.instant());
           }
-          indexWriter.completeScan(scanLogIdFinal, endEpoch, perSourceCountByValue);
+          if (quarantined.isEmpty()) {
+            indexWriter.completeScan(scanLogIdFinal, endEpoch, perSourceCountByValue);
+          } else {
+            indexWriter.completeScan(
+                scanLogIdFinal, endEpoch, perSourceCountByValue, List.copyOf(quarantined.values()));
+          }
         }
         scanLogFinalized = true;
       } catch (RuntimeException e) {
@@ -522,7 +546,8 @@ public final class IncrementalScanEngine {
           stateCounts[1], // 变化计数
           stateCounts[0], // 新增计数
           stateCounts[3], // 重试计数
-          rebuildTriggered);
+          rebuildTriggered,
+          quarantined.size());
 
     } catch (CancellationException e) {
       scanLogFinalized = false;

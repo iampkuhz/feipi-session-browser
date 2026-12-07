@@ -209,6 +209,7 @@ final class ScanCommand implements Callable<Integer> {
 
     double elapsed = (System.currentTimeMillis() - startMs) / 1000.0;
     printIncrementalSummary(summary);
+    printQuarantine(summary.quarantinedCount());
     System.out.printf(
         "%nIncremental scan %s in %.1fs%n",
         summary.errorCount() == 0
@@ -230,6 +231,7 @@ final class ScanCommand implements Callable<Integer> {
 
     double elapsed = (System.currentTimeMillis() - startMs) / 1000.0;
     printFullSummary(summary);
+    printQuarantine(summary.quarantinedCount());
     System.out.printf(
         "%nScan %s in %.1fs%n",
         summary.errorCount() == 0
@@ -312,6 +314,13 @@ final class ScanCommand implements Callable<Integer> {
   private static boolean isDatabaseLocked(SQLException e) {
     int primaryCode = e.getErrorCode() & 0xff;
     return primaryCode == 5 || primaryCode == 6; // 主错误码分别表示忙碌和锁定。
+  }
+
+  private static void printQuarantine(int count) {
+    if (count > 0) {
+      System.out.printf(
+          "  quarantined=%d source=codex code=INVALID_UTF8; source files unchanged%n", count);
+    }
   }
 
   /** 打印不含会话键、路径、preview 或原始异常消息的失败摘要。 */

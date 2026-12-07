@@ -44,7 +44,7 @@ Session Detail 先展示会话身份与 Token 用量，再通过唯一的「执�
 - `Fresh` 表示互斥的新输入分段；当 provider 的 Cache Read 是 input token 子集（例如 OpenAI/Codex `cached_input_tokens`）时，Fresh 使用 `input_tokens - cached_input_tokens`，避免 Total 重复计入缓存命中输入。
 - `Cache Read` 表示 provider reported Cache Read input token。
 - `Cache Write` 表示 provider reported cache creation/write input token。
-- `Output` 表示模型可见输出 token，不把隐藏 reasoning token 混入该值。
+- `Output` 使用已归一化的服务商输出用量，不等于可见正文。Codex 的服务商输出包含已计入的推理；有独立上报的推理值时，在对应调用的输出证据中单列，不从总量扣减，也不凭差值推断正文用量。
 - Codex 以带明确响应身份的 `token_usage_record` 作为独立模型调用边界；仅有旧版累计计数时，有正向组件增量且能闭合的 `event_msg.token_count` 可作为边界。镜像或重复计数不增加调用数或 token；证据不足时显示记录分组，不推断真实模型调用。assistant 文本是展示材料，不是计量边界。
 - Codex 重复 `total_token_usage` 累计快照不得创建 round、不得贡献 token；诊断中必须保留 record index、timestamp、累计 total 和 `contribution=0`。
 - 四个二级指标合计必须等于一级值；无法和来源总量对齐时一级值仍显示互斥 component sum，tooltip 说明 component sum、source total、缺失字段、来源和精度。
@@ -123,6 +123,7 @@ Session Detail 先展示会话身份与 Token 用量，再通过唯一的「执�
 - 摘要列占剩余主宽，展示当前轮短摘要：优先可见用户输入，其次工具名称/次数与短操作预览，再回退助手文本。必须解析当前调用的 inline/catalog/sequence 引用，过滤系统上下文及工具结果；不得跨轮借文或嵌入长代码/输出。真正缺失显示 `摘要未记录`。
 - 轮次计数要区分本地归一化记录数、已确认模型调用数及新声明的工具执行数；消费历史工具结果不计为新执行。
 - `Token Cell` 的彩色 tokenbar 宽度必须按当前 session 最大 round token total 归一化，最大 round 为满宽，其他 round 按比例缩短；未占用的轨道使用灰色背景显示与最大 round 的差距。
+- 分页、筛选和深链使用同一已发布的全会话比例尺。轮次筛选单列匹配数，不替换全会话确认模型调用数。
 - 1024px 与 1440px 桌面窗口的 Request 和 Response 分别可点击、可用键盘打开，并与相邻时间列留出间隔；没有原文不伪造入口。多记录分组从展开行按调用查看。
 - 时间列展示本轮来源时间，耗时列展示有记录的本轮耗时。缺测显示 `—`（提示为「未记录」）；不借用会话更新时间、工具发起时间或相邻时间之差。
 - 表头的 Token 排序按 total tokens。

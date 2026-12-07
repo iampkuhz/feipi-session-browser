@@ -115,13 +115,15 @@ public final class DashboardApiResponses {
    * @param lowReadSessions 可计算子集中缓存比例低于 20% 的会话数
    * @param excludedSessions 未参与该统计的会话数
    * @param basis 计量子集口径
+   * @param weightedReadRatio 可测子集的 token 加权缓存读取比率，无样本为 null
    */
   public record CacheReadStatistics(
       long eligibleSessions,
       Double p50SessionRatio,
       long lowReadSessions,
       long excludedSessions,
-      String basis) {}
+      String basis,
+      Double weightedReadRatio) {}
 
   /**
    * 表示 DashboardSummaryResponse 数据。

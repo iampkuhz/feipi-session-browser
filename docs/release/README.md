@@ -12,6 +12,8 @@
 
 先找终端中的 `code=`，不要只看 `errors=`。例如，`SOURCE_ACCESS_DENIED` 指向文件权限，`CODEX_HISTORY_PARENT_CONFLICT` 指向 Codex 继承历史中的父会话标识冲突，`SCAN_JVM_OUT_OF_MEMORY` 表示 JVM 因内存不足中止扫描。按同条日志或摘要中的 `hint` 排查。普通解析诊断有已知行号时才报告行号；JVM 致命错误会额外给出异常类型和有限的代码栈帧。
 
+扫描报告 `quarantined=N source=codex code=INVALID_UTF8` 时，表示本轮发现 N 个无法按 UTF-8 读取的本机 Codex rollout。有效会话可一次性发布，被隔离的文件不会被重写或删除；混合批次成功发布时也不会继续显示已损坏 rollout 的旧索引。能明确归属的附属子 rollout 同样计入隔离数，其活动和用量不会归入仍有效的父会话。若本轮没有任何有效候选，或者出现其他扫描错误，保留之前已发布的数据，不发布本轮结果。修复来源后可用相同索引目录重跑。
+
 如果日志是「Codex 子会话已跳过，父会话继续扫描」，只有父关系校验失败的附属子会话被隔离；不统计该子会话的活动或用量，父会话和其他有效会话仍可发布。日志中的 `event[0]` / `event[1]` 是从零开始的事件序号，不是 JSONL 行号。反馈时提供 Codex 版本、错误码和字段说明即可，无需提供会话正文或字段值。
 
 如需隔离单一来源，先停止占用扫描锁的 `serve`，再用发行包运行例如 `./bin/run scan --agent codex`（源码入口为 `./scripts/session-browser.sh scan --agent codex`）。反馈时附上应用版本、`scanLogId`、`source`、`phase`、`code` 和已有的行号或代码栈帧即可，不必发送原始会话、绝对路径或凭据。初始化阶段尚未建立扫描记录时，`scanLogId` 不可用。

@@ -1,4 +1,4 @@
-"""负责持久化不可覆盖、可复现的 schema v5 Gate 运行证据；不负责结果分类。
+"""负责持久化不可覆盖、可复现的 schema v6 Gate 运行证据；不负责结果分类。
 
 由 CLI 在 Execution 阶段完成后调用。"""
 
@@ -15,6 +15,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from scripts.gates.evidence.plan_codec import compact_plan
 from scripts.gates.planning.change_snapshot import changed_snapshot_paths
 
 if TYPE_CHECKING:
@@ -23,7 +24,8 @@ if TYPE_CHECKING:
     from scripts.gates.execution import GateResult, InvocationResult, StepResult
     from scripts.gates.planning import ChangeSnapshot, CommandInvocation, GatePlan
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
+LEGACY_SCHEMA_VERSION = 5
 _EXECUTION_STATUSES = frozenset({'PASS', 'BLOCKED', 'FAIL'})
 _SECRET_KEY = re.compile(r'(?i)(credential|password|secret|token|api[_-]?key)')
 _SAFE_NAME = re.compile(r'[^A-Za-z0-9._-]+')
@@ -120,8 +122,10 @@ def _plan_payload(plan: GatePlan) -> dict[str, Any]:
     }
 
 
-def _fingerprint(payload: Mapping[str, Any]) -> str:
-    encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
+def plan_fingerprint(payload: Mapping[str, Any]) -> str:
+    """计算已存储计划的内容指纹，不把指纹字段本身纳入计算。"""
+    body = {key: value for key, value in payload.items() if key != 'planFingerprint'}
+    encoded = json.dumps(body, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
     return hashlib.sha256(encoded.encode('utf-8')).hexdigest()
 
 
@@ -139,10 +143,10 @@ def _write_step_logs(
     for gate in gate_results:
         for step in gate.step_results:
             for invocation in step.invocation_results:
-                filename = _safe_log_name(
-                    f'{step_index:02d}-{invocation.gate_name}-'
-                    f'{invocation.recipe_step_name}-{invocation.invocation_id}.log'
-                )
+                label = invocation.gate_name
+                if invocation.recipe_step_name != invocation.gate_name:
+                    label += f'-{invocation.recipe_step_name}'
+                filename = _safe_log_name(f'{step_index:02d}-{label}') + '.log'
                 path = run_directory / 'logs' / filename
                 log_source = invocation.log_path
                 content = (
@@ -206,7 +210,7 @@ def _step_payload(step: StepResult, log_paths: Mapping[int, str]) -> dict[str, A
 def _gate_payload(
     gate_result: GateResult, log_paths: Mapping[int, str], fallback_rerun: str
 ) -> dict[str, Any]:
-    """把单个 GateResult 转成稳定的 schema v5 证据结构。"""
+    """保存 Gate 的类型化执行结果与原有重跑命令。"""
     return {
         'gate': gate_result.gate_name,
         'status': gate_result.status.value,
@@ -290,7 +294,7 @@ def store_run_receipt(
     input_error: str = '',
     input_error_paths: tuple[str, ...] = (),
 ) -> RunReceipt:
-    """新建一次 schema v5 run；同名 run 永不覆盖。"""
+    """新建一次 schema v6 run；同名 run 永不覆盖。"""
 
     results = tuple(gate_results)
     started = started_at or _utc_now()
@@ -305,9 +309,9 @@ def store_run_receipt(
     run_directory.mkdir()
     (run_directory / 'logs').mkdir()
 
-    plan_payload = _plan_payload(plan)
-    plan_fingerprint = _fingerprint(plan_payload)
-    plan_payload['planFingerprint'] = plan_fingerprint
+    plan_payload = compact_plan(_plan_payload(plan))
+    fingerprint = plan_fingerprint(plan_payload)
+    plan_payload['planFingerprint'] = fingerprint
     canonical_rerun = _canonical_rerun(plan)
     log_paths_by_step, log_paths = _write_step_logs(run_directory, results)
     log_paths.extend(_write_additional_logs(run_directory, additional_logs or {}))
@@ -363,12 +367,10 @@ def store_run_receipt(
         'startedAt': started,
         'finishedAt': finished,
         'durationMs': duration_ms,
-        'planFingerprint': plan_fingerprint,
-        'snapshot': _snapshot_payload(plan),
-        'selector': plan_payload['selector'],
-        'matches': plan_payload['matches'],
-        'notTriggered': plan_payload['notTriggered'],
-        'commandInvocations': plan_payload['commandInvocations'],
+        'planFingerprint': fingerprint,
+        'snapshot': {
+            key: value for key, value in plan_payload['snapshot'].items() if key != 'files'
+        },
         'processCount': plan.process_count,
         'gateResults': gate_payloads,
         'canonicalRerun': canonical_rerun,
@@ -393,7 +395,7 @@ def store_run_receipt(
         started_at=started,
         finished_at=finished,
         duration_ms=duration_ms,
-        plan_fingerprint=plan_fingerprint,
+        plan_fingerprint=fingerprint,
         run_directory=run_directory,
         plan_path=plan_path,
         summary_path=summary_path,

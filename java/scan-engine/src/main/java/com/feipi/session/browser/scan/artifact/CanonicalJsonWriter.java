@@ -156,8 +156,10 @@ public final class CanonicalJsonWriter {
   }
 
   /** 逐个领域对象写入输出流，不将完整内容单元或文件预先编码为字节数组。 */
-  void writeContent(OutputStream output, NormalizedSessionContent content) throws IOException {
+  ArtifactToolCounts writeContent(OutputStream output, NormalizedSessionContent content)
+      throws IOException {
     var validation = new ContentWriteValidation(content.header());
+    var toolCounts = new ArtifactToolCounts();
     try (var generator = mapper.getFactory().createGenerator(output);
         var cursor = content.openCursor()) {
       generator.writeStartObject();
@@ -186,6 +188,7 @@ public final class CanonicalJsonWriter {
         generator.writeEndArray();
         generator.writeArrayFieldStart("toolExecutions");
         for (var tool : unit.toolExecutions()) {
+          toolCounts.add(tool);
           generator.writeObject(toolExecutionMap(tool));
         }
         generator.writeEndArray();
@@ -206,6 +209,7 @@ public final class CanonicalJsonWriter {
       generator.writeEndArray();
       generator.writeEndObject();
     }
+    return toolCounts;
   }
 
   private static Map<String, Object> toCanonicalMap(NormalizedSessionArtifact artifact) {

@@ -6,9 +6,11 @@ import com.feipi.session.browser.application.imports.ImportedSessionUseCase;
 import com.feipi.session.browser.application.sessiondetail.NormalizedArtifactReader;
 import com.feipi.session.browser.domain.normalized.NormalizedSessionArtifact;
 import com.feipi.session.browser.domain.normalized.NormalizedSessionContent;
+import com.feipi.session.browser.domain.normalized.ToolOutcomeCounts;
 import com.feipi.session.browser.index.store.sqlite.connection.ConnectionFactory;
 import com.feipi.session.browser.index.store.sqlite.connection.IndexConnection;
 import com.feipi.session.browser.index.store.sqlite.loader.NormalizedArtifactLoader;
+import com.feipi.session.browser.index.store.sqlite.loader.ToolOutcomeMetadata;
 import com.feipi.session.browser.index.store.sqlite.repository.SqliteAggregateQueryRepository;
 import com.feipi.session.browser.index.store.sqlite.repository.SqliteIndexWriter;
 import com.feipi.session.browser.index.store.sqlite.repository.SqliteSessionDetailRepository;
@@ -35,7 +37,9 @@ import java.nio.file.Path;
 import java.sql.Connection;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.function.Consumer;
 import org.slf4j.Logger;
@@ -130,7 +134,7 @@ public final class ServerLifecycle {
 
       // 阶段 2：创建 query composition root
       indexConnection = IndexConnection.withDefaults(jdbcConnection, jdbcUrl);
-      QueryCompositionRoot queryRoot = createQueryCompositionRoot(indexConnection);
+      QueryCompositionRoot queryRoot = createQueryCompositionRoot(indexConnection, artifactDir);
       LOG.info("查询引擎就绪");
 
       // 阶段 3：创建并绑定 Web 服务器（先于扫描，确保尽快可访问）
@@ -226,7 +230,8 @@ public final class ServerLifecycle {
   // ===== 私有方法 =====
 
   /** 使用具体 SQLite 适配器装配 application 查询用例。 */
-  private static QueryCompositionRoot createQueryCompositionRoot(IndexConnection indexConnection) {
+  private static QueryCompositionRoot createQueryCompositionRoot(
+      IndexConnection indexConnection, Path artifactDir) {
     SqliteSessionQueryRepository sessionRepository =
         new SqliteSessionQueryRepository(indexConnection);
     SqliteAggregateQueryRepository aggregateRepository =
@@ -246,6 +251,12 @@ public final class ServerLifecycle {
           @Override
           public NormalizedSessionContent open(Path path) throws IOException {
             return NormalizedArtifactLoader.open(path);
+          }
+
+          @Override
+          public Optional<Map<String, ToolOutcomeCounts>> toolOutcomes(Path path, long expectedSize)
+              throws IOException {
+            return ToolOutcomeMetadata.read(artifactDir, path, expectedSize);
           }
         },
         IndexSchema.CURRENT_VERSION.version(),

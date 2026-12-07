@@ -98,8 +98,8 @@ class DashboardResourceApiTest {
   }
 
   @Test
-  @DisplayName("输入来源未知时 Dashboard SSR 不显示精确 cache ratio 变化")
-  void unknownInputDoesNotInventCacheRatioDelta() throws Exception {
+  @DisplayName("输入混合时 SSR 和 API 仍显示可测子集的加权 cache ratio，且有独立中位数")
+  void mixedInputKeepsMeasuredCacheSubset() throws Exception {
     try (var statement = indexConnection.writerConnection().createStatement()) {
       assertThat(
               statement.executeUpdate(
@@ -113,7 +113,30 @@ class DashboardResourceApiTest {
           var response = client.get("/dashboard");
           assertThat(response.code()).isEqualTo(200);
           assertThat(response.body().string())
-              .containsPattern("(?s)data-kpi-badge-tooltip=\"Cache Read Ratio\"[^>]*>N/A</span>");
+              .containsPattern("(?s)data-kpi-badge-tooltip=\"Cache Read Ratio\"[^>]*>N/A</span>")
+              .contains("36.00%", "2 / 3", "38.3%", "42.9%");
+
+          var summary = client.get("/api/dashboard/summary");
+          assertThat(summary.code()).isEqualTo(200);
+          JsonNode body = MAPPER.readTree(summary.body().string());
+          assertThat(body.at("/cacheReadRatio/value").asDouble())
+              .isCloseTo(900.0 / 3100.0, EPSILON);
+          assertThat(body.at("/cacheReadRatio/reason").asText())
+              .isEqualTo("partial_token_measurement");
+          JsonNode subset = body.get("cacheReadStatistics");
+          assertThat(subset.get("weightedReadRatio").asDouble()).isCloseTo(900.0 / 2500.0, EPSILON);
+          assertThat(subset.get("p50SessionRatio").asDouble())
+              .isCloseTo((400.0 / 1500.0 + 0.5) / 2.0, EPSILON);
+          assertThat(subset.get("eligibleSessions").asLong()).isEqualTo(2);
+          assertThat(subset.get("excludedSessions").asLong()).isEqualTo(1);
+
+          var codex = client.get("/api/dashboard/summary?agent=codex");
+          assertThat(codex.code()).isEqualTo(200);
+          JsonNode emptySubset = MAPPER.readTree(codex.body().string()).get("cacheReadStatistics");
+          assertThat(emptySubset.path("weightedReadRatio").isNumber()).isFalse();
+          assertThat(emptySubset.path("p50SessionRatio").isNumber()).isFalse();
+          assertThat(emptySubset.get("eligibleSessions").asLong()).isZero();
+          assertThat(emptySubset.get("excludedSessions").asLong()).isEqualTo(1);
         });
   }
 

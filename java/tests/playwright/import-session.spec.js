@@ -452,6 +452,17 @@ for (const sample of [
     expect(result.source).toBe(sample.source);
     await expect(page.locator('[aria-label="Total Tokens"] .sd-kpi__value')).toHaveText(sample.tokens);
     await expect(page.locator('[data-import-scope]')).toHaveText(/仅分析此文件，不计入个人统计。/);
+    const confirmedCalls = sample.source === 'codex' ? 1 : 0;
+    const confirmed = page.locator('[data-trace-boundaries]');
+    const matches = page.locator('[data-trace-matches]');
+    await expect(confirmed).toHaveText('全会话模型调用（已确认）：' + confirmedCalls);
+    await expect(matches).toHaveText('当前匹配轮次：1');
+    await expect(page.locator('[data-trace-round-row] .tokenbar-wrap')).toHaveCSS('--token-total-width', '100%');
+    await page.locator('[data-action="status-failed"]').click();
+    await expect(matches).toHaveText('当前匹配轮次：0');
+    await expect(confirmed).toHaveText('全会话模型调用（已确认）：' + confirmedCalls);
+    await page.locator('[data-action="status-all"]').click();
+    await expect(matches).toHaveText('当前匹配轮次：1');
     await expandFirstRound(page);
     await expect(page.locator('[data-import-scope]')).toBeVisible();
     const tool = page.locator('[data-tool-call-id="synthetic-tool"]');
