@@ -4,7 +4,7 @@
 
 - 所有页面使用统一 app shell：Sidebar、Topbar、Main、Content、Footer 结构稳定。
 - Sidebar 主导航包含 Dashboard、Sessions、Projects、导入分析，并高亮当前页面。导入分析与前三者的个人数据范围隔离，不将导入记录列入个人统计。
-- 单 agent 深度信息通过 Dashboard agent scope selector 展示；Agent Detail 不作为目标页面。
+- Dashboard 提供单 Agent 调查范围，具体记录在 Sessions 和 Session Detail。
 - Token Glossary 是辅助 reference 入口，不作为核心业务主导航。
 - Topbar 展示面包屑和必要操作，不承载长说明文案。
 - Footer 保留只读、本地运行语义；不出现营销式文案。
@@ -117,7 +117,7 @@
 
 ### Token Measurement Provenance
 
-- Dashboard、Sessions、Projects、Project Detail、Session Detail 共用 API `tokens.provenance`，四段状态独立于数值；不按 agent 名称、非零值或 session 总量推断 round/call 精度。
+- Sessions、Projects、Project Detail、Session Detail 共用 API `tokens.provenance`，四段状态独立于数值；不按 agent 名称、非零值或 session 总量推断 round/call 精度。
 - `provider_reported` 显示上报值；`estimated` 数值带 `≈`，有估算依据时可展开查看；`unavailable` 显示 `Not reported`；缺 provenance 或 `unknown` 不重复添加来源徽标（非零 observed 值可保留，零显示 `N/A`）。
 - 不同分段精度不在每个值旁重复添加 Partial 或 Unknown 标签。保留有用的估算、未上报依据和按需分段；覆盖数可重叠，不能相加当作总会话数。
 - Cache Read Ratio 仅在全部输入段为 `provider_reported` 且分母大于 0 时显示精确百分比；其余显示 `N/A` 或未上报说明，不补 0% 折线、不触发低缓存信号。
@@ -187,5 +187,5 @@
 ### Token Breakdown 共享弹框（TASK-57）
 
 - `TokenProvenance.breakdown` 统一四段 + Total 的色标/类型、数量/来源、占比三列；来源显示中文，长标签完整换行、不做省略截断。`bindTooltips` / Token Cell 复用同一 viewport popover，支持鼠标悬停、点击、键盘聚焦及 Escape 关闭。
-- 不统一错误分母：分段相对当前总量（含 Output）；Dashboard 总量相对窗口的比例单独注明；缓存比率只用服务商完整上报输入，不含 Output。Partial/Estimated/Unknown/未上报保留区分，不从非零数值推断精确来源。
+- 不统一错误分母：分段相对当前总量（含 Output）；缓存比率只用服务商完整上报输入，不含 Output。Partial/Estimated/Unknown/未上报保留区分，不从非零数值推断精确来源。
 - Context Budget 自有分类与纳入标记，不套四段构成；仅明确纳入且有可用 share 的分类进入条形，Tool Results 本地估算在外。

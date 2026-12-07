@@ -197,8 +197,7 @@ class WebPerformanceContractTest {
             long start = System.currentTimeMillis();
             var response = client.get("/dashboard");
             long elapsed = System.currentTimeMillis() - start;
-            // Dashboard 可能返回 200 或 500（取决于 DashboardUseCase 兼容性）
-            assertThat(response.code()).as("Dashboard 响应状态").isIn(200, 500);
+            assertThat(response.code()).as("Dashboard 响应状态").isEqualTo(200);
             assertThat(elapsed).as("Dashboard 在 100 会话下响应时间").isLessThan(10000);
           });
     }
@@ -209,7 +208,7 @@ class WebPerformanceContractTest {
   class StaticAssetContract {
 
     @Test
-    @DisplayName("Dashboard 页面引用 dashboard CSS 和 JS")
+    @DisplayName("Dashboard 页面引用 dashboard CSS")
     void dashboardReferencesAssets() {
       WebCompositionRoot webRoot = createWebRoot();
       JavalinTest.test(
@@ -218,7 +217,6 @@ class WebPerformanceContractTest {
             var response = client.get("/dashboard");
             String body = response.body().string();
             assertThat(body).contains("/static/css/dashboard.css");
-            assertThat(body).contains("/static/js/dashboard.js");
           });
     }
 

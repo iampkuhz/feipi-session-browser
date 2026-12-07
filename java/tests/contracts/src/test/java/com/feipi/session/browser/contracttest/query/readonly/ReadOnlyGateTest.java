@@ -2,7 +2,6 @@ package com.feipi.session.browser.contracttest.query.readonly;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import com.feipi.session.browser.application.DashboardUseCase;
 import com.feipi.session.browser.application.ProjectListUseCase;
 import com.feipi.session.browser.application.SessionListUseCase;
 import com.feipi.session.browser.index.store.sqlite.connection.IndexConnection;
@@ -11,11 +10,9 @@ import com.feipi.session.browser.index.store.sqlite.repository.SqliteAggregateQu
 import com.feipi.session.browser.index.store.sqlite.repository.SqliteSessionQueryRepository;
 import com.feipi.session.browser.index.store.sqlite.schema.IndexSchema;
 import com.feipi.session.browser.index.store.sqlite.tx.ReadTransaction;
-import com.feipi.session.browser.query.api.AgentFilter;
 import com.feipi.session.browser.query.api.PageRequest;
 import com.feipi.session.browser.query.api.ProjectListFilter;
 import com.feipi.session.browser.query.api.SessionListFilter;
-import com.feipi.session.browser.query.api.TrendFilter;
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DriverManager;
@@ -188,19 +185,12 @@ class ReadOnlyGateTest {
       long checksumBefore = getDataChecksum();
 
       SqliteAggregateQueryRepository repo = new SqliteAggregateQueryRepository(ic);
-      repo.dashboardStats(AgentFilter.NONE);
       repo.projectStats("pk1");
       repo.listProjects(ProjectListFilter.defaults());
       repo.countProjects(ProjectListFilter.defaults());
-      repo.tokenBreakdown();
-      repo.modelDistribution();
-      repo.agentDistribution();
+      repo.projectListSummary(ProjectListFilter.defaults());
       repo.topProjectsByTokens(5);
       repo.topProjectsByTools(5);
-      repo.aggregateMetrics();
-      repo.agentEfficiency();
-      repo.trendData(TrendFilter.defaults());
-      repo.activityTrend(TrendFilter.defaults());
 
       assertThat(getRowCount()).as("查询后行数不变").isEqualTo(rowCountBefore);
       assertThat(getDataChecksum()).as("查询后数据校验和不变").isEqualTo(checksumBefore);
@@ -216,14 +206,10 @@ class ReadOnlyGateTest {
       SqliteAggregateQueryRepository aggRepo = new SqliteAggregateQueryRepository(ic);
 
       SessionListUseCase sessionUc = new SessionListUseCase(sqRepo, null, 1);
-      DashboardUseCase dashboardUc = new DashboardUseCase(aggRepo, null, 1);
       ProjectListUseCase projectUc = new ProjectListUseCase(aggRepo, null, 1);
 
       sessionUc.listWithAnomalies(SessionListFilter.defaults());
       sessionUc.count(SessionListFilter.defaults());
-      dashboardUc.stats(AgentFilter.NONE);
-      dashboardUc.tokenBreakdown();
-      dashboardUc.modelDistribution();
       projectUc.list(ProjectListFilter.defaults());
       projectUc.stats("pk1");
 

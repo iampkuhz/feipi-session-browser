@@ -15,7 +15,7 @@
 
 ## 非目标页面
 
-- 目标结构不提供独立 Agents 列表页；agent 汇总和单 agent 深度信息都放到 Dashboard。
+- 目标结构不提供独立 Agents 列表页；Dashboard 的 Agent 范围支持下钻到 Sessions。
 - Sidebar 主导航包含 Dashboard、Sessions、Projects、导入分析；前三者保持个人统计范围，导入分析独立。Glossary 可作为辅助入口但不作为核心业务导航。
 
 ## 使用方式

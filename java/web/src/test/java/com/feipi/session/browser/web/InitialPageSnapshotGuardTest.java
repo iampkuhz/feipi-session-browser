@@ -54,7 +54,8 @@ class InitialPageSnapshotGuardTest {
                     guard.wrapPage(
                         context -> {
                           calls.incrementAndGet();
-                          context.html("<section data-dashboard-kpis>mixed business 123</section>");
+                          context.html(
+                              "<section data-dashboard-bucket>mixed business 123</section>");
                         })));
     JavalinTest.test(
         app,
@@ -65,7 +66,7 @@ class InitialPageSnapshotGuardTest {
           assertThat(response.headers().get(IndexSnapshotGuard.HEADER)).isNull();
           assertThat(response.body().string())
               .contains("index_generation_changed", "重试")
-              .doesNotContain("data-dashboard-kpis", "mixed business", "123");
+              .doesNotContain("data-dashboard-bucket", "mixed business", "123");
           assertThat(calls).hasValue(1);
           assertThat(observations).hasValue(2);
         });

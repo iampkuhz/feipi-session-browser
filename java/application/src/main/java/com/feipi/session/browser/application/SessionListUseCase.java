@@ -115,6 +115,11 @@ public final class SessionListUseCase {
     return repository.countSessions(filter);
   }
 
+  /** 读取多个日期桶与故障范围使用的同口径会话计数。 */
+  public List<Long> countByFilter(List<SessionListFilter> filters) {
+    return repository.countSessionsByFilter(filters);
+  }
+
   /**
    * 过滤后会话列表聚合。
    *

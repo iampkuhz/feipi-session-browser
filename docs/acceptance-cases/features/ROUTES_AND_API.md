@@ -17,7 +17,7 @@
 | ROUTE-API-002 | P0 | data | Payload API 返回 JSON（字段完整、404 处理、不截断） | 访问 payload API 端点 | 返回 JSON 含 raw_payload/size/tool_name 等字段，不存在的 payload 返回 404 | pytest | — | 待补充 |
 | ROUTE-API-003 | P0 | data | Jinja2 安全渲染（XSS 防护） | 在模板中渲染含 `<script>` 标签的用户输入 | 输出被转义为 `&lt;script&gt;`，不执行 JS | pytest | — | `java/web/src/test/java/com/feipi/session/browser/web/template/SafeMarkdownRendererTest.java` |
 | ROUTE-API-004 | P0 | data | 模板环境配置（自定义 filter 注册） | 检查 template_env 中注册的 filter | `_relative_to_repo`、`_truncate_path`、`_format_compact_token` 等 filter 可用 | pytest | — | `java/web/src/test/java/com/feipi/session/browser/web/template/PebbleEnvironmentTest.java` |
-| ROUTE-API-005 | P1 | data | Dashboard 路由返回有效 HTML | 访问 `/dashboard` | HTTP 200，页面含 `.metric-grid` 和 `.chart-card` | pytest | — | `java/web/src/main/java/com/feipi/session/browser/web/page/DashboardPage.java` |
+| ROUTE-API-005 | P1 | data | Dashboard 路由返回有效 HTML | 访问 `/dashboard` | HTTP 200，页面含 `.chart-card` 和工具失败入口 | JUnit | `javaBuildVerification` | `java/tests/contracts/src/test/java/com/feipi/session/browser/contracttest/web/WebRouteContractTest.java` |
 | ROUTE-API-006 | P1 | data | Sessions 列表路由返回有效 HTML | 访问 `/sessions` | HTTP 200，页面含 `.data-table` 和筛选栏 | pytest | — | 待补充 |
 | ROUTE-API-007 | P1 | data | Projects 路由返回有效 HTML | 访问 `/projects` 和 `/projects/{key}` | HTTP 200，页面含项目列表或详情 | pytest | — | 待补充 |
 | ROUTE-API-009 | P1 | data | Glossary 路由返回有效 HTML | 访问 `/glossary` | HTTP 200，页面含术语表 | pytest | — | 待补充 |

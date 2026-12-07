@@ -28,6 +28,11 @@ public interface SessionQueryPort {
   /** 统计匹配给定过滤条件的 session 数量。 */
   long countSessions(SessionListFilter filter);
 
+  /** 按输入顺序统计多个 Sessions 选择范围。 */
+  default List<Long> countSessionsByFilter(List<SessionListFilter> filters) {
+    return filters.stream().map(this::countSessions).toList();
+  }
+
   /** 返回给定过滤条件下的完整列表摘要总量。 */
   SessionListSummary listSummary(SessionListFilter filter);
 

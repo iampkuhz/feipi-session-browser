@@ -45,7 +45,7 @@ Token Glossary 是轻量术语说明页，解释 token 口径、派生指标、p
 
 - 固定覆盖 `Cache Read Ratio`、`Cache Write Ratio`、`Output/Input Ratio`、`Tools / Round`、`Tokens / Round`、`Tokens / Minute`、`Failed / Session`、`Tool Failure Rate`。后两项分母分别为会话数和已观测的工具调用数。
 - 每个公式必须与产品聚合口径一致。
-- Interpretation 必须用中文说明该指标在 Dashboard、Sessions、Session Detail 中的使用位置。
+- Interpretation 必须用中文说明该指标的用途或所在的实际页面。
 - 示例行固定包含 `Cache Read Ratio`、`Cache Read / Input-side Component Total`、`cache reuse health`。
 
 ### Provider Field Mapping
@@ -59,8 +59,8 @@ Token Glossary 是轻量术语说明页，解释 token 口径、派生指标、p
 ### Round Signals
 
 - 固定覆盖 `round`、`step`、`batch`、`tool`、`subagent`、`failure`。
-- `Used In` 固定列出使用页面和组件，例如 `Session Detail Trace`、`Dashboard Failure Signals`。
-- 示例行固定包含 `failure`、`failed tool result, attribution error`、`Session Detail Trace / Dashboard Failure Signals`。
+- `Used In` 固定列出使用页面和组件，例如 `Session Detail Trace`、`Dashboard 已观察的工具失败`。
+- 示例行固定包含 `failure`、`failed tool result, attribution error`、`Session Detail Trace / Dashboard 已观察的工具失败`。
 
 ## 交互逻辑
 

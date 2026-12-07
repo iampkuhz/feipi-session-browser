@@ -111,7 +111,7 @@ class ImportedSessionApiTest {
     JavalinTest.test(
         web.app(),
         (app, client) -> {
-          String before = client.get("/api/dashboard/summary").body().string();
+          String before = client.get("/api/projects/summary").body().string();
           for (String suffix :
               new String[] {"meta", "metrics", "diagnostics", "rounds", "payloads"}) {
             var response = client.get(BASE + "/" + suffix);
@@ -164,7 +164,7 @@ class ImportedSessionApiTest {
           assertThat(client.delete(BASE).code()).isEqualTo(404);
           assertThat(client.get("/api/sessions/claude_code/s-alpha-001/meta").code())
               .isEqualTo(200);
-          assertThat(client.get("/api/dashboard/summary").body().string()).isEqualTo(before);
+          assertThat(client.get("/api/projects/summary").body().string()).isEqualTo(before);
         });
     web.closeImports();
     assertThat(port.closed).isEqualTo(1);
@@ -278,7 +278,9 @@ class ImportedSessionApiTest {
                           "{}",
                           "codex",
                           null,
-                          "--fixture\r\nContent-Disposition: form-data; name=\"path\"\r\n\r\n/synthetic/local.jsonl\r\n")
+                          "--fixture\r\n"
+                              + "Content-Disposition: form-data; name=\"path\"\r\n\r\n"
+                              + "/synthetic/local.jsonl\r\n")
                       .statusCode())
               .isEqualTo(400);
           assertThat(client.post("/api/imports", "{\"path\":\"/synthetic/local.jsonl\"}").code())
@@ -408,8 +410,9 @@ class ImportedSessionApiTest {
             + source
             + "\r\n"
             + extra
-            + "--fixture\r\nContent-Disposition: form-data; name=\"file\"; filename=\"shared.jsonl\""
-            + "\r\nContent-Type: application/json\r\n\r\n"
+            + "--fixture\r\n"
+            + "Content-Disposition: form-data; name=\"file\"; filename=\"shared.jsonl\"\r\n"
+            + "Content-Type: application/json\r\n\r\n"
             + contents
             + "\r\n--fixture--\r\n";
     var request =

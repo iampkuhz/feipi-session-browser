@@ -192,7 +192,7 @@
                 <td><span class="badge badge-primary">Total Tokens</span></td>
                 <td class="text-sm">输入侧组件合计加归一化输出用量。</td>
                 <td class="mono text-xs"><code>Fresh + Cache Read + Cache Write + Output</code></td>
-                <td class="text-sm">用于 Dashboard、Sessions、Project Detail 和 Session Detail 的 token 单元格。</td>
+                <td class="text-sm">用于 Sessions、Project Detail 和 Session Detail 的 token 单元格。</td>
             </tr>
         </tbody>
     </table>
@@ -218,17 +218,17 @@
             <tr data-glossary-term>
                 <td><span class="badge badge-primary">Cache Read Ratio</span></td>
                 <td class="mono text-xs"><code>Cache Read / Input-side Component Total</code></td>
-                <td class="text-sm">衡量 cache reuse health；用于 Dashboard token 图表、Sessions token 单元格和 Session Detail KPI。</td>
+                <td class="text-sm">衡量 cache reuse health；用于 Sessions token 单元格和 Session Detail KPI。</td>
             </tr>
             <tr data-glossary-term>
                 <td><span class="badge badge-primary">Cache Write Ratio</span></td>
                 <td class="mono text-xs"><code>Cache Write / Input-side Component Total</code></td>
-                <td class="text-sm">展示 prompt cache 写入活跃度，用于 Dashboard 和 Session Detail token 诊断。</td>
+                <td class="text-sm">展示 prompt cache 写入活跃度，用于 Session Detail token 诊断。</td>
             </tr>
             <tr data-glossary-term>
                 <td><span class="badge badge-primary">Output/Input Ratio</span></td>
                 <td class="mono text-xs"><code>Output / Input-side Component Total</code></td>
-                <td class="text-sm">突出输出密度，用于 Dashboard 图表和 Session Detail payload 分析。</td>
+                <td class="text-sm">突出输出密度，用于 Session Detail payload 分析。</td>
             </tr>
             <tr data-glossary-term>
                 <td><span class="badge badge-primary">Tools / Round</span></td>
@@ -243,17 +243,17 @@
             <tr data-glossary-term>
                 <td><span class="badge badge-primary">Tokens / Minute</span></td>
                 <td class="mono text-xs"><code>Total Tokens / (duration_minutes)</code></td>
-                <td class="text-sm">用于 Dashboard 吞吐图表和 Sessions 时长对比。</td>
+                <td class="text-sm">按会话计量和时长推导。</td>
             </tr>
             <tr data-glossary-term>
                 <td><span class="badge badge-primary">Failed / Session</span></td>
                 <td class="mono text-xs"><code>failed_tool_count / sessions</code></td>
-                <td class="text-sm">每个会话的外层工具失败数，用于 Dashboard 的会话分组比较，不是失败率。</td>
+                <td class="text-sm">按会话数量计算外层工具失败数的平均值。</td>
             </tr>
             <tr data-glossary-term>
                 <td><span class="badge badge-primary">Tool Failure Rate</span></td>
                 <td class="mono text-xs"><code>failed_tool_count / tool_calls</code></td>
-                <td class="text-sm">Dashboard 使用已观测的工具调用数作分母；没有有效分母时显示不可用。</td>
+                <td class="text-sm">使用已观测的工具调用数作分母。没有有效分母时显示不可用。</td>
             </tr>
         </tbody>
     </table>
@@ -328,7 +328,7 @@
     <div class="section-head">
         <h2 class="section-title">Round Signals</h2>
     </div>
-    <p class="section-desc">Round 级信号说明 Session Detail Trace 和 Dashboard failure 摘要会高亮什么。</p>
+    <p class="section-desc">解释 Session Detail Trace 的轮次信号。</p>
 
     <div class="table-wrap">
     <table class="data-table glossary-table" data-table-enhanced>
@@ -358,7 +358,7 @@
             <tr data-glossary-term>
                 <td><span class="signal-badge signal-warning">tool</span></td>
                 <td class="text-sm">工具调用次数、耗时、结果和失败状态。</td>
-                <td class="text-sm">Session Detail Trace / Dashboard Tool Hotspots</td>
+                <td class="text-sm">Session Detail Trace / Project Detail Tool Hotspots</td>
             </tr>
             <tr data-glossary-term>
                 <td><span class="signal-badge signal-info">subagent</span></td>
@@ -368,7 +368,7 @@
             <tr data-glossary-term>
                 <td><span class="signal-badge signal-warning">failure</span></td>
                 <td class="text-sm">外层工具失败；Session Detail 的 Failed 筛选还可定位已关联的子命令异常。</td>
-                <td class="text-sm">Session Detail Trace / Dashboard Failure Signals</td>
+                <td class="text-sm">Session Detail Trace / Dashboard 已观察的工具失败</td>
             </tr>
         </tbody>
     </table>

@@ -30,9 +30,7 @@ import org.junit.jupiter.api.io.TempDir;
  *
  * <ul>
  *   <li>listSessions + anomalies 是一次 list + 一次 count，异常检测在 Java 内存中完成。
- *   <li>dashboardStats 是单次聚合 SELECT。
  *   <li>listProjects 是一次分页查询 + 一次 count 查询。
- *   <li>agentEfficiency 是两次查询（主查询 + P95 数据收集），不是 per-group 查询。
  * </ul>
  */
 @DisplayName("QA-080: N+1 检测门禁 — 无逐行查询")
@@ -178,83 +176,6 @@ class NPlus1GateTest {
   }
 
   @Nested
-  @DisplayName("Dashboard 查询无 N+1")
-  class DashboardQueryNoNPlus1 {
-
-    @Test
-    @DisplayName("dashboardStats 是单次聚合，不逐 agent 查询")
-    void dashboardStatsSingleAggregate() throws Exception {
-      SqliteAggregateQueryRepository repo = new SqliteAggregateQueryRepository(ic);
-
-      // dashboardStats 应返回所有 agent 的聚合结果
-      var stats = repo.dashboardStats(AgentFilter.NONE);
-
-      // 验证：claude + codex + qoder 之和 = total
-      assertThat(stats.claudeSessions() + stats.codexSessions() + stats.qoderSessions())
-          .as("agent 分项之和应等于 total_sessions")
-          .isEqualTo(stats.totalSessions());
-
-      // 如果是 N+1（逐 agent 查询），每个 agent 需要单独查询。
-      // 但实际实现使用 SQL CASE WHEN 在单次 SELECT 中完成所有 agent 统计。
-      // 10 条 fixture 中：claude_code 7 条，codex 3 条
-      assertThat(stats.claudeSessions()).isEqualTo(7);
-      assertThat(stats.codexSessions()).isEqualTo(3);
-      assertThat(stats.qoderSessions()).isZero();
-    }
-
-    @Test
-    @DisplayName("tokenBreakdown 是单次全表聚合")
-    void tokenBreakdownSingleAggregate() throws Exception {
-      SqliteAggregateQueryRepository repo = new SqliteAggregateQueryRepository(ic);
-
-      var breakdown = repo.tokenBreakdown();
-
-      // 验证：所有 token 分项应等于手工计算的 fixture 总和
-      // fixture：10 条会话，token = i * 10000（i 从 1 到 10）
-      // token 总量 = 10000 + 20000 + ... + 100000 = 550000
-      // 非缓存输入 = 总量/2 = 275000
-      // 缓存读取 = 总量/4 = 137500
-      // 缓存写入 = 总量/8 = 68750
-      // 输出 token = 总量/2 = 275000
-      assertThat(
-              breakdown.totalFreshInput()
-                  + breakdown.totalCacheRead()
-                  + breakdown.totalCacheWrite()
-                  + breakdown.totalOutput())
-          .as("token 分项之和应等于总量")
-          .isEqualTo(
-              breakdown.totalFreshInput()
-                  + breakdown.totalCacheRead()
-                  + breakdown.totalCacheWrite()
-                  + breakdown.totalOutput());
-
-      // 全表聚合应是单次 SQL，验证结果非空
-      assertThat(breakdown.totalToolCalls()).isGreaterThan(0);
-    }
-
-    @Test
-    @DisplayName("agentEfficiency 不产生 per-group 查询")
-    void agentEfficiencyNoPerGroupQuery() throws Exception {
-      SqliteAggregateQueryRepository repo = new SqliteAggregateQueryRepository(ic);
-
-      var efficiency = repo.agentEfficiency();
-
-      // 验证：结果按 session_count DESC 排序
-      for (int i = 1; i < efficiency.size(); i++) {
-        assertThat(efficiency.get(i - 1).sessionCount())
-            .as("效率行应按 session_count DESC 排序")
-            .isGreaterThanOrEqualTo(efficiency.get(i).sessionCount());
-      }
-
-      // 实现使用 2 次 SQL（主查询 + P95 时长收集），不是 per-group 查询。
-      // 如果有 N+1，每个 agent+model 组合会单独查询 P95。
-      // 实际 4 种组合但只执行 2 次 SQL，不是逐组查询。
-      // 但结果是 2 次 SQL，不是 4 次。
-      assertThat(efficiency).isNotEmpty();
-    }
-  }
-
-  @Nested
   @DisplayName("项目查询无 N+1")
   class ProjectQueryNoNPlus1 {
 
@@ -320,44 +241,6 @@ class NPlus1GateTest {
             .as("应按 total_tokens DESC 排序")
             .isGreaterThanOrEqualTo(top.get(i).totalTokens());
       }
-    }
-  }
-
-  @Nested
-  @DisplayName("分布查询无 N+1")
-  class DistributionQueryNoNPlus1 {
-
-    @Test
-    @DisplayName("modelDistribution 单次 GROUP BY 查询")
-    void modelDistributionSingleQuery() throws Exception {
-      SqliteAggregateQueryRepository repo = new SqliteAggregateQueryRepository(ic);
-
-      var dist = repo.modelDistribution();
-
-      // 应返回 2 个模型：claude-3-opus 和 claude-3-sonnet
-      assertThat(dist).hasSize(2);
-
-      // 按计数降序（LinkedHashMap 保持插入顺序）
-      var first = dist.entrySet().iterator().next();
-      // claude-3-opus 出现在 i=1,3,5,7,9 = 5 次
-      // claude-3-sonnet 出现在 i=2,4,6,8,10 = 5 次
-      // 计数相同，顺序取决于 SQL 结果
-      assertThat(first.getValue()).isEqualTo(5);
-    }
-
-    @Test
-    @DisplayName("agentDistribution 单次 GROUP BY 查询")
-    void agentDistributionSingleQuery() throws Exception {
-      SqliteAggregateQueryRepository repo = new SqliteAggregateQueryRepository(ic);
-
-      var dist = repo.agentDistribution();
-
-      // 应返回 2 个 agent
-      assertThat(dist).hasSize(2);
-      // claude_code：第 1/2/4/5/7/8/10 条，共 7 次
-      // codex：第 3/6/9 条，共 3 次
-      assertThat(dist.get("claude_code")).isEqualTo(7);
-      assertThat(dist.get("codex")).isEqualTo(3);
     }
   }
 }

@@ -72,10 +72,6 @@ class RuntimeAccessLogTest {
     @Test
     @DisplayName("API 路由返回安全分类，不暴露参数")
     void apiRoutesReturnSafeCategories() {
-      assertThat(RuntimeAccessLog.classifyRoute("/api/dashboard/summary"))
-          .isEqualTo("api:/api/dashboard/summary");
-      assertThat(RuntimeAccessLog.classifyRoute("/api/dashboard/trends/sessions"))
-          .isEqualTo("api:/api/dashboard/trends/{metric}");
       assertThat(RuntimeAccessLog.classifyRoute("/api/sessions/rows"))
           .isEqualTo("api:/api/sessions/rows");
       assertThat(RuntimeAccessLog.classifyRoute("/api/sessions/codex/abc123/meta"))

@@ -1,14 +1,12 @@
 package com.feipi.session.browser.index.store.sqlite.repository;
 
 import com.feipi.session.browser.index.api.IndexQueryException;
-import com.feipi.session.browser.index.api.query.AgentInspectionCandidate;
 import com.feipi.session.browser.index.api.query.SessionArtifactRecord;
 import com.feipi.session.browser.index.api.query.SessionDetailPort;
 import com.feipi.session.browser.index.api.query.SessionRecord;
 import com.feipi.session.browser.index.store.sqlite.mapper.ArtifactRowMapper;
 import com.feipi.session.browser.index.store.sqlite.row.SessionArtifactRow;
 import com.feipi.session.browser.index.store.sqlite.tx.ReadTransaction;
-import com.feipi.session.browser.query.api.AgentFilter;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -136,42 +134,6 @@ public final class SqliteSessionDetailRepository implements SessionDetailPort {
     return execute(
         "find normalized artifact",
         () -> findNormalizedArtifactSql(sessionKey).map(row -> (SessionArtifactRecord) row));
-  }
-
-  @Override
-  public List<AgentInspectionCandidate> agentInspectionCandidates(AgentFilter agent) {
-    if (agent.isUnfiltered()) throw new IllegalArgumentException("agent is required");
-    return execute("agent inspection", () -> agentInspectionSql(agent));
-  }
-
-  private List<AgentInspectionCandidate> agentInspectionSql(AgentFilter agent) throws SQLException {
-    String sql =
-        """
-        SELECT s.session_id, s.tool_call_count, s.failed_tool_count, s.content_measured,
-               a.path, a.size_bytes
-        FROM sessions s LEFT JOIN session_artifacts a
-          ON a.session_key = s.session_key AND a.artifact_type = 'normalized'
-        WHERE s.agent = ?
-        ORDER BY julianday(s.ended_at) DESC, s.session_key
-        """;
-    var result = new ArrayList<AgentInspectionCandidate>();
-    try (var tx = sessionQueryRepository.indexConnection().readTransaction();
-        var statement = tx.connection().prepareStatement(sql)) {
-      statement.setString(1, agent.agent());
-      try (var rows = statement.executeQuery()) {
-        while (rows.next()) {
-          result.add(
-              new AgentInspectionCandidate(
-                  rows.getString(1),
-                  rows.getLong(2),
-                  rows.getLong(3),
-                  rows.getBoolean(4),
-                  rows.getString(5),
-                  rows.getLong(6)));
-        }
-      }
-    }
-    return List.copyOf(result);
   }
 
   private Optional<SessionArtifactRow> findNormalizedArtifactSql(String sessionKey)

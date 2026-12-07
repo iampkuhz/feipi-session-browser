@@ -290,25 +290,6 @@
     var existing = host.querySelector('[data-token-provenance]');
     var rows = evidence(tokens);
     var message = rows.length;
-    if (element.classList.contains('hbar-legend__item')) {
-      element.classList.toggle('token-provenance-flow', Boolean(message));
-      if (message) element.setAttribute('data-token-disclosure', '');
-      else element.removeAttribute('data-token-disclosure');
-    }
-    if (element.classList.contains('chart-card')) {
-      [['.chart-card__head', 'token-provenance-group'], ['.chart-card__stats', 'token-provenance-flow']].forEach(function (part) {
-        var child = element.querySelector(part[0]);
-        if (!child) return;
-        child.classList.toggle(part[1], Boolean(message));
-        if (message) child.setAttribute('data-token-disclosure', '');
-        else child.removeAttribute('data-token-disclosure');
-      });
-    }
-    element.querySelectorAll('.metric-card__primary-row').forEach(function (row) {
-      row.classList.toggle('token-provenance-primary', Boolean(message));
-      if (message) row.setAttribute('data-token-disclosure', '');
-      else row.removeAttribute('data-token-disclosure');
-    });
     element.querySelectorAll('.metric-card__value, .sd-kpi__value, .token-total__value, .metric-token').forEach(function (value) {
       value.classList.toggle('token-provenance-value', Boolean(message));
       if (message) value.setAttribute('data-token-measurement', 'partial');

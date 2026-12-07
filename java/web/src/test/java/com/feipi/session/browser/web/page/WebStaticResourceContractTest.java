@@ -9,76 +9,9 @@ import java.util.regex.Pattern;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
-/** Web 模板、样式和脚本中需要长期保留的用户可见契约（T-Dashboard-JS-CSS-Contract）。 */
+/** Web 模板、样式和脚本中需要长期保留的用户可见契约。 */
 @DisplayName("Web static resource contract")
 class WebStaticResourceContractTest {
-
-  /** 验收映射：DASHBOARD-JS-001、DASHBOARD-JS-004。 */
-  @Test
-  @DisplayName("Dashboard 不恢复已经移除的页面职责")
-  void dashboardScriptDoesNotRestoreRetiredResponsibilities() {
-    String javascript = resource("static/js/dashboard.js");
-
-    assertThat(javascript)
-        .doesNotContain(
-            "density-toggle",
-            "settingsDrawer",
-            "settings-drawer",
-            "chart-export",
-            "chart-copy-link",
-            "open-settings",
-            "close-settings",
-            "freshSpikeIndexes",
-            "Fresh Spike",
-            "fresh-spike-marker");
-  }
-
-  /** 验收映射：DASHBOARD-JS-002、DASHBOARD-JS-003。 */
-  @Test
-  @DisplayName("柱图、折线和提示信息保持同一业务语义")
-  void dashboardPromptChartKeepsCoordinateAndTooltipSemantics() {
-    String javascript = resource("static/js/dashboard.js");
-    String linePath = between(javascript, "function linePath", "function isolatedLineMarkers");
-    String missingPointBranch =
-        between(linePath, "if (val == null || !isFinite(val))", "var cmd = open");
-    String promptChart =
-        between(javascript, "function renderPromptChart", "function buildCacheTooltip");
-    String promptTooltip =
-        between(javascript, "function buildPromptTooltip", "function renderSessionChart");
-
-    assertThat(linePath)
-        .contains("var resolveX = xFn || xBandCenterPct;")
-        .contains(
-            "if (val == null || !isFinite(val)) {\n                    open = false;\n                    return;");
-    assertThat(missingPointBranch).contains("open = false;", "return;");
-    assertThat(promptChart)
-        .contains("linePath(data, maxAvg, function(d, i) { return avgValues[i]; }, xBandCenterPct)")
-        .contains("class=\"line-plot line-plot--bar-aligned\"")
-        .contains("class=\"prompt-line-markers\"");
-    assertThat(promptTooltip)
-        .contains("User Prompts (bars)", "Avg Prompts / Session (line)", "Auxiliary")
-        .contains("tooltipLineRow")
-        .doesNotContain("agent.label + ' Prompts'");
-  }
-
-  /** 验收映射：DASHBOARD-JS-005。 */
-  @Test
-  @DisplayName("Cache Health 使用动态坐标轴和折线图例")
-  void dashboardCacheHealthKeepsDynamicLineChart() {
-    String javascript = resource("static/js/dashboard.js");
-    String cacheChart =
-        between(javascript, "function renderCacheHealthChart", "function currentApiParams");
-
-    assertThat(javascript).contains("function cacheAxisDomain", "function yPctRange");
-    assertThat(cacheChart)
-        .contains(
-            "var domain = cacheAxisDomain(data, specs);",
-            "plotGridHtml(domain.ticks, cacheY)",
-            "isolatedLineMarkers(data, valueFn, xBandCenterPct, cacheY, cls)",
-            "class=\"line-plot line-plot--bar-aligned\"",
-            "class=\"chart-legend__line chart-legend__line--")
-        .doesNotContain("class=\"chart-legend__dot chart-legend__dot--");
-  }
 
   /** 验收映射：DASHBOARD-CSS-001。 */
   @Test
@@ -102,108 +35,6 @@ class WebStaticResourceContractTest {
           .as("dashboard.css 不应重新定义共享选择器 %s", selector)
           .isFalse();
     }
-  }
-
-  /**
-   * 这些用例编号对应仪表盘图表的验收要求。本测试集中确认图层定位、提示框锚点和关键样式名称，避免页面调整破坏图表之间的对齐关系：
-   * DASHBOARD-CSS-002、DASHBOARD-CSS-003、DASHBOARD-CSS-004、DASHBOARD-CSS-006、ROUTE-API-005。
-   */
-  @Test
-  @DisplayName("图表层级和 tooltip 锚点稳定")
-  void dashboardCssKeepsChartLayersAligned() {
-    String css = resource("static/css/dashboard.css");
-
-    assertThat(cssBlock(css, ".line-plot--bar-aligned"))
-        .contains(
-            "inset-inline-start: var(--plot-x-padding);",
-            "inset-inline-end: auto;",
-            "width: calc(100% - var(--plot-x-padding) - var(--plot-x-padding));")
-        .doesNotContain("width: auto");
-    assertThat(cssBlock(css, ".bar")).contains("position: relative;");
-    assertThat(cssBlock(css, ".dashboard-tooltip"))
-        .contains("position: absolute;", "z-index: 140;")
-        .doesNotContain("position: fixed;");
-    assertThat(css)
-        .contains(
-            ".tooltip-line-key--prompt-average",
-            ".chart-legend__line--prompt-average",
-            ".plot--cache-health",
-            ".line-isolated-marker.line-series--muted");
-  }
-
-  /** 验收映射：DASHBOARD-CSS-005。 */
-  @Test
-  @DisplayName("汇总、Agent 和粒度选择使用各自颜色")
-  void dashboardCssKeepsColorRolesDistinct() {
-    String css = resource("static/css/dashboard.css");
-
-    assertThat(css)
-        .contains(
-            "--dashboard-average-color: #111827;",
-            "--dashboard-grain-active-color: var(--gray-900);");
-    assertThat(cssBlock(css, ".scope-selector__btn[data-scope=\"all\"].is-active"))
-        .contains("background: var(--dashboard-average-color);");
-    assertThat(cssBlock(css, ".scope-selector__btn[data-scope=\"claude-code\"].is-active"))
-        .contains("background: var(--agent-claude);");
-    assertThat(cssBlock(css, ".scope-selector__btn[data-scope=\"qoder\"].is-active"))
-        .contains("background: var(--agent-qoder);");
-    assertThat(cssBlock(css, ".scope-selector__btn[data-scope=\"codex\"].is-active"))
-        .contains("background: var(--agent-codex);");
-    assertThat(cssBlock(css, ".grain-control__btn.is-active"))
-        .contains("background: var(--dashboard-grain-active-color);")
-        .doesNotContain("var(--brand)", "var(--purple)");
-  }
-
-  /**
-   * 这些用例编号要求仪表盘只展示当前的信息结构。本测试防止已删除的旧版模块重新进入模板：
-   * DASHBOARD-TEMPLATE-001、DASHBOARD-TEMPLATE-002、DASHBOARD-TEMPLATE-006。
-   */
-  @Test
-  @DisplayName("Dashboard 只保留当前信息架构")
-  void dashboardTemplateKeepsCurrentInformationArchitecture() {
-    String template = resource("templates/dashboard.html");
-
-    assertThat(template)
-        .doesNotContain(
-            "Hot Sessions",
-            "Context Budget",
-            "Dense",
-            "Comfortable",
-            "Keyboard shortcuts",
-            "data-action=\"export\"",
-            "data-stat=\"fresh-spikes\"",
-            " title=")
-        .contains(
-            "id=\"dashboard-all-agents-table\" data-table-enhanced",
-            "id=\"dashboard-agent-model-efficiency-table\" data-table-enhanced",
-            "data-sort-key=\"agent\"",
-            "data-sort-key=\"tokens-per-session\"");
-  }
-
-  /**
-   * 这些用例编号要求趋势图与解释文字保持相邻且顺序稳定。本测试直接检查模板结构，避免页面改动让说明脱离对应图表：
-   * DASHBOARD-TEMPLATE-003、DASHBOARD-TEMPLATE-004、DASHBOARD-TEMPLATE-005。
-   */
-  @Test
-  @DisplayName("趋势图和解释文本保持直接可见")
-  void dashboardTemplateKeepsChartsAndExplanationsTogether() {
-    String template = resource("templates/dashboard.html");
-    String trendGrid = between(template, "<div class=\"trend-grid\">", "{# ── Scope 分支区");
-
-    assertThat(trendGrid)
-        .contains("data-chart-card=\"tokens\"", "data-chart-card=\"cache-health\"");
-    assertThat(trendGrid.indexOf("data-chart-card=\"tokens\""))
-        .isLessThan(trendGrid.indexOf("data-chart-card=\"cache-health\""));
-    assertThat(template)
-        .contains(
-            "class=\"chart-card__note\"",
-            "chart_notes.sessions",
-            "chart_notes.prompts",
-            "chart_notes.tokens",
-            "chart_notes.cache_health",
-            "data-kpi-tooltip=\"{{ kpi.label }}\"",
-            "data-tooltip-def=\"{{ kpi.description }}\"")
-        .doesNotContain("icon-button--info", "data-info=", "id=\"infoPopover\"");
   }
 
   /** 验收映射：UI-VISUAL-001。 */
@@ -339,15 +170,6 @@ class WebStaticResourceContractTest {
     } catch (IOException e) {
       throw new UncheckedIOException(e);
     }
-  }
-
-  /** 提取两个稳定锚点之间的代码，使断言只关注一个函数或页面区域。 */
-  private static String between(String source, String startMarker, String endMarker) {
-    int start = source.indexOf(startMarker);
-    assertThat(start).as("起始锚点 %s", startMarker).isNotNegative();
-    int end = source.indexOf(endMarker, start + startMarker.length());
-    assertThat(end).as("结束锚点 %s", endMarker).isGreaterThan(start);
-    return source.substring(start, end);
   }
 
   /** 提取指定 CSS 选择器的声明块，避免整份文件中的同名属性造成误判。 */

@@ -18,12 +18,8 @@ const smokePages: SmokePage[] = [
     url: '/dashboard',
     selectors: [
       '.page-head',
-      '.kpi-grid',
-      '.metric-card__secondary-row',
-      '[data-hbar="session-share"]',
-      '[data-hbar="token-share"]',
-      '[data-hbar="prompt-share"]',
-      '.chart-card',
+      '[data-chart-card="sessions"]',
+      '[data-dashboard-investigate]',
     ],
   },
   {
@@ -108,35 +104,6 @@ test.describe('main page visual smoke', () => {
       expect(unexpectedBrowserErrors, `${smoke.name} console/page errors`).toEqual([]);
     });
   }
-
-  test('Dashboard hydration replaces loading placeholders in all and agent scopes', async ({ page }) => {
-    await page.goto('/dashboard', { waitUntil: 'domcontentloaded', timeout: 15_000 });
-
-    for (const stat of ['latest-sessions', 'latest-prompts', 'latest-tokens']) {
-      await expect(page.locator(`[data-stat="${stat}"]`), `${stat} should finish loading`).not.toContainText(
-        'Loading',
-      );
-    }
-    await expect(page.locator('main'), 'all-agent Dashboard should finish hydration').not.toContainText(
-      /Loading (?:agent summary|agent\/model efficiency|session share|token share|prompt share)/,
-    );
-
-    await Promise.all([
-      page.waitForURL((url) => url.pathname === '/dashboard' && url.searchParams.get('agent') === 'claude-code'),
-      page.getByRole('button', { name: 'Claude Code' }).click(),
-    ]);
-
-    const modelMixBody = page.locator('section[data-chart-card="model-mix"] tbody');
-    await expect(modelMixBody, 'agent Model Mix should finish hydration').not.toContainText(
-      'Loading model mix',
-    );
-    const modelRows = modelMixBody.locator('tr.clickable-row');
-    await expect(modelRows.first(), 'fixture should render at least one model row').toBeVisible();
-    await expect(modelRows.first().locator('td'), 'Model Mix rows should have four columns').toHaveCount(4);
-    await expect(page.locator('main'), 'agent Dashboard should not retain loading placeholders').not.toContainText(
-      'Loading',
-    );
-  });
 
   test('Project Detail search filters API-backed session rows', async ({ page }) => {
     await page.goto('/projects/test-hifi-project', { waitUntil: 'domcontentloaded', timeout: 15_000 });

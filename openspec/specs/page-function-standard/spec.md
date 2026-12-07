@@ -26,7 +26,7 @@
 
 ### Requirement: Main navigation remains focused
 
-Sidebar navigation SHALL include Dashboard, Sessions, and Projects. Single-agent profile analysis SHALL be reached from Dashboard agent scope.
+Sidebar navigation SHALL include Dashboard, Sessions, and Projects. Single-agent investigation SHALL be available from Dashboard agent scope.
 
 #### Scenario: Define sidebar navigation
 
@@ -34,23 +34,23 @@ Sidebar navigation SHALL include Dashboard, Sessions, and Projects. Single-agent
 - **When** 调整导航项
 - **Then** 不新增与当前页面结构无关的入口
 
-### Requirement: Dashboard owns agent profile states
+### Requirement: Dashboard leads to the same Sessions investigation scope
 
-Dashboard SHALL be the target page for both all-agent overview and single-agent profile analysis.
+Dashboard SHALL present one session trend and one observed tool failure entry with shared Agent and UTC date controls.
 
-#### Scenario: Review all-agent dashboard state
+#### Scenario: Open a session trend bucket
 
-- **Given** agent scope is `All agents`
-- **When** 开发者确认 Dashboard 行为
-- **Then** Dashboard SHALL show global KPI, trend, token composition, cache health, agent contribution comparison, all agents summary, and agent/model efficiency
-- **And** Dashboard SHALL NOT show `Hot Sessions & Signals`
+- **Given** the user has selected an Agent scope and a UTC date range
+- **When** the user opens a nonempty trend bucket
+- **Then** Sessions SHALL select the same distinct sessions by calls in that bucket and Agent scope
+- **And** the shareable URL SHALL open the matching call in Session Detail through the list
 
-#### Scenario: Review single-agent dashboard state
+#### Scenario: Investigate observed tool failures
 
-- **Given** agent scope is Claude Code, Qoder, or Codex
-- **When** 开发者确认 Dashboard 行为
-- **Then** Dashboard SHALL show KPI, trend, token composition, cache health, model mix, tool distribution, failure signals, model efficiency detail, and agent sessions for the selected agent
-- **And** Dashboard SHALL NOT require a separate Agent Detail page for those fields
+- **Given** a session has an observed outer tool failure tied to a call in the Dashboard range
+- **When** the user opens the failure entry and chooses that session
+- **Then** the existing Sessions investigation SHALL open the matching call and tool evidence
+- **And** missing call dates or tool evidence SHALL be excluded from matching without implying success
 
 ### Requirement: Session Detail uses one execution workspace
 

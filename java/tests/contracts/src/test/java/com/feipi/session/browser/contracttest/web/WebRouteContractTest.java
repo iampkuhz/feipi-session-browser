@@ -80,7 +80,7 @@ class WebRouteContractTest {
     }
 
     @Test
-    @DisplayName("GET /dashboard 返回 200")
+    @DisplayName("[ROUTE-API-005] GET /dashboard 返回 200")
     void dashboardReturns200() {
       WebCompositionRoot webRoot = createWebRoot();
       JavalinTest.test(
@@ -88,6 +88,8 @@ class WebRouteContractTest {
           (testApp, client) -> {
             var response = client.get("/dashboard");
             assertThat(response.code()).isEqualTo(200);
+            assertThat(response.body().string())
+                .contains("data-chart-card=\"sessions\"", "data-dashboard-investigate");
           });
     }
 
@@ -270,18 +272,15 @@ class WebRouteContractTest {
     }
 
     @Test
-    @DisplayName("Dashboard 页面有数据时包含 KPI 区域或空状态")
-    void dashboardRendersWithDataOrEmpty() {
+    @DisplayName("空索引的 Dashboard 显示明确空状态")
+    void dashboardExplainsEmptyCallRange() {
       WebCompositionRoot webRoot = createWebRoot();
       JavalinTest.test(
           webRoot.app(),
           (testApp, client) -> {
             var response = client.get("/dashboard");
-            // 空数据库应显示空状态，非空应显示 KPI grid
-            assertThat(response.code()).isIn(200, 500);
-            String body = response.body().string();
-            // 无论如何都有基本结构
-            assertThat(body).contains("Agent Run Profiler");
+            assertThat(response.code()).isEqualTo(200);
+            assertThat(response.body().string()).contains("此范围内没有带日期的调用记录。", "当前范围未观察到工具失败。");
           });
     }
 
@@ -295,23 +294,6 @@ class WebRouteContractTest {
             var response = client.get("/dashboard");
             String body = response.body().string();
             assertThat(body).contains("data-action=\"nav-dashboard\"").contains("is-active");
-          });
-    }
-
-    @Test
-    @DisplayName("Dashboard 有数据时包含 KPI 二级指标和 agent contribution bar")
-    void dashboardHasKpiSecondariesAndContributionBarsWithData() throws Exception {
-      insertTestSession();
-      WebCompositionRoot webRoot = createWebRoot();
-      JavalinTest.test(
-          webRoot.app(),
-          (testApp, client) -> {
-            var response = client.get("/dashboard");
-            String body = response.body().string();
-            assertThat(body).contains("metric-card__secondary-row");
-            assertThat(body).contains("data-hbar=\"session-share\"");
-            assertThat(body).contains("data-hbar=\"token-share\"");
-            assertThat(body).contains("data-hbar=\"prompt-share\"");
           });
     }
   }

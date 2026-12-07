@@ -146,7 +146,6 @@ test.describe('unbound legacy generation consistency regressions', () => {
   });
 
   const cases = [
-    { path: '/', prefix: '/api/dashboard/', primary: '/summary', delayed: '/trends/tokens', field: 'sessionCount' },
     { path: '/projects', prefix: '/api/projects/', primary: '/summary', delayed: '/active-filters', field: 'projectCount' },
     { path: '/projects/test-hifi-project', prefix: '/api/projects/test-hifi-project/', primary: '/summary', delayed: '/sessions/rows', field: 'totalSessions' },
     { path: '/sessions', prefix: '/api/sessions/', primary: '/summary', delayed: '/options', field: 'totalCount' },
@@ -912,23 +911,6 @@ test('real audit: project API token points draw the stacked SVG instead of an em
   await expect(page.locator('.project-trend-point')).toHaveCount(2);
 });
 
-test('real audit: Prompt Activity uses the API summary and null failure efficiency stays unknown', async ({ page }) => {
-  await page.route('**/api/dashboard/summary*', async route => {
-    const response = await route.fetch();
-    const body = await response.json();
-    await route.fulfill({ response, json: { ...body, userMessages: 123456 } });
-  });
-  await page.route('**/api/dashboard/agents/efficiency*', route => fulfillIndexedJson(route, {
-    rows: [{ agent: 'codex', model: 'synthetic-null-failure', sessionCount: 1,
-      avgTokensPerSession: 1, avgWallSeconds: 1, avgToolsPerSession: 0, failedPerSession: null }],
-  }));
-  await page.goto('/dashboard');
-  const card = page.locator('.metric-card--kpi').filter({ has: page.locator('.metric-card__label', { hasText: /^Prompt Activity$/ }) });
-  await expect(card.locator('.metric-card__value')).toHaveText('123,456');
-  const row = page.locator('#dashboard-agent-model-efficiency-table tbody tr').filter({ hasText: 'synthetic-null-failure' });
-  await expect(row.locator('td').last()).toHaveText('N/A');
-});
-
 test('an input-only group explains why the expanded trace has no model records', async ({ page }) => {
   await page.route('**/api/sessions/*/*/rounds*', route => fulfillIndexedJson(route, {
     rounds: [{ roundIndex: 1, callCount: 0, toolCallCount: 0, status: 'ok',
@@ -981,75 +963,6 @@ for (const [measurement, total, pathCount] of [['unknown', 5, 8], ['unavailable'
     await expect(page.locator('.project-token-area-chart path')).toHaveCount(pathCount);
   });
 }
-
-test.describe('real trend bucket regressions', () => {
-  test.use({ timezoneId: 'America/Los_Angeles' });
-  const measured = { freshInput: 'provider_reported', cacheRead: 'provider_reported', cacheWrite: 'provider_reported', output: 'provider_reported' };
-  const observations = [
-    ['2025-01-01', 999, 1], ['2026-10-01', 7, 9], ['2026-10-29', 3, 2],
-    ['2026-11-03', 2, 5], ['2026-11-05', 10, 8],
-    ['2026-11-05T01:30:00Z', 999, 10], ['2026-11-06', 1000, 10],
-  ];
-  const badge = (page, label) => page.locator('.metric-card--kpi').filter({ has: page.locator('.metric-card__label', { hasText: new RegExp('^' + label + '$') }) }).locator('.metric-card__badge');
-
-  test.beforeEach(async ({ page }) => {
-    const path = require('path');
-    await page.clock.setFixedTime(new Date('2026-11-05T00:30:00Z'));
-    await page.route('**/static/js/*.js*', route => route.fulfill({
-      path: path.resolve(__dirname, '../../web/src/main/resources/static/js', path.basename(new URL(route.request().url()).pathname)),
-      contentType: 'text/javascript',
-    }));
-    await page.route('**/api/dashboard/trends/*', route => {
-      const resource = new URL(route.request().url()).pathname.split('/').pop();
-      const points = observations.map(([date, count, read]) => {
-        const tokens = { fresh: 10 - read, cacheRead: read, cacheWrite: 0, output: 0, total: 10, provenance: measured };
-        if (resource === 'sessions') return { date, totalCount: count, codexCount: count, failedTools: count };
-        if (resource === 'tokens') return { date, tokens, codexTokens: 10 };
-        if (resource === 'prompts') return { date, totalPrompts: count, codexPrompts: count };
-        const tuple = { ...tokens, ratio: { value: read / 10, provenance: measured } };
-        return { date, average: tuple, codex: tuple };
-      });
-      return fulfillIndexedJson(route, { points, latestRatio: { value: 1, provenance: measured }, lowestRatio: { value: 0.01, provenance: measured } });
-    });
-  });
-
-  for (const [grain, count, delta, ratio, ratioDelta, buckets, lowest] of [
-    ['day', 10, '+10', '80.0%', 'N/A', 30, '20.0%'],
-    ['week', 12, '+9', '65.0%', '+45.0pp', 20, '20.0%'],
-    // October's weighted monthly ratio is (9+2)/(10+10), not its lowest daily ratio.
-    ['month', 12, '+2', '65.0%', '+10.0pp', 12, '55.0%'],
-  ]) {
-    test(`${grain}: adjacent UTC buckets, matching cache summary and no future cohort`, async ({ page }) => {
-      await page.goto('/dashboard?grain=' + grain);
-      await expect(page.locator('[data-stat="latest-sessions"]')).toHaveText('Latest: ' + count);
-      await expect(badge(page, 'Sessions')).toHaveText(delta);
-      await expect(badge(page, 'Prompt Activity')).toHaveText(delta);
-      await expect(badge(page, 'Cache Read Ratio')).toHaveText(ratioDelta);
-      await expect(badge(page, 'Sessions')).toHaveAttribute('data-tooltip-def', /UTC.*session-start cohort.*未完成/);
-      await expect(page.locator('[data-stat="latest-ratio"]')).toHaveText('Latest ratio: ' + ratio);
-      await expect(page.locator('[data-stat="lowest-ratio"]')).toHaveText('Lowest ratio: ' + lowest);
-      await expect(page.locator('#trend-chart .bar')).toHaveCount(buckets);
-      await expect(page.locator('[data-stat="range-total-tokens"]')).toHaveText('Range total: ' + (grain === 'day' ? 30 : 40));
-      if (grain === 'day') await expect(page.locator('[data-stat="range-total-sessions"]')).toHaveText('Range total: 15');
-    });
-  }
-
-  test('an empty current day is zero sessions but unknown cache, not the last measured day', async ({ page }) => {
-    await page.route('**/api/dashboard/trends/sessions*', route => fulfillIndexedJson(route, {
-      points: [{ date: '2026-11-03', totalCount: 2, codexCount: 2 }],
-    }));
-    await page.route('**/api/dashboard/trends/cache-health*', route => fulfillIndexedJson(route, {
-      points: [{ date: '2026-11-03', average: { fresh: 5, cacheRead: 5, cacheWrite: 0,
-        provenance: measured, ratio: { value: 0.5, provenance: measured } } }],
-      latestRatio: { value: 0.5, provenance: measured },
-    }));
-    await page.goto('/dashboard?grain=day');
-    await expect(page.locator('[data-stat="latest-sessions"]')).toHaveText('Latest: 0');
-    await expect(badge(page, 'Sessions')).toHaveText('0');
-    await expect(page.locator('[data-stat="latest-ratio"]')).toHaveText('Latest ratio: N/A');
-    await expect(badge(page, 'Cache Read Ratio')).toHaveText('N/A');
-  });
-});
 
 test('real generation: quarantine hides the actual styled main and safely restores it', async ({ page }) => {
   const path = require('path');
@@ -1116,7 +1029,7 @@ test('failed scan status keeps published content and exposes distinct candidate 
   await expect(banner).toContainText('codex · PARSE · BUFFER_OVERFLOW · line 42');
   await expect(banner).toContainText('codex · PARSE · BAD_JSON · line 43');
   await expect(banner).toContainText('Previous successfully published data');
-  await expect(page.locator('.kpi-grid')).toBeVisible();
+  await expect(page.locator('[data-chart-card="sessions"]')).toBeVisible();
   expect(await banner.locator('.state-panel').count()).toBe(0);
   const beforeRefresh = statusRequests;
   await banner.getByRole('button', { name: '刷新状态', exact: true }).click();
@@ -1298,7 +1211,6 @@ test.describe('SSR document generation hydration boundary:', () => {
 // Actual personal page job wiring, with its real SSR stamp and unmodified fixture business data.
 test.describe('real page SSR generation boundary integration:', () => {
   for (const item of [
-    { path: '/', prefix: '/api/dashboard/' },
     { path: '/projects', prefix: '/api/projects/' },
     { path: '/projects/test-hifi-project', prefix: '/api/projects/test-hifi-project/' },
     { path: '/sessions', prefix: '/api/sessions/' },
@@ -1309,7 +1221,6 @@ test.describe('real page SSR generation boundary integration:', () => {
       page.on('request', request => {
         if (request.isNavigationRequest() && request.resourceType() === 'document') state.documents += 1;
       });
-      // Observe the actual page's jobs, rather than substituting a synthetic dashboard loader.
       await page.addInitScript(() => {
         window.c14RealPageApplyCount = 0;
         let implementation;
@@ -1548,189 +1459,6 @@ test.describe('fixture identity proxy transport lifecycle regressions', () => {
 
 });
 
-// C15: finite cache observations separated by unknown buckets still need visible strokes.
-test.describe('cache trend isolated known bucket regressions:', () => {
-  const provider = { freshInput: 'provider_reported', cacheRead: 'provider_reported',
-    cacheWrite: 'provider_reported', output: 'provider_reported' };
-  const unknown = { freshInput: 'unknown', cacheRead: 'unknown', cacheWrite: 'unknown', output: 'unknown' };
-  const scenarios = [
-    { name: 'single measured zero baseline', days: [['2026-11-03', null], ['2026-11-04', 0], ['2026-11-05', null]] },
-    { name: 'two isolated observations including measured zero', days: [['2026-11-03', 0], ['2026-11-04', null], ['2026-11-05', 50]] },
-    { name: 'one island and a separate two-point segment', days: [['2026-11-01', 0], ['2026-11-02', null], ['2026-11-03', 25], ['2026-11-04', 75], ['2026-11-05', null]] },
-  ];
-  const indexForDate = date => Math.round((Date.parse(date + 'T00:00:00Z') - Date.parse('2026-10-07T00:00:00Z')) / 86400000);
-  const xForDate = date => (indexForDate(date) + 0.5) / 30 * 100;
-  const yForRatio = ratio => 95 - ratio * 0.9; // All scenarios include measured zero: domain 0..100, 5% inset.
-
-  for (const scenario of scenarios) {
-    test(`${scenario.name}: coordinates, visible strokes, gap topology and tooltip measurements`, async ({ page }) => {
-      const path = require('path');
-      await page.clock.setFixedTime(new Date('2026-11-05T12:00:00Z'));
-      await page.route('**/static/js/dashboard.js*', route => route.fulfill({
-        path: path.resolve(__dirname, '../../web/src/main/resources/static/js/dashboard.js'),
-        contentType: 'application/javascript',
-      }));
-      await page.route('**/api/dashboard/trends/cache-health*', route => {
-        const points = scenario.days.map(([date, value]) => {
-          const tuple = value === null
-            ? { fresh: null, cacheRead: null, cacheWrite: null, provenance: unknown,
-              ratio: { value: null, provenance: unknown } }
-            : { fresh: 100 - value, cacheRead: value, cacheWrite: 0, provenance: provider,
-              ratio: { value: value / 100, provenance: provider } };
-          return { date, average: tuple, codex: tuple };
-        });
-        // Keep the actual indexed fixture's generation; only replace synthetic business payload.
-        return fulfillIndexedJson(route, { points });
-      });
-      await page.goto('/dashboard?grain=day');
-      const chart = page.locator('#cache-health-chart');
-      const line = chart.locator('path.line-series--average');
-      const markers = chart.locator('line.line-isolated-marker.line-series--average');
-      const finite = scenario.days.filter(([, value]) => value !== null);
-      const islands = finite.filter(([date]) => {
-        const index = indexForDate(date);
-        return !finite.some(([other]) => Math.abs(indexForDate(other) - index) === 1);
-      });
-      await expect(chart.locator('.chart-hover-target')).toHaveCount(30);
-      await expect(markers).toHaveCount(islands.length);
-      await expect(chart.locator('svg.line-plot')).toBeVisible();
-      let previousIndex = -2;
-      const expectedCommands = finite.map(([date, value]) => {
-        const index = indexForDate(date);
-        const command = index === previousIndex + 1 ? 'L' : 'M';
-        previousIndex = index;
-        return `${command} ${xForDate(date).toFixed(2)},${yForRatio(value).toFixed(2)}`;
-      });
-      await expect(line).toHaveAttribute('d', expectedCommands.join(' '));
-      // Only adjacent known buckets form L segments; unknown buckets never connect or become zero.
-      expect(expectedCommands.filter(command => command.startsWith('L')).length)
-        .toBe(scenario.name.includes('two-point segment') ? 1 : 0);
-      for (let index = 0; index < islands.length; index += 1) {
-        const [date, value] = islands[index];
-        const marker = markers.nth(index);
-        // A horizontal SVG line has zero geometric height; verify its painted stroke, not HTML visibility heuristics.
-        await expect(marker).toHaveAttribute('x1', (xForDate(date) - 1.2).toFixed(2));
-        await expect(marker).toHaveAttribute('x2', (xForDate(date) + 1.2).toFixed(2));
-        await expect(marker).toHaveAttribute('y1', yForRatio(value).toFixed(2));
-        await expect(marker).toHaveAttribute('y2', yForRatio(value).toFixed(2));
-        const geometry = await marker.evaluate(node => {
-          const box = node.getBBox();
-          const screen = node.getBoundingClientRect();
-          const style = getComputedStyle(node);
-          return { length: node.getTotalLength(), width: box.width, screenWidth: screen.width,
-            stroke: style.stroke, visibility: style.visibility, display: style.display, strokeWidth: parseFloat(style.strokeWidth), opacity: parseFloat(style.opacity) };
-        });
-        expect(geometry.length).toBeGreaterThan(0);
-        expect(geometry.width).toBeGreaterThan(0);
-        expect(geometry.screenWidth).toBeGreaterThan(0);
-        expect(geometry.stroke).not.toBe('none');
-        expect(geometry.visibility).toBe('visible');
-        expect(geometry.display).not.toBe('none');
-        expect(geometry.strokeWidth).toBeGreaterThan(0);
-        expect(geometry.opacity).toBeGreaterThan(0);
-      }
-      for (const [date, value] of scenario.days) {
-        const target = chart.locator('.chart-hover-target').nth(indexForDate(date));
-        await expect(target.locator('.line-point')).toHaveCount(value === null ? 0 : 1);
-        await target.hover();
-        const tooltip = target.locator('.dashboard-tooltip');
-        await expect(tooltip).toBeVisible();
-        await expect(tooltip.locator('.tooltip-date')).toHaveText(date.slice(5));
-        const average = tooltip.locator('.tooltip-row').filter({ has: page.locator('.tooltip-label', { hasText: /^Average$/ }) });
-        await expect(average.locator('.tooltip-value')).toHaveText(value === null ? 'N/A' : value.toFixed(1) + '%');
-        const input = tooltip.locator('.tooltip-row').filter({ has: page.locator('.tooltip-label', { hasText: /^Input-side Tokens$/ }) });
-        await expect(input.locator('.tooltip-value')).toHaveText(value === null ? 'N/A' : '100');
-      }
-      await expect(page.locator('[data-snapshot-error], [data-snapshot-batch-error]')).toHaveCount(0);
-    });
-  }
-});
-
-// C16: zero consumption is still an inspectable date bucket, not a fabricated positive column.
-test.describe('zero bar mouse hover regressions:', () => {
-  const indexForDate = date => Math.round((Date.parse(date + 'T00:00:00Z') - Date.parse('2026-10-07T00:00:00Z')) / 86400000);
-  async function prepareZeroBars(page) {
-    const path = require('path');
-    await page.setViewportSize({ width: 1440, height: 1000 });
-    await page.clock.setFixedTime(new Date('2026-11-05T12:00:00Z'));
-    await page.route('**/static/js/dashboard.js*', route => route.fulfill({
-      path: path.resolve(__dirname, '../../web/src/main/resources/static/js/dashboard.js'), contentType: 'application/javascript',
-    }));
-    await page.route('**/api/dashboard/trends/sessions*', route => fulfillIndexedJson(route, {
-      points: [['2026-11-01', 4], ['2026-11-02', 2], ['2026-11-03', 1], ['2026-11-05', 0]]
-        .map(([date, count]) => ({ date, totalCount: count, codexCount: count, claudeCount: 0, qoderCount: 0, toolCalls: 0, failedTools: 0 })),
-    }));
-    await page.route('**/api/dashboard/trends/prompts*', route => fulfillIndexedJson(route, {
-      points: [['2026-11-01', 8, 4], ['2026-11-02', 4, 2], ['2026-11-03', 0, 1], ['2026-11-05', 0, 0]]
-        .map(([date, messages, samples]) => ({ date, totalPrompts: messages, codexPrompts: messages,
-          claudePrompts: 0, qoderPrompts: 0, assistantTurns: 0, toolCalls: 0,
-          measuredUserMessages: messages, userMessageSampleCount: samples,
-          codexMeasuredUserMessages: messages, codexUserMessageSampleCount: samples,
-          claudeMeasuredUserMessages: 0, claudeUserMessageSampleCount: 0,
-          qoderMeasuredUserMessages: 0, qoderUserMessageSampleCount: 0 })),
-    }));
-    // Payload-only mocks preserve actual fixture SSR stamps and every API generation header.
-    await page.goto('/dashboard?grain=day');
-  }
-  async function expectTruePositiveColumns(chart) {
-    const stacks = await Promise.all(['2026-11-01', '2026-11-02'].map(date =>
-      chart.locator('.bar').nth(indexForDate(date)).locator('.bar-stack').boundingBox()));
-    expect(stacks.every(box => box && box.height > 0)).toBe(true);
-    expect(stacks[1].height / stacks[0].height).toBeCloseTo(0.5, 2);
-  }
-  function row(tooltip, label, page) {
-    return tooltip.locator('.tooltip-row').filter({ has: page.locator('.tooltip-label', { hasText: new RegExp('^' + label + '$') }) });
-  }
-
-  test('Sessions known zero and padded empty dates are real mouse targets with truthful zero stacks', async ({ page }) => {
-    await prepareZeroBars(page);
-    const chart = page.locator('#trend-chart');
-    await expect(chart.locator('.bar')).toHaveCount(30);
-    await expectTruePositiveColumns(chart);
-    for (const date of ['2026-11-05', '2026-11-04']) {
-      const bar = chart.locator('.bar').nth(indexForDate(date));
-      await expect(bar.locator('.bar-stack > span')).toHaveCount(0);
-      const stackHeight = await bar.locator('.bar-stack').evaluate(node => node.getBoundingClientRect().height);
-      expect(stackHeight).toBe(0);
-      // Genuine pointer motion only: no force, synthetic hover class, or style injection.
-      await bar.hover();
-      const tooltip = bar.locator('.dashboard-tooltip');
-      await expect(tooltip).toBeVisible();
-      await expect(tooltip.locator('.tooltip-date')).toHaveText(date.slice(5));
-      await expect(row(tooltip, 'Total', page).locator('.tooltip-value')).toHaveText('0');
-      for (const agent of ['Claude Code', 'Codex', 'Qoder']) {
-        await expect(row(tooltip, agent, page).locator('.tooltip-value')).toHaveText('0');
-      }
-    }
-    await expectTruePositiveColumns(chart);
-    await expect(page.locator('[data-snapshot-error], [data-snapshot-batch-error]')).toHaveCount(0);
-  });
-
-  test('Prompts measured zero and empty dates expose distinct measured samples through genuine mouse hover', async ({ page }) => {
-    await prepareZeroBars(page);
-    const chart = page.locator('#prompt-activity-chart');
-    await expect(chart.locator('.bar')).toHaveCount(30);
-    await expectTruePositiveColumns(chart);
-    for (const [date, average, samples] of [['2026-11-03', '0.0', '1 / 1'], ['2026-11-04', 'N/A', '0 / 0']]) {
-      const bar = chart.locator('.bar').nth(indexForDate(date));
-      await expect(bar.locator('.bar-stack > span')).toHaveCount(0);
-      const stackHeight = await bar.locator('.bar-stack').evaluate(node => node.getBoundingClientRect().height);
-      expect(stackHeight).toBe(0);
-      await bar.hover();
-      const tooltip = bar.locator('.dashboard-tooltip');
-      await expect(tooltip).toBeVisible();
-      await expect(tooltip.locator('.tooltip-date')).toHaveText(date.slice(5));
-      await expect(row(tooltip, 'Total User Prompts', page).locator('.tooltip-value')).toHaveText('0');
-      const overall = row(tooltip, 'Overall', page);
-      await expect(overall.locator('.tooltip-value')).toHaveText(average);
-      await expect(overall.locator('.tooltip-share')).toHaveText('/ measured session · samples ' + samples + ' cohort');
-      await expect(row(tooltip, 'Assistant Messages', page).locator('.tooltip-value')).toHaveText('0');
-      await expect(row(tooltip, 'Tool Calls', page).locator('.tooltip-value')).toHaveText('0');
-    }
-    await expectTruePositiveColumns(chart);
-    await expect(page.locator('[data-snapshot-error], [data-snapshot-batch-error]')).toHaveCount(0);
-  });
-});
 test('project detail explains missing tool breakdown without internal codes or API placeholders', async ({ page }) => {
   await page.goto('/projects/test-hifi-project');
   const hotspots = page.locator('[data-project-tool-hotspots]');

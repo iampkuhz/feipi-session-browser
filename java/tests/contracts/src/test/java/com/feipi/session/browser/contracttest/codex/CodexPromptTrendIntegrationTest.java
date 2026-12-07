@@ -4,12 +4,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.feipi.session.browser.domain.normalized.NormalizedAgent;
 import com.feipi.session.browser.domain.normalized.NormalizedSessionArtifact;
-import com.feipi.session.browser.index.api.query.ActivityTrend;
 import com.feipi.session.browser.index.store.sqlite.connection.IndexConnection;
-import com.feipi.session.browser.index.store.sqlite.repository.SqliteAggregateQueryRepository;
 import com.feipi.session.browser.index.store.sqlite.repository.SqliteIndexWriter;
+import com.feipi.session.browser.index.store.sqlite.repository.SqliteSessionQueryRepository;
 import com.feipi.session.browser.normalization.NormalizationEngine;
-import com.feipi.session.browser.query.api.TrendFilter;
 import com.feipi.session.browser.scan.artifact.NormalizedArtifactWriter;
 import com.feipi.session.browser.scan.engine.IncrementalScanEngine;
 import com.feipi.session.browser.scan.engine.ScanConfig;
@@ -24,9 +22,7 @@ import java.nio.file.Path;
 import java.sql.Connection;
 import java.time.Clock;
 import java.time.Instant;
-import java.time.LocalDate;
 import java.time.ZoneOffset;
-import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.AfterEach;
@@ -49,7 +45,7 @@ class CodexPromptTrendIntegrationTest {
   private Connection connection;
   private Path dbFile;
   private SqliteIndexWriter indexWriter;
-  private SqliteAggregateQueryRepository queryRepository;
+  private SqliteSessionQueryRepository queryRepository;
   private CodexSourceAdapter adapter;
   private NormalizationEngine normalizationEngine;
 
@@ -61,7 +57,7 @@ class CodexPromptTrendIntegrationTest {
     indexWriter = new SqliteIndexWriter(connection);
     indexWriter.ensureSchema();
     queryRepository =
-        new SqliteAggregateQueryRepository(
+        new SqliteSessionQueryRepository(
             IndexConnection.withDefaults(connection, "jdbc:sqlite:" + dbFile.toAbsolutePath()));
     adapter = new CodexSourceAdapter();
     normalizationEngine = new NormalizationEngine();
@@ -181,22 +177,12 @@ class CodexPromptTrendIntegrationTest {
 
     processAndWriteCodexSession(discovered, sessionId1, "2026-09-05T10:03:00Z");
     processAndWriteCodexSession(discovered, sessionId2, "2026-09-06T10:05:00Z");
-
-    TrendFilter filter = fixtureWindow();
-    List<ActivityTrend> trends = queryRepository.activityTrend(filter);
-
-    // 验证：两日分别有 2 和 3 条 Codex 用户消息
-    assertThat(trends).hasSize(2);
-    ActivityTrend day1 = trends.get(0);
-    ActivityTrend day2 = trends.get(1);
-
-    assertThat(day1.date()).isEqualTo("2026-09-05");
-    assertThat(day1.codexPrompts()).isEqualTo(2L);
-    assertThat(day1.totalPrompts()).isEqualTo(2L);
-
-    assertThat(day2.date()).isEqualTo("2026-09-06");
-    assertThat(day2.codexPrompts()).isEqualTo(3L);
-    assertThat(day2.totalPrompts()).isEqualTo(3L);
+    var day1 = queryRepository.getSession("codex:" + sessionId1).orElseThrow();
+    var day2 = queryRepository.getSession("codex:" + sessionId2).orElseThrow();
+    assertThat(day1.startedAt()).startsWith("2026-09-05");
+    assertThat(day1.userMessageCount()).isEqualTo(2L);
+    assertThat(day2.startedAt()).startsWith("2026-09-06");
+    assertThat(day2.userMessageCount()).isEqualTo(3L);
   }
 
   @Test
@@ -256,7 +242,7 @@ class CodexPromptTrendIntegrationTest {
   @Test
   @DisplayName("UTC 偏移会话按 started_at 归属日期")
   void utcOffsetSessionAttributedByStartedAt() throws Exception {
-    // 本地日期 09-07，UTC 日期 09-06；查询必须转换 offset，而非截取日期。
+    // 本地日期 09-07，存储的开始时间必须保留对应的 UTC 时刻。
     String sessionId = "thread-utc";
     createCodexRollout(
         sessionId,
@@ -271,14 +257,10 @@ class CodexPromptTrendIntegrationTest {
     var discovered = adapter.discover(tempDir);
 
     processAndWriteCodexSession(discovered, sessionId, "2026-09-07T07:30:00+08:00");
-
-    TrendFilter filter = fixtureWindow();
-    List<ActivityTrend> trends = queryRepository.activityTrend(filter);
-
-    // 验证：按 UTC started_at 归属到 2026-09-06；开始/结束在同一 UTC 日。
-    assertThat(trends).hasSize(1);
-    assertThat(trends.get(0).date()).isEqualTo("2026-09-06");
-    assertThat(trends.get(0).codexPrompts()).isEqualTo(1L);
+    var row = queryRepository.getSession("codex:" + sessionId).orElseThrow();
+    assertThat(java.time.OffsetDateTime.parse(row.startedAt()).toInstant())
+        .isEqualTo(Instant.parse("2026-09-06T23:00:00Z"));
+    assertThat(row.userMessageCount()).isEqualTo(1L);
   }
 
   @Test
@@ -355,8 +337,6 @@ class CodexPromptTrendIntegrationTest {
         assertThat(row.next()).isFalse();
       }
     }
-    assertThat(queryRepository.activityTrend(fixtureWindow())).isEmpty();
-    assertThat(queryRepository.trendData(fixtureWindow())).isEmpty();
   }
 
   @Test
@@ -406,9 +386,8 @@ class CodexPromptTrendIntegrationTest {
     indexWriter.saveScanLogicVersion(5, Instant.parse("2026-09-06T11:00:00Z"));
     indexWriter.flushPendingWrites();
     assertThat(indexWriter.loadScanLogicVersion()).isEqualTo(5);
-    assertThat(queryRepository.activityTrend(fixtureWindow()))
-        .singleElement()
-        .satisfies(trend -> assertThat(trend.codexPrompts()).isZero());
+    assertThat(queryRepository.getSession("codex:" + sessionId).orElseThrow().userMessageCount())
+        .isEqualTo(0L);
 
     // 源内容、mtime 和源指纹均未变化，普通 scan 必须仅由旧版本失效触发重算。
     assertThat(Files.readAllBytes(source)).isEqualTo(sourceBytes);
@@ -420,13 +399,8 @@ class CodexPromptTrendIntegrationTest {
     assertThat(indexWriter.loadScanLogicVersion())
         .isEqualTo(IncrementalScanEngine.CURRENT_SCAN_LOGIC_VERSION)
         .isGreaterThan(5);
-    assertThat(queryRepository.activityTrend(fixtureWindow()))
-        .singleElement()
-        .satisfies(
-            trend -> {
-              assertThat(trend.codexPrompts()).isEqualTo(2L);
-              assertThat(trend.totalPrompts()).isEqualTo(2L);
-            });
+    assertThat(queryRepository.getSession("codex:" + sessionId).orElseThrow().userMessageCount())
+        .isEqualTo(2L);
     double repairedIndexedAt = indexedAt();
     assertThat(repairedIndexedAt).isGreaterThan(1.0);
 
@@ -462,19 +436,8 @@ class CodexPromptTrendIntegrationTest {
   private void assertPromptCount(String sessionId, String content, long expected) throws Exception {
     createCodexRollout(sessionId, "2026", "09", "06", content);
     processAndWriteCodexSession(adapter.discover(tempDir), sessionId, "2026-09-06T10:03:00Z");
-    assertThat(queryRepository.activityTrend(fixtureWindow()))
-        .singleElement()
-        .satisfies(
-            trend -> {
-              assertThat(trend.codexPrompts()).isEqualTo(expected);
-              assertThat(trend.totalPrompts()).isEqualTo(expected);
-            });
-  }
-
-  private static TrendFilter fixtureWindow() {
-    // 固定合成日期仍可断言精确分桶；回溯窗口随 UTC 当前日期增长，避免测试七天后失效。
-    long age = ChronoUnit.DAYS.between(LocalDate.of(2026, 9, 5), LocalDate.now(ZoneOffset.UTC));
-    return TrendFilter.ofDays(Math.toIntExact(Math.max(7L, age + 2)));
+    assertThat(queryRepository.getSession("codex:" + sessionId).orElseThrow().userMessageCount())
+        .isEqualTo(expected);
   }
 
   private void createCodexRollout(

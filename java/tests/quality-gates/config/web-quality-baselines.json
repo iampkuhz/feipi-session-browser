@@ -3,7 +3,6 @@
   "rules": {
     "static-resource-contract": {
       "component_override_violations": [
-        "web/static/css/dashboard.css:.metric-grid,.page-head",
         "web/static/css/projects.css:.badge,.metric-grid",
         "web/static/css/glossary.css:.metric-grid,.page-head",
         "web/static/css/sessions-list.css:.badge,.card,.data-table,.filter-chip,.ui-btn"

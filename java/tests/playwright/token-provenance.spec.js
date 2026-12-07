@@ -53,12 +53,10 @@ async function syntheticApis(page, agents = [{ agent: 'Synthetic agent', scope: 
     if (pathname === '/api/sessions/options') data = { agents: [], models: [], projects: [], statuses: [] };
     if (pathname === '/api/sessions/rows' || pathname.endsWith('/sessions/rows')) data = { rows: [sessionRow], pagination, filters };
     if (pathname === '/api/projects/rows') data = { rows: [{ ...sessionRow, totalSessions: 1, agents: [{ agent: 'qoder', sessions: 1 }] }], pagination, filters };
-    if (pathname.endsWith('/token-trend') || pathname.endsWith('/trends/tokens')) {
+    if (pathname.endsWith('/token-trend')) {
       data = { points: [{ date: '2026-01-01', label: 'Synthetic day', tokens }], rangeTotals: tokens };
     }
-    if (pathname.endsWith('/trends/cache-health')) data = { points: [{ date: '2026-01-01', average: { ...tokens, ratio }, qoder: { ...tokens, ratio } }], latestRatio: ratio, lowestRatio: ratio };
-    if (pathname.endsWith('/agents/contribution') || pathname.endsWith('/agent-mix')) data = { rows: [{ agent: 'qoder', label: 'Qoder', tokens, sessionCount: 1, sessions: 1, tokenShare: 100, sessionShare: 100 }] };
-    if (pathname.endsWith('/agents/efficiency') || pathname.endsWith('/deep-dive')) data = { rows: [{ agent: 'qoder', model: 'synthetic-model', avgTokensPerSession: tokens.total, sessionCount: 1, cacheReuseRatio: null, provenance }] };
+    if (pathname.endsWith('/agent-mix')) data = { rows: [{ agent: 'qoder', label: 'Qoder', tokens, sessionCount: 1, sessions: 1, tokenShare: 100, sessionShare: 100 }] };
     if (pathname.endsWith('/meta')) data = { title: 'Synthetic estimated session', filters: { agent: 'qoder', sessionId: 'synthetic-provenance-session' } };
     if (pathname.endsWith('/metrics')) data = summary;
     if (pathname.endsWith('/diagnostics')) data = { parity: { agents, contextSegments } };
@@ -134,7 +132,6 @@ test('measurement helper distinguishes reported zero, unavailable, unknown and o
 });
 
 for (const [name, url, selector] of [
-  ['Dashboard', '/dashboard', '.metric-card--kpi'],
   ['Sessions', '/sessions', '.page-head__stats'],
   ['Projects', '/projects', '.metric-grid'],
   ['Project Detail', '/projects/' + projectKey, '.project-detail-kpis'],
@@ -142,7 +139,6 @@ for (const [name, url, selector] of [
   test(`${name} uses the same synthetic estimated/partial semantics`, async ({ page }) => {
     const errors = [];
     page.on('pageerror', (error) => errors.push(error.message));
-    if (name === 'Dashboard') await page.clock.setFixedTime(new Date('2026-01-01T12:00:00Z'));
     await syntheticApis(page);
     await page.goto(url);
     const measurement = page.locator(selector).filter({ has: page.locator('[data-token-provenance]') }).first();
@@ -162,16 +158,6 @@ for (const [name, url, selector] of [
     await expect(evidence).not.toContainText(/visible_context_v1|cache_transcript_v1/);
     await toggle.click();
     await expect(evidence).toBeHidden();
-    if (name === 'Dashboard') {
-      const cache = page.locator('.metric-card--kpi').filter({ has: page.locator('.metric-card__label', { hasText: 'Cache Read Ratio' }) });
-      await expect(cache).toContainText('N/A');
-      await expect(cache.locator('.metric-card__secondary-value')).toHaveText(['N/A', 'N/A', 'N/A']);
-      const tokenCard = page.locator('.metric-card--kpi').filter({ has: page.locator('.metric-card__label', { hasText: 'Total Tokens' }) });
-      await expect(tokenCard.locator('.metric-card__secondary-value')).toHaveText(['≈9.0M', 'N/A', 'N/A', '≈500.0K']);
-      const cacheChart = page.locator('#cache-health-chart');
-      await expect(cacheChart.getByRole('status')).toHaveText('该时间窗口内的记录缺少可用计量。');
-      await expect(cacheChart.locator('.x-axis, .y-axis, path.line-series')).toHaveCount(0);
-    }
     if (name === 'Sessions' || name === 'Projects' || name === 'Project Detail') {
       await expect(page.locator('td.token-cell').first()).toContainText('≈9.5M');
       if (name !== 'Sessions') {
@@ -411,25 +397,6 @@ test('Token 构成只展示正占比，区分实测与估算，不把未知或�
   await expect(context.locator('.sd-context-budget__item > span')).toHaveText(['缓存输入', '输出用量']);
   await expect(context.locator('.sd-context-budget__item > b')).toHaveText(['30 · 75%', '≈10 · ≈25%']);
 });
-
-for (const state of ['mixed', 'unknown', 'provider_reported']) {
-  test(`Whole-scope ${state} provenance does not control the cache read subset KPI`, async ({ page }) => {
-    await syntheticApis(page);
-    await page.route(/\/api\/dashboard\/summary(?:\?|$)/, async (route) => fulfillIndexedJson(route, {
-      ...summary,
-      tokens: agentSegments(100, state),
-      cacheReadRatio: { value: state === 'provider_reported' ? 0 : null },
-      cacheReadStatistics: {
-        eligibleSessions: 1, excludedSessions: state === 'provider_reported' ? 0 : 1,
-        weightedReadRatio: 0.25, p50SessionRatio: 0.25, lowReadSessions: 0, basis: 'provider_reported_input',
-      },
-    }));
-    await page.goto('/dashboard');
-    const card = page.getByRole('article', { name: 'Cache Read Ratio' });
-    await expect(card.locator('.metric-card__value')).toHaveText('25.00%');
-    await expect(card.locator('[data-token-provenance]')).toHaveCount(0);
-  });
-}
 
 for (const state of ['provider_reported', 'estimated', 'mixed']) {
   test(`Sessions summary keeps ${state} token pills and provenance within header bounds`, async ({ page }) => {
