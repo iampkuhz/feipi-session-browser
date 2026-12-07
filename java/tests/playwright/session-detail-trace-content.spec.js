@@ -81,11 +81,11 @@ async function fulfillIndexedJson(route, json, localResults = { items: [], offse
   await route.fulfill({ response, status: 200, json: body });
 }
 
-async function installTraceFixture(page, roundInfo, toolOverrides = {}) {
+async function installTraceFixture(page, roundInfo, toolOverrides = {}, callOverrides = {}) {
   const calls = [
     { callId: 'synthetic-call-7', callKey: 'C7', phaseLabel: '压缩前模型调用', scope: 'main', model: 'fixture-model', usage: { total: 200 }, responseToolCallIds: ['tool-a'] },
     { callId: 'synthetic-call-8', callKey: 'C8', scope: 'main', model: 'fixture-model', usage: {}, requestToolResultIds: ['tool-a'], responseToolCallIds: ['tool-b', 'tool-missing'] },
-  ];
+  ].map(call => ({ ...call, ...callOverrides[call.callId] }));
   const tools = [
     { toolCallId: 'tool-a', name: 'Read', declaredByCallId: calls[0].callId, inputPreview: '/synthetic/alpha.txt', durationMs: 25, observation: { durationNanos: 24123456 }, status: 'success', resultObserved: true, executionKind: 'read' },
     { toolCallId: 'tool-b', name: 'Bash', declaredByCallId: calls[1].callId, inputPreview: COMMAND, timestamp: '2026-01-01T01:02:03Z', durationMs: 0, exitCode: 7, resultObserved: true, executionKind: 'shell' },
@@ -396,7 +396,7 @@ test('[UI-SD-044] side-specific attribution is linked to the expanded record; to
   const result = response;
   await expect(result.locator('[data-reading-category="result"] pre')).toHaveText('synthetic result for tool-b');
   await result.getByRole('button', { name: '读取完整参数', exact: true }).click();
-  await expect(result.locator('[data-result-command] pre')).toHaveText(COMMAND);
+  await expect(result.locator('[data-result-command] pre')).toHaveText(INPUTS['tool-b']);
   await expect(result.locator('.sd-reading-composition')).toContainText('工具结果不计为独立模型调用');
   await expect(result.locator('.sd-reading-usage-band')).toBeVisible();
   await expect(result.locator('.sd-reading-composition')).toContainText('可读返回正文总量：约 7 tokens');
@@ -406,6 +406,174 @@ test('[UI-SD-044] side-specific attribution is linked to the expanded record; to
   await expect(output).toHaveAttribute('data-attribution-call', 'synthetic-call-8');
   await openContent(page, response.getByRole('button', { name: / · Input$/ }), 'Input', INPUTS['tool-b']);
   expect(attributionRequests).toEqual(['synthetic-call-8', 'synthetic-call-8', 'synthetic-call-8']);
+});
+
+for (const scope of ['main', 'subagent']) test(`recorded ${scope} Response tool links do not depend on attribution`, async ({ page }) => {
+  const subagent = scope === 'subagent';
+  const prefix = subagent ? 'sa' : 'main';
+  const row = await installTraceFixture(page, {}, {}, subagent ? {
+    'synthetic-call-8': { scope, subagentId: 'synthetic-child' },
+  } : {});
+  const responseReads = [];
+  const responsePath = API + '/payload/' + prefix + ':resp:synthetic-call-8';
+  await page.route(url => decodeURIComponent(url.pathname) === responsePath, route => {
+    responseReads.push(decodeURIComponent(new URL(route.request().url()).pathname));
+    return fulfillIndexedJson(route, {
+      kind: subagent ? 'subagent_response' : 'llm_response', callId: 'synthetic-call-8', status: 'available',
+      reading: [
+        { kind: 'tool_call', label: 'Synthetic shared name', source: 'current', toolCallId: 'tool-b', text: 'synthetic declaration B' },
+        { kind: 'tool_call', label: 'Synthetic shared name', source: 'current', toolCallId: 'tool-missing', text: 'synthetic declaration without result' },
+      ],
+      responseTools: [
+        { id: 'tool-b', name: 'Synthetic shared name', preview: 'synthetic B', inputObserved: true, resultObserved: true },
+        { id: 'tool-missing', name: 'Synthetic shared name', inputObserved: false, resultObserved: false },
+      ],
+    });
+  });
+  await page.route(url => decodeURIComponent(url.pathname) === API + '/payload/tool:result:tool-b',
+    route => fulfillIndexedJson(route, { payloadId: 'tool:result:tool-b', kind: 'tool_result',
+      content: 'synthetic result for tool-b', status: 'available', toolResult: { name: 'Synthetic shared name',
+        declaringResponse: { payloadId: 'main:resp:synthetic-call-7', callId: 'synthetic-call-7', scope: 'main', roundIndex: 1, callKey: 'C7' },
+      },
+    }));
+  let release, started;
+  const blocked = new Promise(resolve => { release = resolve; });
+  const waiting = new Promise(resolve => { started = resolve; });
+  let usages = 0;
+  await page.route(`**${API}/attribution/1/1/response?*`, async route => {
+    if (++usages === 1) {
+      started();
+      await blocked;
+      return route.fulfill({ status: 500, json: { message: 'synthetic attribution failure' } });
+    }
+    return fulfillIndexedJson(route, { kind: 'llm.response_attribution', data: {
+      callId: 'synthetic-call-8', callKey: 'C8', scope,
+      responseTools: [{ id: 'tool-a', name: 'Stray legacy declaration', inputObserved: true, resultObserved: true }],
+    } });
+  });
+  await row.locator('[data-action="toggle-round"]').click();
+  const origin = page.locator(`#round-1-detail [data-payload-id="${prefix}:resp:synthetic-call-8"]`);
+  const modal = page.locator('dialog.payload-modal');
+  const a = modal.locator('[data-reading-category="toolCall"][data-tool-call-id="tool-b"]');
+  const b = modal.locator('[data-reading-category="toolCall"][data-tool-call-id="tool-missing"]');
+  const input = a.getByRole('button', { name: / · Input$/ });
+  const result = a.getByRole('button', { name: / · Result$/ });
+  try {
+    await origin.click();
+    await waiting;
+    await expect(a.locator('pre')).toHaveText('synthetic declaration B');
+    await expect(input).toHaveAttribute('data-payload-id', 'tool:input:tool-b');
+    await expect(result).toHaveAttribute('data-payload-id', 'tool:result:tool-b');
+    await expect(b.getByRole('button')).toHaveCount(0);
+    await expect(b).toContainText('参数未记录');
+    await expect(b).toContainText('结果未记录');
+    await expect(a.getByRole('button', { name: /tool-b/ })).toHaveCount(0);
+  } finally {
+    release();
+  }
+  const usage = modal.locator('[data-payload-attribution="response"]');
+  await expect(usage).toContainText('输出用量明细暂不可用。');
+  await expect(input).toBeVisible();
+  await expect(result).toBeVisible();
+  await usage.getByRole('button', { name: 'Retry', exact: true }).click();
+  await expect(usage).toHaveAttribute('data-attribution-scope', scope);
+  await expect(modal.locator('[data-payload-id="tool:input:tool-a"]')).toHaveCount(0);
+  await expect(a.locator('.sd-payload-tool-actions')).toHaveCount(1);
+  await openContent(page, input, 'Input', INPUTS['tool-b']);
+  await modal.getByRole('button', { name: /^返回 .+ · Response$/ }).click();
+  await expect(a.locator('pre')).toHaveText('synthetic declaration B');
+  await openContent(page, result, 'Result', 'synthetic result for tool-b');
+  await modal.getByRole('button', { name: /^返回 .+ · Response$/ }).click();
+  await expect(a.locator('pre')).toHaveText('synthetic declaration B');
+  expect(responseReads).toEqual([responsePath, responsePath, responsePath]);
+});
+
+test('an explicitly empty Response tool index is not backfilled by attribution', async ({ page }) => {
+  const row = await installTraceFixture(page);
+  await page.route(url => decodeURIComponent(url.pathname) === API + '/payload/main:resp:synthetic-call-8',
+    route => fulfillIndexedJson(route, {
+      kind: 'llm_response', status: 'available',
+      reading: [{ kind: 'tool_call', source: 'current', toolCallId: 'tool-b', text: 'synthetic declaration with no verified link' }],
+      responseTools: [],
+    }));
+  await row.locator('[data-action="toggle-round"]').click();
+  await page.locator('#round-1-detail [data-payload-id="main:resp:synthetic-call-8"]').click();
+  const modal = page.locator('dialog.payload-modal');
+  await expect(modal.locator('[data-payload-attribution="response"]')).toHaveAttribute('data-attribution-call', 'synthetic-call-8');
+  await expect(modal.locator('[data-reading-category="toolCall"]')).toContainText('synthetic declaration with no verified link');
+  await expect(modal.locator('[data-payload-kind="tool_input"], [data-payload-kind="tool_result"]')).toHaveCount(0);
+});
+
+test('a direct execution summary Result opens its recorded Response without expanding rounds', async ({ page }) => {
+  const toolId = 'tool-b';
+  const resultId = 'tool:result:' + toolId;
+  const callId = 'synthetic:off-page:response';
+  const responseId = 'sa:resp:' + callId;
+  const reads = [];
+  await page.route(`**${API}/execution?summary=1`, route => fulfillIndexedJson(route, { diagnostics: {
+    failures: 1, firstFailure: toolId,
+    firstFailureTool: { toolCallId: toolId, name: 'Synthetic shell', resultObserved: true },
+  } }));
+  await installTraceFixture(page);
+  await page.route(url => decodeURIComponent(url.pathname) === API + '/payload/' + resultId,
+    route => fulfillIndexedJson(route, { payloadId: resultId, kind: 'tool_result', status: 'available', content: 'Synthetic failure output',
+      toolResult: { name: 'Synthetic shell', declaringResponse: {
+        payloadId: responseId, callId, scope: 'subagent', roundIndex: 7, callKey: 'C23',
+      } },
+    }));
+  await page.route(url => decodeURIComponent(url.pathname) === API + '/payload/' + responseId, route => {
+    reads.push('payload');
+    return fulfillIndexedJson(route, { payloadId: responseId, kind: 'subagent_response', status: 'available', content: 'Synthetic exact declaring response',
+      reading: [{ kind: 'conversation', label: 'Assistant', source: 'current', text: 'Synthetic exact declaring response' }], responseTools: [],
+    });
+  });
+  await page.route(`**${API}/attribution/7/1/response?*`, route => {
+    reads.push(new URL(route.request().url()).searchParams.get('call_id'));
+    return fulfillIndexedJson(route, { kind: 'llm.response_attribution', data: { callId, scope: 'subagent', callKey: 'C23' } });
+  });
+  const expanded = page.locator('[data-trace-detail]:visible');
+  await expect(expanded).toHaveCount(0);
+  await page.getByRole('button', { name: '查看失败结果', exact: true }).click();
+  const modal = page.locator('dialog.payload-modal');
+  await expect(modal).toContainText('Synthetic failure output');
+  const back = modal.getByRole('button', { name: '返回 记录 7 · C23 · Response', exact: true });
+  await expect(back).toBeVisible();
+  await expect(back).not.toHaveText(/synthetic:off-page:response/);
+  await back.click();
+  await expect(modal).toContainText('Synthetic exact declaring response');
+  await expect(modal.locator('[data-payload-attribution="response"]')).toHaveAttribute('data-attribution-scope', 'subagent');
+  await expect(expanded).toHaveCount(0);
+  expect(reads).toEqual(['payload', callId]);
+});
+
+test('unconfirmed Result ownership does not guess a Response from an expanded row', async ({ page }) => {
+  const row = await installTraceFixture(page);
+  const resultId = 'tool:result:tool-b';
+  let metadata = { toolResult: { name: 'Synthetic shell' } };
+  await page.route(url => decodeURIComponent(url.pathname) === API + '/payload/' + resultId,
+    route => fulfillIndexedJson(route, { payloadId: resultId, kind: 'tool_result', status: 'available', content: 'Synthetic failure output',
+      ...metadata,
+    }));
+  await row.locator('[data-action="toggle-round"]').click();
+  const trigger = page.locator('#round-1-detail [data-payload-id="tool:result:tool-b"]').first();
+  const modal = page.locator('dialog.payload-modal');
+  const back = modal.getByRole('button', { name: /^返回 .+ · Response$/ });
+  await trigger.click();
+  await expect(back).toBeVisible();
+  await closeContent(modal);
+
+  for (const invalid of [
+    { toolResult: { name: 'Synthetic shell', declaringResponse: null } },
+    { toolResult: { name: 'Synthetic shell', declaringResponse: { payloadId: 'main:resp:synthetic-call-8',
+      callId: 'synthetic-call-8', scope: 'subagent', roundIndex: 1, callKey: 'C8' } } },
+    { toolResult: null, responseTools: [] },
+  ]) {
+    metadata = invalid;
+    await trigger.click();
+    await expect(modal).toContainText('Synthetic failure output');
+    await expect(back).toHaveCount(0);
+    await closeContent(modal);
+  }
 });
 
 test('default composition separates 900 input tokens from cache and preserves an output without text', async ({ page }, testInfo) => {
@@ -551,6 +719,88 @@ test('a round header uses scoped payload only when its sole member identity and 
   await expect(request).toHaveAttribute('data-attribution-path', '/attribution/1/1/request?call_id=synthetic-call-8');
   const modal = await openContent(page, request, 'Request', REQUEST);
   await expect(modal.locator('[data-payload-attribution="request"]')).toHaveAttribute('data-attribution-call', 'synthetic-call-8');
+});
+
+test('expanded calls offer only their recorded Request or Response', async ({ page }) => {
+  const row = await installTraceFixture(page, {}, {}, {
+    'synthetic-call-7': { requestAvailable: false, responseAvailable: true },
+    'synthetic-call-8': { requestAvailable: true, responseAvailable: false },
+  });
+  await row.locator('[data-action="toggle-round"]').click();
+  const detail = page.locator('#round-1-detail');
+  const first = detail.locator('[data-execution-call="synthetic-call-7"]');
+  const second = detail.locator('[data-call-tools="synthetic-call-8"]');
+  await expect(first.getByText('输入未记录', { exact: true })).toBeVisible();
+  await expect(second.getByText('输出未记录', { exact: true })).toBeVisible();
+  await expect(first.getByRole('button', { name: 'Request', exact: true })).toHaveCount(0);
+  await expect(second.getByRole('button', { name: 'Response', exact: true })).toHaveCount(0);
+  const response = first.getByRole('button', { name: 'Response', exact: true });
+  const request = second.getByRole('button', { name: 'Request', exact: true });
+  await expect(response).toHaveAttribute('data-payload-id', 'main:resp:synthetic-call-7');
+  await expect(request).toHaveAttribute('data-payload-id', 'main:req:synthetic-call-8');
+  await closeContent(await openContent(page, response, 'Response', RESPONSE));
+  await closeContent(await openContent(page, request, 'Request', REQUEST));
+});
+
+test('filtering every tool out of a call keeps its identity and source actions visible', async ({ page }) => {
+  const row = await installTraceFixture(page, {}, { 'tool-missing': { executionKind: 'shell' } });
+  await row.locator('[data-action="toggle-round"]').click();
+  const detail = page.locator('#round-1-detail');
+  const group = detail.locator('[data-call-tools="synthetic-call-8"]');
+  const identity = group.locator('.sd-call-sources');
+  await expect(identity).toContainText('C8');
+  const filter = detail.locator('[data-tool-kind-filter]');
+  await filter.selectOption('read');
+  await expect(group.locator('[data-call-actions]')).toBeHidden();
+  await expect(identity).toBeVisible();
+  const request = identity.getByRole('button', { name: 'Request', exact: true });
+  await expect(request).toHaveAttribute('data-payload-id', 'main:req:synthetic-call-8');
+  await expect(identity.getByRole('button', { name: 'Response', exact: true }))
+    .toHaveAttribute('data-payload-id', 'main:resp:synthetic-call-8');
+  await expect(row.locator('.attribution-col button')).toHaveCount(0);
+  await closeContent(await openContent(page, request, 'Request', REQUEST));
+});
+
+test('Result and Input display the same command proof and preserve every parameter', async ({ page }) => {
+  const row = await installTraceFixture(page);
+  let raw;
+  await page.route(url => decodeURIComponent(url.pathname) === API + '/payload/tool:input:tool-b',
+    route => fulfillIndexedJson(route, { kind: 'tool_input', callId: 'tool-b', status: 'available', text: raw }));
+  await row.locator('[data-action="toggle-round"]').click();
+  const tool = page.locator('#round-1-detail [data-tool-call-id="tool-b"]');
+  const modal = page.locator('dialog.payload-modal');
+  const resultAction = tool.getByRole('button', { name: 'Result', exact: true });
+  const script = 'printf synthetic-first\nprintf synthetic-last';
+  for (const [input, projected] of [
+    [JSON.stringify({ command: 'synthetic first candidate', cmd: 'synthetic conflicting candidate', cwd: '/synthetic' })],
+    [JSON.stringify({ cmd: script, cwd: '/synthetic', env: { SYNTHETIC: 'on' } })],
+    ['{"cmd":' + JSON.stringify(script) + ',"cmd":"synthetic duplicate"}'],
+    [JSON.stringify({ script }), script],
+  ]) {
+    raw = input;
+    const pair = tool.locator('..').locator('[data-tool-payload-pair]');
+    // The pair's lazy read is independent of the dialog click; refresh when changing synthetic evidence.
+    if (await pair.getAttribute('open') !== null) await pair.evaluate(e => { e.open = false; });
+    await resultAction.click();
+    await modal.getByRole('button', { name: '读取完整参数', exact: true }).click();
+    const command = modal.locator('[data-result-command]');
+    await expect(command.locator('.sd-response-block-body > pre')).toHaveText(projected ?? input);
+    if (projected) {
+      await command.getByText('完整原始参数（JSON）', { exact: true }).click();
+      expect(await command.locator('[data-tool-input-original] pre').textContent()).toBe(input);
+    } else await expect(command.locator('[data-tool-input-original]')).toHaveCount(0);
+    await closeContent(modal);
+
+    const openPair = await openToolPair(tool);
+    await openPair.getByRole('button', { name: 'Input', exact: true }).click();
+    const expected = projected ? '[data-tool-input-command] pre' : '.sd-payload-main pre';
+    await expect(modal.locator(expected)).toHaveText(projected ?? input);
+    if (projected) {
+      await modal.getByText('完整原始参数（JSON）', { exact: true }).click();
+      expect(await modal.locator('[data-tool-input-original] pre').textContent()).toBe(input);
+    }
+    await closeContent(modal);
+  }
 });
 
 test('[UI-SD-045] Trace 本地记录编号、工具预览与 Input/Result 对应，缺失值明确', async ({ page }) => {
@@ -802,6 +1052,8 @@ test('real Codex import keeps R1/R2 summaries, times and same-name tool payloads
           for (const id of ids) expect(payload.content).toContain(`synthetic-${id}`);
           expect(payload.content).not.toContain(index ? 'synthetic-alpha' : 'synthetic-beta');
           expect(payload.content).not.toContain('synthetic result');
+          expect(payload.responseTools.map(({ id, inputObserved, resultObserved }) => ({ id, inputObserved, resultObserved })))
+            .toEqual(ids.map(id => ({id, inputObserved: true, resultObserved: id !== 'missing'})));
         }
         const modal = page.locator('dialog.payload-modal');
         if (title === 'Request') {
@@ -826,9 +1078,14 @@ test('real Codex import keeps R1/R2 summaries, times and same-name tool payloads
               await expect(tool).toContainText('结果未记录');
             } else {
               await expect(resultAction).toHaveAttribute('data-payload-id', 'tool:result:' + id);
+              const resultPending = page.waitForResponse(r => decodeURIComponent(new URL(r.url()).pathname)
+                === `${api}/payload/tool:result:${id}`);
               await resultAction.click();
+              const resultJson = await (await resultPending).json();
+              expect(resultJson.payload.toolResult.declaringResponse).toEqual({ payloadId: payload.payloadId,
+                callId: payload.callId, callKey: `C${index + 1}`, scope: 'main', roundIndex: index + 1 });
               await modal.getByRole('button', { name: '读取完整参数', exact: true }).click();
-              await expect(modal.locator('[data-result-command] pre')).toHaveText(`printf synthetic-${id}`);
+              await expect(modal.locator('[data-result-command] pre')).toHaveText(JSON.stringify({ command: `printf synthetic-${id}` }));
               await expect(modal.locator('[data-reading-category="result"] pre')).toHaveText(`synthetic result ${id}`);
               await expect(modal.getByRole('button', { name: /^返回 .+ · Response$/ })).toBeVisible();
               await modal.getByRole('button', { name: /^返回 .+ · Response$/ }).click();
@@ -875,6 +1132,7 @@ test('Side Chat bootstrap and post-compaction user text are kept on separate cal
   const modal = page.locator('dialog.payload-modal');
   await members.first().click();
   await expect(modal.locator('.sd-reading-composition li[data-token-part] > span')).toHaveText(['基础指令', 'Side Chat 启动上下文', '未识别']);
+  await expect(modal.locator('[data-reading-category="side"]')).toBeHidden();
   await expect(modal.locator('[data-reading-category="side"] .sd-reading-block-measure')).toHaveText('19 字符 · 约 5 tokens');
   await expect(modal).toContainText('不是用户提问');
   await expect(modal.locator('.sd-reading-compression')).toHaveCount(0);
@@ -885,6 +1143,33 @@ test('Side Chat bootstrap and post-compaction user text are kept on separate cal
   await expect(modal.locator('[data-reading-category="current"] .sd-card-title')).toHaveText('用户原话');
   await expect(modal.locator('.sd-reading-composition li[data-token-part] > span')).toHaveText(['基础指令', '本次内容', '未识别']);
   await expect(modal).not.toContainText('synthetic bootstrap');
+});
+
+test('a Side Chat Request gives the current user text priority over its bootstrap policy', async ({ page }) => {
+  const row = await installTraceFixture(page);
+  const bootstrap = 'synthetic startup policy '.repeat(96);
+  await page.route(`**${API}/payload/*`, route => fulfillIndexedJson(route, {
+    kind: 'llm_request', tokens: { input: 20000 },
+    reading: [
+      { kind: 'side_context', source: 'current', text: bootstrap },
+      { kind: 'conversation', label: 'User', source: 'current', text: 'synthetic current question' },
+    ],
+  }));
+  await row.locator('[data-action="toggle-round"]').click();
+  await page.locator('#round-1-detail').getByRole('button', { name: 'Request', exact: true }).first().click();
+  const modal = page.locator('dialog.payload-modal');
+  const question = modal.locator('[data-reading-category="current"]');
+  await expect(question).toBeVisible();
+  await expect(question).toContainText('synthetic current question');
+  const disclosure = modal.locator('[data-reading-context]');
+  const context = disclosure.locator('[data-reading-category="side"]');
+  await expect(context).toBeHidden();
+  const summary = disclosure.locator(':scope > summary');
+  await expect(summary).toHaveText('指令、工具定义与历史上下文（含 Side Chat 启动上下文）');
+  await summary.press('Enter');
+  await expect(context.locator('pre')).toHaveText(bootstrap);
+  await expect(context).toBeVisible();
+  await expect(modal.locator('li[data-token-part="side"]')).toContainText('Side Chat 启动上下文');
 });
 
 test('observed Side Chat response without assistant text still shows output evidence and exact task usage', async ({ page }) => {

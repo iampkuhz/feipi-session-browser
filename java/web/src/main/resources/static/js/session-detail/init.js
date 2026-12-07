@@ -400,6 +400,19 @@
       modelBrief.title = '会话模型元数据；分 Agent 模型见归因统计';
       modelBrief.hidden = false;
     }
+    var side = qs(document, '[data-session-side-chat]');
+    if (side) {
+      var relation = parity.historyParent;
+      var isSideChat = relation?.kind === 'side_chat_history';
+      side.hidden = !isSideChat && relation?.kind !== 'attached_history';
+      qs(side, '[data-history-parent-label]').textContent = isSideChat ? 'Side Chat：' : '附属会话：';
+      var link = qs(side, '[data-side-chat-parent-link]');
+      var validUrl = /^\/sessions\/codex\/[0-9a-f-]{36}$/.test(relation?.parentUrl || '');
+      link.hidden = !validUrl;
+      if (validUrl) link.setAttribute('href', relation.parentUrl);
+      else link.removeAttribute('href');
+      qs(side, '[data-side-chat-parent-missing]').hidden = validUrl;
+    }
     var chips = qs(document, '[data-session-meta-chips]');
     if (chips) {
       chips.replaceChildren(...[meta.projectName || meta.projectKey, parity.date].filter(Boolean).map(chip));
@@ -442,8 +455,8 @@
     var measuredInput = inputSide != null;
     setKpi('Cache Health', TokenProvenance.ratio(metrics.tokens, metrics.cacheReadRatio), [
       subline('输入端 Token', measuredInput ? formatSessionCompact(inputSide) : 'N/A'),
-      subline('低缓存记录', measuredInput && parity.lowCacheRoundsAvailable === true && typeof parity.lowCacheRounds === 'number' ? formatNumber(parity.lowCacheRounds) : 'N/A'),
-      subline('新输入突增记录', observed(parity.freshSpikeRounds))
+      subline('低缓存轮次', measuredInput && parity.lowCacheRoundsAvailable === true && typeof parity.lowCacheRounds === 'number' ? formatNumber(parity.lowCacheRounds) : 'N/A'),
+      subline('新输入突增轮次', observed(parity.freshSpikeRounds))
     ]);
     var outerFailures = observed(parity.failedToolsAvailable === false ? null : parity.failedTools ?? metrics.failedTools);
     var innerIssues = parity.innerCommandIssues;

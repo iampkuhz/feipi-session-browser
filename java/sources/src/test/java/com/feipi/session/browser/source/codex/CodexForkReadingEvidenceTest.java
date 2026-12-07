@@ -51,6 +51,19 @@ class CodexForkReadingEvidenceTest {
     assertThat(CodexForkReadingEvidence.read(child, metadata(4, 100), null)).isEmpty();
   }
 
+  @Test
+  void declaredParentDoesNotRequireReadingALargePrefixAndRejectsConflictingIdentity()
+      throws Exception {
+    var event = (com.fasterxml.jackson.databind.node.ObjectNode) metadata(4, 120 * 1024 * 1024);
+    assertThat(CodexForkReadingEvidence.declaredParent(event)).isEqualTo(PARENT);
+    var header = (com.fasterxml.jackson.databind.node.ObjectNode) event.path("payload");
+    header.put("forked_from_id", CHILD);
+    assertThat(CodexForkReadingEvidence.declaredParent(event)).isEmpty();
+    header.put("forked_from_id", PARENT);
+    header.put("id", PARENT);
+    assertThat(CodexForkReadingEvidence.declaredParent(event)).isEmpty();
+  }
+
   private static com.fasterxml.jackson.databind.JsonNode metadata(int ordinal, int offset)
       throws Exception {
     return JSON.readTree(

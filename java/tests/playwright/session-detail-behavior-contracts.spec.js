@@ -14,6 +14,35 @@ async function fulfillIndexedJson(route, json) {
   return route.fulfill({ response, json });
 }
 
+test('inline tool result distinguishes a recorded empty body from truncation', async ({ page }) => {
+  let truncated = false;
+  await page.route('**/api/sessions/**/payload/*', route => {
+    const url = new URL(route.request().url());
+    if (!decodeURIComponent(url.pathname).includes('/payload/tool:result:') || url.search) {
+      return route.continue();
+    }
+    return fulfillIndexedJson(route, {
+      status: 'available', kind: 'tool_result',
+      content: truncated ? 'Synthetic result prefix' : '', truncated,
+    });
+  });
+  async function openInline() {
+    await page.goto(SESSION_PATH);
+    await expect(page.locator('body')).toHaveAttribute('data-session-api-hydrated', 'true');
+    await page.getByRole('button', { name: 'Expand all', exact: true }).click();
+    const pair = page.locator('[data-tool-payload-pair][data-result-observed="true"]').first();
+    await pair.locator(':scope > summary').click();
+    return pair.locator('.sd-tool-payload-grid > section').filter({ hasText: 'Tool Result' });
+  }
+  const empty = await openInline();
+  await expect(empty.locator('pre')).toHaveText('已有记录，正文为空');
+  await expect(empty).not.toContainText('截断');
+  truncated = true;
+  const partial = await openInline();
+  await expect(partial.locator('pre')).toHaveText('Synthetic result prefix');
+  await expect(partial).toContainText('显示的原文已截断');
+});
+
 
 test.describe('unbound legacy generation consistency regressions', () => {
   // These synthetic G1/G2 tests intentionally exercise the pre-SSR, unbound batch protocol.

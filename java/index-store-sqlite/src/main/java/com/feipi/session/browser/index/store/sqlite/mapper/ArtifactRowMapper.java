@@ -54,7 +54,8 @@ public final class ArtifactRowMapper {
   public static SessionRow toSessionRow(
       NormalizedSessionArtifact artifact, double fileMtime, String filePath) {
     Objects.requireNonNull(artifact, "artifact 不得为 null");
-    var aggregate = new ContentSessionAggregate();
+    var agent = artifact.agent();
+    var aggregate = new ContentSessionAggregate(agent);
     artifact.calls().forEach(aggregate::add);
     artifact.toolExecutions().forEach(aggregate::add);
     aggregate.sequenceObserved =
@@ -62,12 +63,10 @@ public final class ArtifactRowMapper {
     long users = count(artifact.session(), "userMessageCount", aggregate.mainCalls);
     return toRow(
         artifact.session(),
-        artifact.agent().getValue(),
+        agent,
         aggregate,
         RoundAssembler.buildRounds(artifact, users).size(),
-        artifact.agent() == NormalizedAgent.CODEX
-            ? modelCalls(artifact.agent(), artifact.calls())
-            : null,
+        agent == NormalizedAgent.CODEX ? modelCalls(agent, artifact.calls()) : null,
         fileMtime,
         filePath);
   }
@@ -79,8 +78,8 @@ public final class ArtifactRowMapper {
       String filePath)
       throws java.io.IOException {
     Objects.requireNonNull(content, "content");
-    var aggregate = new ContentSessionAggregate();
     var agent = content.header().agent();
+    var aggregate = new ContentSessionAggregate(agent);
     boolean codex = agent == NormalizedAgent.CODEX;
     long modelCalls = 0;
     try (var cursor = content.openCursor()) {
@@ -97,7 +96,7 @@ public final class ArtifactRowMapper {
     long users = count(session, "userMessageCount", aggregate.mainCalls);
     return toRow(
         session,
-        agent.getValue(),
+        agent,
         aggregate,
         ContentRoundIndex.build(content, users).roundCount(),
         codex ? modelCalls : null,
@@ -113,7 +112,7 @@ public final class ArtifactRowMapper {
 
   private static SessionRow toRow(
       Map<String, Object> session,
-      String agent,
+      NormalizedAgent agent,
       ContentSessionAggregate aggregate,
       long rounds,
       Long modelCalls,
@@ -133,7 +132,7 @@ public final class ArtifactRowMapper {
       toolSeconds = value.doubleValue();
     return new SessionRow(
         asString(session, "session_key"),
-        agent,
+        agent.getValue(),
         asString(session, "session_id"),
         asString(session, "title"),
         asString(session, "project_key"),
@@ -158,9 +157,9 @@ public final class ArtifactRowMapper {
         count(session, "cacheWriteTokens", aggregate.cacheWrite),
         count(session, "totalTokens", aggregate.total),
         count(session, "failedToolCount", aggregate.failedTools),
-        session.get("subagentInstanceCount") instanceof Number n
+        agent != NormalizedAgent.CODEX && session.get("subagentInstanceCount") instanceof Number n
             ? n.longValue()
-            : aggregate.subagentIds.size(),
+            : aggregate.subagentIdentities.size(),
         System.currentTimeMillis() / 1000.0,
         fileMtime,
         filePath,

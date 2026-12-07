@@ -18,6 +18,8 @@ final class CandidateMetadataFingerprint {
           "cwd",
           "started_at",
           "ended_at",
+          "codex_history_parent_id",
+          "codex_history_parent_kind",
           "collaborationSourceFingerprint");
 
   private CandidateMetadataFingerprint() {}

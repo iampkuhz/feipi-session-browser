@@ -346,6 +346,10 @@ test('local result inclusion null empty unknown ambiguous partial and safe compl
     await expect(rows.nth(2)).toContainText('尚不能确认包含关系'); await expect(rows.nth(3)).toContainText('来源记录有冲突');
     await expect(rows.nth(4)).toContainText('记录可能不完整'); await expect(rows.nth(4)).toContainText('此结果正文已截断');
     await expect(rows.nth(4).locator('script')).toHaveCount(0); await expect(rows.nth(5)).toContainText('此结果正文未记录');
+    const composition = modal.locator('.sd-reading-composition');
+    await expect(composition).toContainText('已加载返回正文估算');
+    await expect(composition).toContainText('完整返回未知');
+    await expect(composition.locator('.sd-reading-usage-band')).toHaveCount(0);
     await modal.locator('[data-tool-result-original] > summary').first().click(); await expect(modal).toContainText('SYNTHETIC_FULL_RESULT_TAIL');
   });
 });
@@ -556,14 +560,51 @@ test('local result inclusion result page Retry retains current rows and original
       else await route.fulfill({ json: result([item('SYNTHETIC_PAGE_TWO', { targetPreview: relation() })], { offset: 20 }) });
     });
     await trigger.click(); const modal = page.locator('dialog.payload-modal[open]');
+    const composition = modal.locator('.sd-reading-composition');
+    await expect(composition).toContainText('已加载返回正文估算');
+    await expect(composition).not.toContainText('可读返回正文总量');
+    await expect(composition.locator('.sd-reading-usage-band')).toHaveCount(0);
     await modal.getByRole('button', { name: '继续读取结果记录', exact: true }).click();
     await expect(modal.locator('[data-local-result]')).toHaveCount(1);
+    await expect(composition).toContainText('完整返回未知');
     await modal.getByRole('button', { name: 'Retry', exact: true }).click();
     await expect(modal.locator('[data-local-result]')).toHaveCount(2);
     await expect(modal).toContainText('SYNTHETIC_PAGE_ONE'); await expect(modal).toContainText('SYNTHETIC_PAGE_TWO'); expect(pages[0]).toBe(pages[1]);
+    await expect(composition).toContainText('可读返回正文总量');
+    await expect(composition.locator('.sd-reading-usage-band')).toBeVisible();
   });
 });
 
+test('Result leads with recorded status; only complete blank evidence is zero', async ({ page, executionImport: { api, detail } }) => {
+  await page.goto(detail);
+  await expect(page.locator('body')).toHaveAttribute('data-session-api-hydrated', 'true');
+  await localResultFixture(page, api, async ({ trigger, rootPath, item, result }) => {
+    let body;
+    await page.route('**' + rootPath + '?**', route => route.fulfill({ json: body }));
+    const modal = page.locator('dialog.payload-modal[open]');
+    for (const [content, coverage, heading, evidence] of [
+      [{ state: 'available', text: '', truncated: false }, 'complete', '已记录空返回正文：0 tokens', '已记录空结果（不是缺失）'],
+      [{ state: 'missing', text: '', truncated: false }, 'complete', '完整返回未知', '此结果正文未记录'],
+      [{ state: 'available', truncated: false }, 'complete', '完整返回未知', '此结果正文未记录'],
+      [{ state: 'available', text: '', truncated: true }, 'complete', '完整返回未知', '截断后无可读结果正文'],
+      [{ state: 'available', text: '', truncated: false }, 'partial', '完整返回未知', '已记录空结果（不是缺失）'],
+    ]) {
+      body = result([item('', {content})], {coverage});
+      await trigger.click();
+      const reading = modal.locator('.sd-local-results');
+      await expect(reading).toContainText(evidence);
+      const composition = modal.locator('.sd-reading-composition');
+      await expect(composition).toContainText(heading);
+      await expect(composition.locator('.sd-reading-usage-band')).toHaveCount(0);
+      const command = modal.locator('[data-result-command]');
+      await expect(command.getByRole('button', {name: '读取完整参数', exact: true})).toBeVisible();
+      expect(await reading.evaluate(r => Boolean(r.compareDocumentPosition(
+        r.parentElement.querySelector('[data-result-command]'),
+      ) & Node.DOCUMENT_POSITION_FOLLOWING))).toBe(true);
+      await page.keyboard.press('Escape');
+    }
+  });
+});
 
 test('local result inclusion tool-level truncation stays explicit without changing Copy', async ({ page, executionImport: { api, detail } }, testInfo) => {
   await page.setViewportSize({ width: 1024, height: 900 });

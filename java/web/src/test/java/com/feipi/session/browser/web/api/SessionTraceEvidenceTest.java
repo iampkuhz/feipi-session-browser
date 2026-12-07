@@ -84,6 +84,100 @@ class SessionTraceEvidenceTest {
   }
 
   @Test
+  void responsePayloadContainsItsOwnCommandAndResultEvidenceWithoutAttribution() throws Exception {
+    var content = content();
+    var context =
+        new SessionApiService.SessionApiContext(
+            SessionDetailParityAnalyzerTest.healthDetail(false, 0), null, null, content);
+    var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+    assertThat(
+            mapper
+                .valueToTree(responsePayload(context, "main:resp:a"))
+                .at("/responseTools/0/id")
+                .asText())
+        .isEqualTo("ta");
+    assertThat(responsePayload(context, "main:resp:a").responseTools())
+        .containsExactly(
+            new ApiResponses.ResponseToolEvidence(
+                "ta", "exec_command", "printf alpha", true, true));
+    assertThat(responsePayload(context, "main:resp:b").responseTools())
+        .containsExactly(
+            new ApiResponses.ResponseToolEvidence(
+                "tb", "exec_command", "printf beta", true, false));
+    assertThat(responsePayload(context, "sa:resp:child").responseTools())
+        .containsExactly(
+            new ApiResponses.ResponseToolEvidence(
+                "tc", "exec_command", "printf child", true, false));
+    assertThat(responsePayload(context, "main:resp:c").responseTools()).isEmpty();
+    assertThat(responsePayload(context, "main:req:b").responseTools()).isEmpty();
+    assertThat(responsePayload(context, "tool:input:ta").responseTools()).isEmpty();
+    assertThat(responsePayload(context, "round:resp:2").responseTools()).isEmpty();
+  }
+
+  @Test
+  void aConflictingToolOwnerDoesNotProduceAResponseNavigationLink() throws Exception {
+    var content =
+        content(
+            "function_call_output",
+            List.of(tool("ta", "b", false), tool("tb", "b", false), tool("tc", "child", true)));
+    var context =
+        new SessionApiService.SessionApiContext(
+            SessionDetailParityAnalyzerTest.healthDetail(false, 0), null, null, content);
+    assertThat(responsePayload(context, "main:resp:a").responseTools()).isEmpty();
+    assertThat(responsePayload(context, "main:resp:b").responseTools())
+        .extracting(ApiResponses.ResponseToolEvidence::id)
+        .containsExactly("tb");
+    var result = responsePayload(context, "tool:result:ta");
+    assertThat(result.content()).isEqualTo("历史工具输出");
+    assertThat(result.toolResult().declaringResponse()).isNull();
+    assertThat(
+            new com.fasterxml.jackson.databind.ObjectMapper()
+                .valueToTree(result)
+                .at("/toolResult/declaringResponse")
+                .isNull())
+        .isTrue();
+  }
+
+  @Test
+  void standaloneToolResultLocatesItsDeclaringResponseRatherThanItsConsumer() throws Exception {
+    var context =
+        new SessionApiService.SessionApiContext(
+            SessionDetailParityAnalyzerTest.healthDetail(false, 0), null, null, content());
+    var result = responsePayload(context, "tool:result:ta");
+    assertThat(result.content()).isEqualTo("历史工具输出");
+    assertThat(result.toolResult().declaringResponse())
+        .isEqualTo(new ApiResponses.DeclaringResponse("main:resp:a", "a", "C1", "main", 1));
+    assertThat(responsePayload(context, "main:req:b").content()).contains("历史工具输出");
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"ta", "different", ""})
+  void serializedImportResultMustCorroborateItsCatalogLabel(String sourceId) throws Exception {
+    var content =
+        content(
+            "tool_result",
+            List.of(tool("ta", "a", false), tool("tb", "b", false), tool("tc", "child", true)),
+            """
+            {"type":"function_call_output","call_id":"%s","output":{"call_id":"ta","text":"synthetic"}}
+            """
+                .formatted(sourceId),
+            Optional.of("ta"));
+    var context =
+        new SessionApiService.SessionApiContext(
+            SessionDetailParityAnalyzerTest.healthDetail(false, 0), null, null, content);
+    assertThat(responsePayload(context, "main:resp:a").responseTools())
+        .singleElement()
+        .satisfies(tool -> assertThat(tool.resultObserved()).isEqualTo("ta".equals(sourceId)));
+  }
+
+  private static ApiResponses.PayloadResponse responsePayload(
+      SessionApiService.SessionApiContext context, String id) throws Exception {
+    var reader = context.contentReader();
+    var entry = reader.payload(id, PayloadVisibility.STANDARD).orElseThrow();
+    return SessionApiHandler.payloadResponse(context, entry, reader.roundIndex());
+  }
+
+  @Test
   void toolClockUsesItsDeclaringSourceRatherThanAnotherScopeOrItsResult() throws Exception {
     var content = content();
     var page = SessionExecutionProjection.read(content, "synthetic-clock", null, 30, null, "");
@@ -216,6 +310,18 @@ class SessionTraceEvidenceTest {
 
   private static NormalizedSessionContent content(
       String resultType, List<NormalizedToolExecution> tools) {
+    return content(
+        resultType,
+        tools,
+        Map.of("type", resultType, "call_id", "ta", "output", "历史工具输出"),
+        Optional.empty());
+  }
+
+  private static NormalizedSessionContent content(
+      String resultType,
+      List<NormalizedToolExecution> tools,
+      Object resultPayload,
+      Optional<String> resultLabel) {
     var catalog =
         Map.of(
             "user", entry("user", "input_text", true, "检查合成模块", "", Map.of("role", "user")),
@@ -243,7 +349,8 @@ class SessionTraceEvidenceTest {
                     true,
                     "",
                     "2026-01-01T01:33:04Z",
-                    Map.of("type", resultType, "call_id", "ta", "output", "历史工具输出")),
+                    resultPayload,
+                    resultLabel),
             "text",
                 entry(
                     "text",
@@ -328,6 +435,17 @@ class SessionTraceEvidenceTest {
       String text,
       String timestamp,
       Map<String, Object> payload) {
+    return entry(key, type, request, text, timestamp, payload, Optional.empty());
+  }
+
+  private static SourceUnitCatalogEntry entry(
+      String key,
+      String type,
+      boolean request,
+      String text,
+      String timestamp,
+      Object payload,
+      Optional<String> label) {
     return new SourceUnitCatalogEntry(
         key,
         "/synthetic/trace.jsonl",
@@ -340,7 +458,7 @@ class SessionTraceEvidenceTest {
         ByteRange.empty(),
         "synthetic-hash",
         timestamp.isEmpty() ? Optional.empty() : Optional.of(timestamp),
-        Optional.empty(),
+        label,
         50,
         Optional.empty(),
         text.isEmpty() ? Optional.empty() : Optional.of(text),

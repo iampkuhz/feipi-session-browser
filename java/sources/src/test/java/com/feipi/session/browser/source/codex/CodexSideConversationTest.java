@@ -80,17 +80,7 @@ class CodexSideConversationTest {
           "{\"type\":\"event_msg\",\"payload\":{\"type\":\"turn_aborted\",\"reason\":\"interrupted\"}}");
     }
     String startup =
-        BOUNDARY.replace(
-                "Do not request escalated permissions or broader sandbox access unless the user explicitly asks for a mutation that requires it.",
-                "You may request escalated permissions or broader sandbox access for an operation the user explicitly asks for after this boundary, including a read-only operation, when that access is necessary and the thread's approval policy permits it.")
-            + "\n\n"
-            + """
-            Parent chat: {"threadId":"%s","hostId":"local"}
-            Use this reference with read_thread, send_message_to_thread, or wait_threads when those tools are available. Sending a message requires explicit user authorization in this side conversation.
-            """
-                .formatted(
-                    "wrong-parent".equals(scenario) ? "different-parent" : "synthetic-parent")
-                .stripTrailing();
+        paginatedStartup("wrong-parent".equals(scenario) ? "different-parent" : "synthetic-parent");
     if ("extra-text".equals(scenario)) startup += "\n\nSynthetic unwrapped question.";
     String boundary = message("user", startup);
     if ("forwarded".equals(scenario)) {
@@ -180,6 +170,65 @@ class CodexSideConversationTest {
             directory.resolve("synthetic-side.jsonl"));
     assertThat(CodexActivityRange.create(metadata.events(), metadata.diagnostics()).start())
         .isEqualTo(6);
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"canonical", "paginated", "wrong-parent", "unknown"})
+  void discoveryPublishesDeclaredHistoryIdentityWithoutReadingTheParent(String scenario)
+      throws Exception {
+    String parent = "00000000-0000-0000-0000-000000000001";
+    String child = "00000000-0000-0000-0000-000000000002";
+    var rollouts = Files.createDirectories(directory.resolve("sessions/2026/01/01"));
+    Files.writeString(
+        directory.resolve("session_index.jsonl"), "{\"id\":\"%s\"}\n".formatted(child));
+    String header =
+        """
+        {"ordinal":5,"type":"session_meta","payload":{"id":"%s","forked_from_id":"%s",
+          "attached_thread":true,"history_mode":"paginated","forked_from_ordinal_exclusive":5,
+          "history_base":{"thread_id":"%s","end_ordinal_exclusive":5,"end_byte_offset":125829120}}}
+        """
+            .formatted(child, parent, parent);
+    String boundary =
+        switch (scenario) {
+          case "canonical" -> BOUNDARY;
+          case "paginated" -> paginatedStartup(parent);
+          case "wrong-parent" -> paginatedStartup(child);
+          default -> "A question in an attached thread.";
+        };
+    Files.writeString(
+        rollouts.resolve("rollout-2026-01-01T00-00-00-" + child + ".jsonl"),
+        header
+            + message("developer", POLICY)
+            + "\n"
+            + message("user", boundary)
+            + "\n"
+            + message("user", "Synthetic current question.")
+            + "\n");
+    var candidates = new CodexSourceAdapter().discover(directory).orderedItems();
+    assertThat(candidates)
+        .singleElement()
+        .satisfies(
+            candidate ->
+                assertThat(candidate.metadata())
+                    .containsEntry("codex_history_parent_id", parent)
+                    .containsEntry(
+                        "codex_history_parent_kind",
+                        List.of("canonical", "paginated").contains(scenario)
+                            ? "side_chat_history"
+                            : "attached_history"));
+  }
+
+  private static String paginatedStartup(String parent) {
+    return BOUNDARY.replace(
+            "Do not request escalated permissions or broader sandbox access unless the user explicitly asks for a mutation that requires it.",
+            "You may request escalated permissions or broader sandbox access for an operation the user explicitly asks for after this boundary, including a read-only operation, when that access is necessary and the thread's approval policy permits it.")
+        + "\n\n"
+        + """
+            Parent chat: {"threadId":"%s","hostId":"local"}
+            Use this reference with read_thread, send_message_to_thread, or wait_threads when those tools are available. Sending a message requires explicit user authorization in this side conversation.
+            """
+            .formatted(parent)
+            .stripTrailing();
   }
 
   @Test

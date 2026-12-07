@@ -35,16 +35,22 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Function;
+import java.util.function.Predicate;
+import java.util.regex.Pattern;
 
 /** Session Detail 页面的资源 API。 */
 public final class SessionDetailApiHandler {
 
+  private static final Pattern CODEX_SESSION_ID =
+      Pattern.compile("[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}");
   private final Function<Context, LoadedDetail> detailLoader;
+  private final Predicate<String> personalSessionExists;
 
   /** 创建对应对象。 */
   public SessionDetailApiHandler(QueryCompositionRoot queryRoot) {
     Objects.requireNonNull(queryRoot, "queryRoot must not be null");
     this.detailLoader = ctx -> loadPersonal(ctx, queryRoot);
+    this.personalSessionExists = key -> queryRoot.sessionDetail().hasIndexedSession(key);
   }
 
   /**
@@ -54,6 +60,7 @@ public final class SessionDetailApiHandler {
    */
   public SessionDetailApiHandler(Function<Context, LoadedDetail> detailLoader) {
     this.detailLoader = Objects.requireNonNull(detailLoader, "detailLoader 不得为 null");
+    this.personalSessionExists = null;
   }
 
   /** 处理 /api/sessions/{agent}/{sessionId}/meta 的 GET 请求。 */
@@ -91,11 +98,12 @@ public final class SessionDetailApiHandler {
             PageStateDto.ready()));
   }
 
-  private static Map<String, Object> readingMeta(LoadedDetail loaded, Map<String, Object> base) {
+  private Map<String, Object> readingMeta(LoadedDetail loaded, Map<String, Object> base) {
     var meta = new LinkedHashMap<>(base);
     try {
       var content = readingContent(loaded);
       if (content == null) return meta;
+      addHistoryParent(loaded, content, meta);
       if (content.header().totals().getOrDefault("calls", 0L) == 0) {
         var reader =
             new SessionContentReader(
@@ -120,6 +128,26 @@ public final class SessionDetailApiHandler {
     } catch (IOException exception) {
       throw new IllegalStateException("无法读取已验证的首问预览", exception);
     }
+  }
+
+  private void addHistoryParent(
+      LoadedDetail loaded, NormalizedSessionContent content, Map<String, Object> meta) {
+    if (personalSessionExists == null || !"codex".equals(loaded.echo().agent())) return;
+    var session = content.header().session();
+    Object value = session.get("codex_history_parent_id");
+    Object kind = session.getOrDefault("codex_history_parent_kind", "");
+    if (!(value instanceof String id)
+        || !CODEX_SESSION_ID.matcher(id).matches()
+        || id.equals(loaded.echo().sessionId())
+        || !List.of("side_chat_history", "attached_history").contains(kind)) return;
+    var relation = new LinkedHashMap<String, Object>();
+    relation.put("kind", kind);
+    relation.put("evidence", "source_declared");
+    relation.put("parentSessionId", id);
+    if (personalSessionExists.test("codex:" + id)) {
+      relation.put("parentUrl", "/sessions/codex/" + id);
+    }
+    meta.put("historyParent", relation);
   }
 
   private static void addFirstUserPrompt(Map<String, Object> meta, String text, String payloadId) {

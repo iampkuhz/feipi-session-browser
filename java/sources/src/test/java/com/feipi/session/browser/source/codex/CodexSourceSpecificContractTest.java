@@ -1361,6 +1361,31 @@ class CodexSourceSpecificContractTest {
     return adapter.discover(tempDir).orderedItems().getFirst();
   }
 
+  @Test
+  void unlinkedNeighborDoesNotPublishSubagentCount() throws IOException {
+    Path day = tempDir.resolve("sessions/2026/10/01");
+    Files.createDirectories(day);
+    Files.writeString(
+        day.resolve("rollout-child-unlinked.jsonl"),
+        """
+        {"type":"session_meta","payload":{"id":"child-unlinked","parent_thread_id":"precision"}}
+        {"type":"token_usage_record","payload":{"response_id":"child-response","usage":{"input_tokens":12}}}
+        """);
+    Candidate candidate =
+        discoverContentFixture(
+            """
+            {"type":"session_meta","payload":{"id":"precision"}}
+            """
+                + reportedZeroUsage());
+
+    assertThat(candidate.metadata()).doesNotContainKey("subagentInstanceCount");
+    var result = adapter.parse(candidate, null);
+    assertThat(result).isInstanceOf(SourceResult.Success.class);
+    try (var parsed = (SourceResult.Success) result) {
+      assertThat(parsed.records()).noneMatch(record -> record.relation().subagentId().isPresent());
+    }
+  }
+
   private static void assertPrecision(
       Candidate candidate, String input, String read, String write, String output) {
     assertThat(candidate.metadata())
@@ -1533,6 +1558,62 @@ class CodexSourceSpecificContractTest {
     assertThat(success.diagnostics())
         .extracting(SourceDiagnostic::code)
         .contains("SUBAGENT_SPAWN_AMBIGUOUS");
+  }
+
+  @Test
+  @DisplayName("不同 spawn 通过原始 ID 和路径指向同一个子线程时，不选任一父边")
+  void mixedSpawnAliasesCannotClaimTheSameChildInEitherOrder() throws IOException {
+    writeChildRollout("child-shared", "parent", "/root/shared", false);
+    writeChildRollout("child-good", "parent", "/root/good", false);
+    String parent =
+        """
+        {"type":"session_meta","payload":{"id":"parent"}}
+        """;
+    String byId =
+        """
+        {"type":"response_item","payload":{"type":"function_call","call_id":"spawn-id","name":"spawn_agent"}}
+        {"type":"response_item","payload":{"type":"function_call_output","call_id":"spawn-id","output":{"agent_id":"child-shared"}}}
+        """;
+    String byPath =
+        """
+        {"type":"response_item","payload":{"type":"custom_tool_call","call_id":"spawn-path","name":"spawn_agent"}}
+        {"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"spawn-path","output":{"task_name":"/root/shared"}}}
+        """;
+    String conflictingReport =
+        """
+        {"type":"response_item","payload":{"type":"function_call_output","call_id":"spawn-id","output":{"agent_id":"child-uncollected"}}}
+        """;
+    String independent =
+        """
+        {"type":"response_item","payload":{"type":"function_call","call_id":"spawn-good","name":"spawn_agent"}}
+        {"type":"response_item","payload":{"type":"function_call_output","call_id":"spawn-good","output":{"agent_id":"child-good"}}}
+        {"type":"token_usage_record","payload":{"response_id":"parent-response","usage":{"input_tokens":100,"cached_input_tokens":40,"output_tokens":20}}}
+        """;
+
+    for (String order :
+        List.of(
+            byId + byPath,
+            byPath + byId,
+            byId + conflictingReport + byPath,
+            conflictingReport + byPath + byId)) {
+      try (var parsed = parseContentFixture(parent + order + independent)) {
+        var records = parsed.records();
+        assertThat(records)
+            .noneMatch(record -> record.locator().contains("rollout-child-shared.jsonl"))
+            .noneMatch(
+                record ->
+                    record.relation().subagentId().filter("child-shared"::equals).isPresent());
+        assertThat(records)
+            .filteredOn(record -> "assistant".equals(record.eventType()))
+            .extracting(record -> record.relation().parentToolCallId().orElse(""))
+            .containsExactly("", "spawn-good");
+        assertThat(records.stream().mapToLong(record -> record.usage().total()).sum())
+            .isEqualTo(340);
+        assertThat(parsed.diagnostics())
+            .extracting(SourceDiagnostic::code)
+            .contains("SUBAGENT_SPAWN_AMBIGUOUS");
+      }
+    }
   }
 
   @Test

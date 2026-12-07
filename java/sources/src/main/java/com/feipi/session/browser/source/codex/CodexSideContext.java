@@ -43,12 +43,24 @@ final class CodexSideContext {
 
   private CodexSideContext() {}
 
+  /** 仅选择需要保留以供后续验证的有界启动模板候选，不赋予它启动边界身份。 */
+  static boolean startupCandidate(JsonNode event) {
+    String text = userInputText(event);
+    return text.length() <= 4096 && text.startsWith(HEAD);
+  }
+
   /** 过滤要求整条消息准确匹配启动模板及父引用，不使用宽松的前缀展示判断。 */
   static boolean isStartupOnlyBoundary(JsonNode event, String parentId) {
     if (event.path("payload").path("content").size() != 1) return false;
     String text = userInputText(event);
     return CodexActivityRange.canonicalBoundary(text)
         || text.equals(VARIANT_HEAD + PAGINATED_STARTUP_TAIL.formatted(parentId));
+  }
+
+  /** 校验新版启动声明中的父引用与当前会话的冻结父标识一致。 */
+  static boolean paginatedStartupWithParent(JsonNode event, String parentId) {
+    if (!startupCandidate(event) || event.path("payload").path("content").size() != 1) return false;
+    return userInputText(event).equals(VARIANT_HEAD + PAGINATED_STARTUP_TAIL.formatted(parentId));
   }
 
   private static String userInputText(JsonNode event) {

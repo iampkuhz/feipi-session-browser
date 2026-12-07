@@ -66,6 +66,16 @@ public final class SessionDetailUseCase {
   }
 
   /**
+   * 只判断同一读取范围内是否有会话，不打开目标会话的制品。
+   *
+   * @param sessionKey 会话主键
+   * @return 索引中是否可访问该会话
+   */
+  public boolean hasIndexedSession(String sessionKey) {
+    return repository.findSession(sessionKey).isPresent();
+  }
+
+  /**
    * 查询并装配会话详情，同时返回已加载的归一化制品。
    *
    * <p>HTTP/API 适配层如需基于归一化制品构建 round/payload 投影，可消费本方法返回的上下文，避免直接依赖具体制品加载器。

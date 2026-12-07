@@ -37,6 +37,12 @@ final class CodexForkReadingEvidence {
 
   private CodexForkReadingEvidence() {}
 
+  /** 仅验证来源声明内部一致，不把父索引存在或历史前缀已读当作已证实。 */
+  static String declaredParent(JsonNode metaEvent) {
+    var cut = cut(metaEvent, Long.MAX_VALUE);
+    return cut == null ? "" : cut.thread();
+  }
+
   static List<SourceReadingEvidence> read(
       Path child, JsonNode metaEvent, CancellationSignal cancellation) {
     var cut = cut(metaEvent, MAX_READING_BYTES);

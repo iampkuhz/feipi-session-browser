@@ -132,7 +132,6 @@
     var payloadId = override.payloadId || button.getAttribute("data-payload-id") || "";
     var title = override.title || button.getAttribute("data-payload-title") || button.textContent.trim() || "Payload";
     var kind = override.kind || button.getAttribute("data-payload-kind") || "";
-    if (!override.back && kind === 'tool_result') override.back = declaringResponse(button);
 
     var source = payloadId
       ? qs(document, 'template[data-payload-source="' + cssEscape(payloadId) + '"], [data-payload-source="' + cssEscape(payloadId) + '"]')
@@ -183,10 +182,17 @@
             if (body) {
               var rendered = local && response.localResults ? localPayloadNode(response, fetchUrl, button, modal) : payloadNodeFromJson(payload);
               body.replaceChildren(rendered);
-              appendPayloadNavigation(rendered, button, override);
-              if (kind === 'tool_result' && /^(?:tool_result|tool\.result)$/.test(payload.kind)) {
-                attachToolResultEvidence(rendered, button, payload, payloadId, subtitleEl, override.back);
+              var toolResult = kind === 'tool_result' && /^(?:tool_result|tool\.result)$/.test(payload.kind);
+              var declaringResponse = toolResult ? toolResultDeclaringResponse(button, payload, payloadId) : null;
+              var back = override.back;
+              if (declaringResponse && (!back || back.dataset.payloadId === declaringResponse.dataset.payloadId)) {
+                back = declaringResponse;
               }
+              appendPayloadNavigation(rendered, button, back);
+              if (toolResult) {
+                attachToolResultEvidence(rendered, button, payload, payloadId, subtitleEl);
+              }
+              appendRecordedResponseToolActions(rendered, payload, button, payloadId, kind);
               var path = button.getAttribute('data-attribution-path');
               if (path) appendInlineAttribution(rendered, path, payload, button);
               else if (/^round:(?:req|resp):/.test(payloadId)) {
@@ -416,6 +422,14 @@
     var items = makeEl('div', 'sd-local-results-items');
     section.append(items);
     var composition = !request && root.querySelector('.sd-reading-composition');
+    var incompleteResult = Number(page.offset || 0) !== 0;
+    var confirmedBlank = false;
+    function refreshResultComposition(current) {
+      if (!composition) return;
+      composition.resultScope = incompleteResult || current.coverage !== 'complete' || current.nextCursor ? 'partial'
+        : confirmedBlank && !composition.readingEntries.length ? 'empty' : 'complete';
+      renderReadingComposition(root, null, null);
+    }
     function appendVisibleResult(parent, title, text, source) {
       var ui = appendReadingBlock(parent, title, {text: text}, 'text');
       var tokens = estimateVisibleReadingTokens(text);
@@ -424,7 +438,8 @@
       if (request) ui.section.classList.replace('sd-content-block', 'sd-local-reference-body');
       if (composition && tokens != null) composition.readingEntries.push({kind: 'result', chars: chars, tokens: tokens});
     }
-    function appendPage(current) {
+    function appendPage(current, first) {
+      if (current.coverage !== 'complete') incompleteResult = true;
       (current.items || []).forEach(function (item) {
         var article = makeEl('section', 'sd-local-result');
         article.tabIndex = -1;
@@ -432,11 +447,18 @@
         article.setAttribute('data-local-result', '');
         article.append(makeEl('h4', '', (item.toolName || '工具') + ' · 结果记录'));
         var content = item.content || {};
-        if (content.state === 'missing') article.append(makeEl('p', 'sd-payload-empty', '此结果正文未记录。'));
-        else if (!content.text) article.append(makeEl('p', 'sd-payload-empty', '已记录空结果（不是缺失）。'));
-        else {
+        var available = content.state === 'available' && typeof content.text === 'string';
+        if (!available || content.truncated || item.identity !== 'confirmed') incompleteResult = true;
+        if (!available) article.append(makeEl('p', 'sd-payload-empty', '此结果正文未记录。'));
+        else if (!content.text) {
+          if (!content.truncated) confirmedBlank = true;
+          article.append(makeEl('p', 'sd-payload-empty', content.truncated ? '截断后无可读结果正文。' : '已记录空结果（不是缺失）。'));
+        } else {
           var output = content.truncated ? null : recordedToolOutput(content.text);
-          if (output && !output.text) article.append(makeEl('p', 'sd-payload-empty', '已记录空输出（不是缺失）。'));
+          if (output && !output.text) {
+            confirmedBlank = true;
+            article.append(makeEl('p', 'sd-payload-empty', '已记录空输出（不是缺失）。'));
+          }
           else appendVisibleResult(article, output ? '工具输出' : '结果正文', output ? output.text : content.text, '本地结果记录');
           if (output?.text) payloadCopyButton(article, output.text, '复制输出');
           payloadCopyButton(article, content.text, '复制此结果原文');
@@ -456,7 +478,7 @@
         } else if (item.identity !== 'confirmed') article.append(makeEl('p', 'sd-payload-warning', '此本地结果的来源尚未确认。'));
         items.append(article);
       });
-      if (composition) renderReadingComposition(root, null, null);
+      if (!first) refreshResultComposition(current);
       var previous = section.querySelector('[data-local-results-more]');
       if (previous) previous.remove();
       if (current.nextCursor) {
@@ -482,28 +504,33 @@
         section.append(more, pageError);
       }
     }
-    appendPage(page);
-    if (!(page.items || []).length) {
+    appendPage(page, true);
+    if (!(page.items || []).length && !page.nextCursor && !page.offset) {
       var unitemizedText = payload.text || payload.content || '';
       if (!request && payload.status === 'available' && unitemizedText) {
         var unitemized = makeEl('section', 'sd-content-block');
         unitemized.setAttribute('data-unitemized-tool-output', '');
         var unitemizedOutput = payload.truncated ? null : recordedToolOutput(unitemizedText);
         unitemized.append(makeEl('h4', '', payload.truncated ? '未分项工具记录（已截断；包含关系未确认）' : '未分项的工具输出（包含关系未确认）'));
-        if (unitemizedOutput && !unitemizedOutput.text) unitemized.append(makeEl('p', 'sd-payload-empty', '已记录空输出（不是缺失）。'));
+        if (payload.truncated) incompleteResult = true;
+        if (unitemizedOutput && !unitemizedOutput.text) {
+          confirmedBlank = true;
+          unitemized.append(makeEl('p', 'sd-payload-empty', '已记录空输出（不是缺失）。'));
+        }
         else appendVisibleResult(unitemized, payload.truncated ? '已记录正文（已截断）' : unitemizedOutput ? '工具输出' : 'Result',
           unitemizedOutput ? unitemizedOutput.text : unitemizedText, '已记录正文');
         if (unitemizedOutput?.text) payloadCopyButton(unitemized, unitemizedOutput.text, '复制输出');
-        renderReadingComposition(root, null, null);
         section.append(unitemized);
       } else if (!request) {
-        var notice = payload.status === 'available' && !payload.truncated ? '已记录空结果（不是缺失）。' : '工具结果正文未记录。';
+        confirmedBlank = page.coverage === 'complete' && explicitlyBlankPayload(payload);
+        var notice = confirmedBlank ? '已记录空结果（不是缺失）。' : '工具结果正文未记录。';
         section.append(makeEl('p', 'sd-payload-empty', notice));
       }
     }
-    if (page.coverage !== 'complete') section.append(makeEl('p', 'sd-payload-warning', '当前结果记录可能不完整，不能据此判断全部输入。'));
-    if (request) root.insertBefore(section, root.querySelector('.sd-reading-panel'));
-    else root.append(section);
+    if (page.coverage !== 'complete') section.append(makeEl('p', 'sd-payload-warning',
+      request ? '当前结果记录可能不完整，不能据此判断全部输入。' : '当前结果记录可能不完整，不能据此判断完整返回。'));
+    refreshResultComposition(page);
+    root.insertBefore(section, root.querySelector('.sd-reading-panel'));
     var requestRaw = request && root.querySelector('[data-payload-raw]');
     if (requestRaw) root.append(requestRaw);
     if (!request) {
@@ -578,36 +605,9 @@
         if (request) appendCacheReadSplit(section, tokens, total);
         var count = request ? data.requestToolResultCount : data.responseToolCallCount;
         if (count != null) appendKv(state, request ? '已记录工具结果' : '已记录工具指令', String(count));
-        if (!request && Array.isArray(data.responseTools) && data.responseTools.length) {
-          var tools = makeEl('section', 'sd-payload-section');
-          tools.append(makeEl('h3', '', '工具指令'));
+        if (!request && payload.responseTools === undefined) {
           var target = responseDestination(round, data.callId, data.scope, callLabel) || origin;
-          data.responseTools.forEach(function (tool) {
-            if (!tool.id) return;
-            var block = qs(parent, '[data-reading-category="toolCall"][data-tool-call-id="' + cssEscape(tool.id) + '"]');
-            var name = tool.name || '工具名称未记录';
-            var actions = makeEl('div', 'sd-payload-tool-actions');
-            actions.append(toolPayloadLink(tool.id, 'input', name, target, callLabel));
-            var observed = tool.resultObserved ?? (toolTracePair(tool.id)?.dataset.resultObserved === 'true');
-            if (observed) {
-              var result = toolPayloadLink(tool.id, 'result', name, target, callLabel);
-              if (tool.preview) result.dataset.toolInputPreview = tool.preview;
-              actions.append(result);
-            } else {
-              actions.append(makeEl('span', 'sd-reading-usage-note', '结果未记录'));
-            }
-            if (block) {
-              block.append(actions);
-            } else {
-              var item = makeEl('div', 'sd-payload-tool-link');
-              item.append(makeEl('strong', '', name), makeEl('code', '', tool.preview || '参数预览未记录'), actions);
-              tools.append(item);
-            }
-          });
-          if (tools.childElementCount === 1) return;
-          var empty = parent.querySelector('.sd-payload-empty');
-          if (empty && !(payload.reading || []).length) empty.replaceWith(tools);
-          else parent.querySelector('.sd-reading-panel').after(tools);
+          appendResponseToolActions(parent, data.responseTools, target, callLabel, false, payload.reading);
         }
       }).catch(function (error) {
         if (!current(intent)) return;
@@ -688,8 +688,8 @@
     meter.append(compositionBand(entries, input, 'sd-reading-cache-band'), compositionLegend(entries, input));
   }
 
-  function appendPayloadNavigation(parent, origin, override) {
-    if (!parent.classList.contains('sd-conversation-payload') && !override.back) return;
+  function appendPayloadNavigation(parent, origin, back) {
+    if (!parent.classList.contains('sd-conversation-payload') && !back) return;
     var navigation = makeEl('nav', 'sd-payload-navigation');
     navigation.setAttribute('aria-label', '载荷导航');
     function add(label, destination) {
@@ -699,7 +699,7 @@
       navigation.append(button);
       return button;
     }
-    if (override.back) add('返回 ' + payloadDestinationLabel(override.back), override.back);
+    if (back) add('返回 ' + payloadDestinationLabel(back), back);
     var path = origin?.dataset.attributionPath;
     if (path) {
       var peerPath = path.replace(/\/(request|response)(?=\?|$)/, function (_, side) {
@@ -742,17 +742,31 @@
     if (!round || !callId || (scope !== 'main' && scope !== 'subagent')) return null;
     var path = memberAttributionPath(round, callId, 'response');
     var known = qs(document, '[data-trace-detail] [data-attribution-path="' + cssEscape(path) + '"]');
-    if (known) return known;
+    return known || responseDestinationButton(round, {callId: callId, scope: scope}, callLabel);
+  }
+
+  function responseDestinationButton(round, call, callLabel) {
     var button = makeEl('button');
-    var call = { callId: callId, scope: scope };
-    button.dataset.attributionPath = path;
+    button.dataset.attributionPath = memberAttributionPath(round, call.callId, 'response');
     button.dataset.payloadKind = payloadKindFor(call, 'resp');
     button.dataset.payloadId = payloadIdFor(call, 'resp');
     button.dataset.payloadTitle = callLabel + ' · Response';
     return button;
   }
 
-  function declaringResponse(button) {
+  function toolResultDeclaringResponse(button, payload, payloadId) {
+    if (!payloadId.startsWith('tool:result:') || (payload.payloadId != null && payload.payloadId !== payloadId)) return null;
+    var evidence = payload.toolResult?.declaringResponse;
+    if (evidence !== undefined) {
+      if (!evidence || payload.payloadId !== payloadId || !Number.isSafeInteger(evidence.roundIndex) || evidence.roundIndex < 1
+          || typeof evidence.callId !== 'string' || !evidence.callId.trim() || typeof evidence.callKey !== 'string'
+          || !/^C\d+$/.test(evidence.callKey) || (evidence.scope !== 'main' && evidence.scope !== 'subagent')
+          || evidence.payloadId !== payloadIdFor(evidence, 'resp')) return null;
+      return responseDestinationButton(evidence.roundIndex, evidence,
+        roundDisplayLabel(evidence.roundIndex) + ' · ' + evidence.callKey);
+    }
+    // 新版载荷都带 responseTools；整个工具证据缺失也不能从展开行猜测归属。
+    if (payload.responseTools !== undefined) return null;
     var owner = button.closest('[data-declaring-call-id]') ||
       button.closest('.sd-tool-group')?.querySelector('[data-declaring-call-id]');
     var callId = owner?.dataset.declaringCallId;
@@ -780,7 +794,57 @@
     return button;
   }
 
-  function attachToolResultEvidence(parent, origin, payload, payloadId, subtitle, response) {
+  function appendRecordedResponseToolActions(parent, payload, origin, id, kind) {
+    if (payload.kind !== kind || !/^(?:llm_response|subagent_response)$/.test(kind) || !payload.responseTools?.length) return;
+    var label = payloadDestinationLabel(origin).split(' · ').filter(function (part) {
+      return /^(?:R\d+|C\d+|SR\d+|记录 \d+|Subagent)$/.test(part);
+    }).join(' · ');
+    var destination = makeEl('button');
+    destination.dataset.payloadId = id;
+    destination.dataset.payloadKind = kind;
+    destination.dataset.payloadTitle = [label, 'Response'].filter(Boolean).join(' · ');
+    if (origin.dataset.attributionPath) destination.dataset.attributionPath = origin.dataset.attributionPath;
+    appendResponseToolActions(parent, payload.responseTools, destination, label, true, payload.reading);
+  }
+
+  function appendResponseToolActions(parent, tools, origin, callLabel, authoritative, reading) {
+    if (!origin || !Array.isArray(tools) || !tools.length) return;
+    var unplaced = makeEl('section', 'sd-payload-section');
+    unplaced.append(makeEl('h3', '', '工具指令'));
+    var placed = new Set();
+    tools.forEach(function (tool) {
+      if (!tool?.id || placed.has(tool.id)) return;
+      placed.add(tool.id);
+      var block = qs(parent, '[data-reading-category="toolCall"][data-tool-call-id="' + cssEscape(tool.id) + '"]');
+      var name = tool.name || '工具名称未记录';
+      var actions = makeEl('div', 'sd-payload-tool-actions');
+      var inputObserved = authoritative ? tool.inputObserved === true : tool.inputObserved !== false;
+      var resultObserved = authoritative ? tool.resultObserved === true
+        : tool.resultObserved ?? (toolTracePair(tool.id)?.dataset.resultObserved === 'true');
+      if (inputObserved) actions.append(toolPayloadLink(tool.id, 'input', name, origin, callLabel));
+      else actions.append(makeEl('span', 'sd-reading-usage-note', '参数未记录'));
+      if (resultObserved) {
+        var result = toolPayloadLink(tool.id, 'result', name, origin, callLabel);
+        if (tool.preview) result.dataset.toolInputPreview = tool.preview;
+        actions.append(result);
+      } else {
+        actions.append(makeEl('span', 'sd-reading-usage-note', '结果未记录'));
+      }
+      if (block) block.append(actions);
+      else {
+        var item = makeEl('div', 'sd-payload-tool-link');
+        item.dataset.toolCallId = tool.id;
+        item.append(makeEl('strong', '', name), makeEl('code', '', tool.preview || '参数预览未记录'), actions);
+        unplaced.append(item);
+      }
+    });
+    if (unplaced.childElementCount === 1) return;
+    var empty = parent.querySelector('.sd-payload-empty');
+    if (empty && !(reading || []).length) empty.replaceWith(unplaced);
+    else parent.querySelector('.sd-reading-panel').before(unplaced);
+  }
+
+  function attachToolResultEvidence(parent, origin, payload, payloadId, subtitle) {
     if (!payloadId.startsWith('tool:result:')) return;
     var id = payloadId.slice('tool:result:'.length);
     var evidence = payload.toolResult || {};
@@ -797,7 +861,7 @@
     var ui = appendReadingBlock(parent, name + ' · 命令与参数',
       {text: preview || '尚未读取同一工具的参数。'}, 'tool');
     ui.section.dataset.resultCommand = '';
-    parent.prepend(ui.section);
+    parent.querySelector('[data-tool-result-original]')?.before(ui.section);
     if (inner) {
       var facts = makeEl('aside', 'sd-reading-compression');
       facts.dataset.toolInnerEvidence = '';
@@ -806,7 +870,7 @@
       facts.append(makeEl('strong', '', '子命令观测'),
         makeEl('p', 'sd-reading-token-note', [state, time && '子命令耗时 ' + time].filter(Boolean).join(' · ') || '状态和耗时未记录。'),
         makeEl('p', 'sd-reading-token-note', '来自已关联的子命令，不代表外层工具状态或总耗时。'));
-      ui.section.after(facts);
+      (parent.querySelector('.sd-local-results, .sd-reading-panel') || ui.section).before(facts);
     }
     if (preview) describeReadingBlock(ui, preview, null, '已记录的参数预览');
     var read = makeEl('button', 'sd-btn sd-btn--secondary sd-btn--sm', '读取完整参数');
@@ -821,14 +885,15 @@
       read.disabled = true;
       readSessionContentPage(url).then(function (input) {
         if (!current()) return;
-        var text = input.kind === 'tool_input' && (!input.callId || input.callId === id) ? input.text || input.content : '';
-        var command = input.truncated ? null : recordedCommand(text);
-        ui.body.firstChild.textContent = command || text || '参数未记录';
+        var reading = input.kind === 'tool_input' && (!input.callId || input.callId === id) ? toolInputReading(input) : {};
+        var shown = reading.command ?? reading.text;
+        ui.body.firstChild.textContent = shown || '参数未记录';
         ui.head.querySelector('.sd-reading-block-meta')?.remove();
-        if (text) describeReadingBlock(ui, command || text, null, input.truncated ? '已记录参数（已截断）' : '已记录参数');
-        if (command && command !== text) {
-          var callLabel = response ? payloadDestinationLabel(response).replace(/ · Response$/, '') : '';
-          ui.section.append(toolPayloadLink(id, 'input', name, origin, callLabel));
+        if (shown) {
+          describeReadingBlock(ui, shown, null, reading.command != null ? '命令文本（完整参数另列）'
+            : input.truncated ? '已记录参数（已截断）' : '已记录参数');
+          if (reading.command != null) appendToolInputParameters(ui.section, reading.text);
+          else payloadCopyButton(ui.section, reading.text, '复制原始参数');
         }
         read.remove();
       }).catch(function (error) {
@@ -839,17 +904,6 @@
         if (refresh) read.onclick = function () { location.reload(); };
       }).finally(function () { if (current()) read.disabled = false; });
     };
-  }
-
-  function recordedCommand(text) {
-    try {
-      var value = JSON.parse(text);
-      return [value?.command, value?.cmd].find(function (item) {
-        return typeof item === 'string' && item.trim();
-      });
-    } catch (ignored) {
-      return null; // 非 JSON 参数保持已有脱敏文本，不推断其结构。
-    }
   }
 
   function openPayload(button) {
@@ -1042,7 +1096,8 @@
       return !max || entry.tokens > max.tokens ? entry : max;
     }, null);
     var result = composition.dataset.direction === 'Result';
-    if (result && visible > 0) total = visible;
+    var partialResult = result && composition.resultScope === 'partial';
+    if (result && !partialResult && visible > 0) total = visible;
     if (isMeasuredToken(reasoning) && reasoning > 0) {
       entries.push({key: 'reasoning', label: '推理（来源报告）', tokens: reasoning});
     }
@@ -1057,9 +1112,7 @@
       entries.push({key: 'remainder', label: '未识别', tokens: total - accounted, estimated: visible > 0});
     }
     var format = readingNumber.format;
-    var caption = result
-      ? (visible ? '可读返回正文总量：约 ' + format(visible) + ' tokens。' : '没有可估算的返回正文；总量未知。') +
-        ' 工具结果不计为独立模型调用；命令与参数不计入。' :
+    var caption = result ? resultCompositionCaption(visible, composition.resultScope) :
       !isMeasuredToken(total) ? '本次' + composition.dataset.direction + '总 Token 未知，比例与余量未计算。' :
         '本次' + composition.dataset.direction + '来源报告总量：' + format(total) + ' tokens。' +
           (valid ? '比例以该方向的总量为分母。' : '可见估算与已报告分项之和超过总量，不计算比例或负余量。');
@@ -1068,7 +1121,7 @@
     if (reasoning === 0) caption += ' 推理：来源显式上报为 0 tokens。';
     if (!result && hasDenominator) caption += ' 有依据的分项覆盖' +
       (visible > 0 ? '约 ' : ' ') + TokenProvenance.percent(accounted / total * 100) + '。';
-    if (valid && total === accounted) caption += ' 未识别 ' + (visible > 0 && !result ? '约 ' : '') + '0 tokens。';
+    if (!result && valid && total === accounted) caption += ' 未识别 ' + (visible > 0 ? '约 ' : '') + '0 tokens。';
     if (!result && visible) caption += ' 可见文本约 ' + format(visible) +
       ' tokens（本地估算；原始记录与本机参考不计入）。';
     note.textContent = caption;
@@ -1079,6 +1132,15 @@
       composition.append(makeEl('p', 'sd-reading-token-note', '最大可见项：' + largest.label + '（约 ' +
         format(largest.tokens) + ' tokens）。可优先检查是否能精简；不代表可省下等量 Token。'));
     }
+  }
+
+  function resultCompositionCaption(visible, scope) {
+    var caption = scope === 'partial'
+      ? (visible ? '已加载返回正文估算：约 ' + readingNumber.format(visible) + ' tokens；完整返回未知。' :
+        '已加载的返回正文暂无可估算文本；完整返回未知。')
+      : visible ? '可读返回正文总量：约 ' + readingNumber.format(visible) + ' tokens。'
+        : scope === 'empty' ? '已记录空返回正文：0 tokens（可读正文）。' : '没有可估算的返回正文；总量未知。';
+    return caption + ' 工具结果不计为独立模型调用；命令与参数不计入。';
   }
 
   function compositionLegend(entries, total) {
@@ -1142,24 +1204,36 @@
     }[kind];
   }
 
-  // 有界、只读地解开明确的 output/result 包装；不执行脚本，不从说明文字猜输出。
+  function explicitlyBlankPayload(payload) {
+    return payload.status === 'available' && !payload.truncated && !(payload.text || payload.content) &&
+      (typeof payload.text === 'string' || typeof payload.content === 'string');
+  }
+
+  // 只剥离有明确标记的传输框架；业务 JSON 的字段不代表 stdout。
   function recordedToolOutput(raw) {
     if (raw.length > 1024 * 1024) return null;
-    var current = raw;
-    var envelope = /^Script completed\r?\nWall time [\d.]+ seconds\r?\nOutput:\r?\n([\s\S]*)$/.exec(current);
-    if (envelope) current = envelope[1];
-    var fields = envelope ? ['Output'] : [];
-    for (var depth = 0; depth < 4; depth += 1) {
-      var value;
-      try { value = JSON.parse(current); } catch (ignored) { break; }
-      if (!value || Array.isArray(value) || typeof value !== 'object') break;
-      var keys = ['output', 'result'].filter(function (key) { return Object.prototype.hasOwnProperty.call(value, key); });
-      if (keys.length !== 1 || typeof value[keys[0]] !== 'string') break;
-      current = value[keys[0]];
-      fields.push(keys[0]);
-    }
-    if (!fields.length) return null;
-    return { text: current, field: fields.join(' → ') };
+    var envelope = /^Script completed\r?\nWall time [\d.]+ seconds\r?\nOutput:\r?\n([\s\S]*)$/.exec(raw);
+    var current = envelope ? envelope[1] : raw;
+    var output = executorEnvelopeOutput(current);
+    if (output != null) return {text: output, field: envelope ? 'Output → output' : 'output'};
+    return envelope ? {text: current, field: 'Output'} : null;
+  }
+
+  function executorEnvelopeOutput(text) {
+    if (!text.trimStart().startsWith('{')) return null;
+    var value;
+    try { value = JSON.parse(text); } catch (ignored) { return null; }
+    if (!value || Array.isArray(value) || typeof value !== 'object') return null;
+    var keys = Object.keys(value);
+    if (!keys.every(function (key) { return ['chunk_id', 'exit_code', 'original_token_count', 'output', 'script', 'wall_time'].includes(key); })) return null;
+    var occurrences = text.match(/"(?:[^"\\]|\\.)*"[ \t\r\n]*:/g);
+    if (occurrences?.length !== keys.length) return null;
+    if (typeof value.chunk_id !== 'string' || !value.chunk_id.trim() ||
+        !Number.isSafeInteger(value.exit_code) || !Number.isSafeInteger(value.original_token_count) ||
+        value.original_token_count < 0 || typeof value.output !== 'string') return null;
+    if ('script' in value && typeof value.script !== 'string') return null;
+    if ('wall_time' in value && (typeof value.wall_time !== 'number' || !Number.isFinite(value.wall_time) || value.wall_time < 0)) return null;
+    return value.output;
   }
 
   // Only a complete, bounded, single literal field; matching the entire object rejects duplicate/escaped keys and wrappers.
@@ -1170,6 +1244,20 @@
     var command;
     try { command = JSON.parse(match[1]); } catch (ignored) { return null; }
     return /[\r\n]/.test(command) ? command : null;
+  }
+
+  function toolInputReading(payload) {
+    var text = payload.text || payload.content || '';
+    var status = payload.status || (payload.truncated ? 'truncated' : 'available');
+    return {text: text, command: status === 'available' && !payload.truncated ? recordedMultilineToolInput(text) : null};
+  }
+
+  function appendToolInputParameters(parent, text) {
+    var parameters = makeEl('details', 'sd-payload-original');
+    parameters.setAttribute('data-tool-input-original', '');
+    parameters.append(makeEl('summary', '', '完整原始参数（JSON）'), makeEl('pre', '', text));
+    payloadCopyButton(parameters, text, '复制原始参数');
+    parent.append(parameters);
   }
 
   function payloadCopyButton(parent, text, label) {
@@ -1221,7 +1309,7 @@
     }[kind] || "Content";
     if (payload.truncated) main.appendChild(makeEl("p", "sd-payload-warning", "内容已截断。"));
     if (text) {
-      var command = kind === 'tool_input' && status === 'available' && !payload.truncated ? recordedMultilineToolInput(text) : null;
+      var command = kind === 'tool_input' ? toolInputReading(payload).command : null;
       var output = kind === 'tool_result' && !payload.truncated ? recordedToolOutput(text) : null;
       if (command !== null) {
         var input = makeEl('div', '');
@@ -1229,12 +1317,7 @@
         appendPreBlock(input, '命令文本（本次工具参数，不拆分调用）', command, 'text');
         payloadCopyButton(input, command, '复制命令文本');
         main.append(input);
-        var parameters = makeEl('details', 'sd-payload-original');
-        parameters.setAttribute('data-tool-input-original', '');
-        parameters.append(makeEl('summary', '', '完整原始参数（JSON）'));
-        parameters.append(makeEl('pre', '', text));
-        payloadCopyButton(parameters, text, '复制原始参数');
-        main.append(parameters);
+        appendToolInputParameters(main, text);
       } else if (output) {
         appendKv(meta, '展示', '提取 ' + output.field + ' 正文；其余字段见原始载荷');
         var result = makeEl('div', 'sd-tool-output');
@@ -1276,7 +1359,7 @@
   function isCurrentReading(block, kind, title) {
     if (title === 'Result') return true;
     if (block.source === 'reconstructed') return false;
-    return kind === 'current' || kind === 'side' || kind === 'toolCall' && title === 'Response'
+    return kind === 'current' || kind === 'toolCall' && title === 'Response'
       || kind === 'toolResult' && title === 'Request';
   }
 
@@ -1293,6 +1376,9 @@
     composition.setAttribute('aria-label', 'Token 构成');
     composition.dataset.direction = title;
     composition.readingEntries = [];
+    if (title === 'Result') {
+      composition.resultScope = payload.truncated ? 'partial' : explicitlyBlankPayload(payload) ? 'empty' : 'complete';
+    }
     var panel = makeEl('div', 'sd-reading-panel');
     panel.append(composition);
     main.append(panel);
@@ -1306,6 +1392,7 @@
     reading = reading.filter(function (block) {
       return !['configuration', 'context_snapshot', 'response_evidence', 'response_compaction'].includes(block.kind);
     });
+    var sideContext = reading.some(function (block) { return block.kind === 'side_context'; });
     if (responseEvidence.length) {
       var evidence = makeEl('aside', 'sd-reading-compression');
       evidence.dataset.responseEvidence = '';
@@ -1320,7 +1407,7 @@
       compression.append(makeEl('strong', '', '本次调用前已压缩上下文'),
         makeEl('p', 'sd-reading-token-note', snapshot.text || '压缩正文未列入 Token 构成。'));
       main.append(compression);
-    } else if (reading.some(function (block) { return block.kind === 'side_context' && block.source === 'current'; }) &&
+    } else if (sideContext &&
         !reading.some(function (block) { return block.kind === 'conversation' && block.label === 'User' && block.source === 'current'; })) {
       main.append(makeEl('p', 'sd-reading-usage-note', '本次未记录用户原话；Side Chat 启动上下文不是用户提问。'));
     }
@@ -1337,8 +1424,9 @@
       var host = isCurrentReading(block, kind, title) ? current : context;
       var ui = appendReadingBlock(host, label, block, "text", title === "Request");
       ui.section.dataset.readingCategory = kind;
-      if (title === 'Response' && block.kind === 'tool_call' && block.toolCallId &&
-          (block.text?.trim() || ui.body.textContent.trim())) ui.section.dataset.toolCallId = block.toolCallId;
+      if (title === 'Response' && block.kind === 'tool_call' && block.toolCallId && block.source !== 'reconstructed') {
+        ui.section.dataset.toolCallId = block.toolCallId;
+      }
       var source = block.source === 'reconstructed' ? '根据早期本地记录重建' :
         block.source === 'current' ? '本次记录' : title === 'Result' ? '该调用的本地返回记录' : '';
       if (source) ui.section.dataset.readingSource = block.source;
@@ -1352,7 +1440,8 @@
       }
     });
     if (!current.childElementCount && !responseEvidence.length) {
-      var empty = payload.unconfirmedContext ? "未确认可单列的正文，请查看原始记录。"
+      var empty = title === 'Result' && explicitlyBlankPayload(payload) ? '已记录空结果（不是缺失）。'
+        : payload.unconfirmedContext ? "未确认可单列的正文，请查看原始记录。"
         : title === "Request" && raw ? "未单列输入正文；仍有本地记录，请展开“原始记录”查证。" : title + " 正文未记录";
       current.append(makeEl("p", "sd-payload-empty", empty));
     }
@@ -1360,7 +1449,7 @@
     else main.insertBefore(current, panel);
     if (title === 'Request') appendToolsEvidence(context, reading);
     if (context.childElementCount) {
-      context.prepend(makeEl('summary', '', '指令、工具定义与历史上下文'));
+      context.prepend(makeEl('summary', '', sideContext ? '指令、工具定义与历史上下文（含 Side Chat 启动上下文）' : '指令、工具定义与历史上下文'));
       main.append(context);
     }
     if (configuration.length) {

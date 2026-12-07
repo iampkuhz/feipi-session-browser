@@ -1,6 +1,7 @@
 package com.feipi.session.browser.index.store.sqlite.mapper;
 
 import com.feipi.session.browser.domain.enums.CallScope;
+import com.feipi.session.browser.domain.normalized.NormalizedAgent;
 import com.feipi.session.browser.domain.normalized.NormalizedCall;
 import com.feipi.session.browser.domain.normalized.NormalizedToolExecution;
 import java.util.HashSet;
@@ -22,13 +23,23 @@ final class ContentSessionAggregate {
   boolean sequenceObserved;
   String firstModel = "";
   String lastTimestamp = "";
-  final Set<String> subagentIds = new HashSet<>();
+  final Set<String> subagentIdentities = new HashSet<>();
+  private final boolean codex;
+
+  ContentSessionAggregate(NormalizedAgent agent) {
+    codex = agent == NormalizedAgent.CODEX;
+  }
 
   void add(NormalizedCall call) {
     if (calls++ == 0) firstModel = call.model();
     lastTimestamp = call.timestamp().orElse("");
-    if (call.scope() == CallScope.MAIN) mainCalls++;
-    else call.parentCallId().ifPresent(subagentIds::add);
+    if (call.scope() == CallScope.MAIN) {
+      mainCalls++;
+    } else if (codex) {
+      call.subagentId().filter(id -> !id.isBlank()).ifPresent(subagentIdentities::add);
+    } else {
+      call.parentCallId().ifPresent(subagentIdentities::add);
+    }
     toolCalls += call.response().toolCallIds().size();
     output += call.usage().output();
     fresh += call.usage().fresh();
@@ -39,6 +50,8 @@ final class ContentSessionAggregate {
 
   void add(NormalizedToolExecution tool) {
     tools++;
+    if (codex && tool.scope() == CallScope.SUBAGENT)
+      tool.subagentId().filter(id -> !id.isBlank()).ifPresent(subagentIdentities::add);
     if (tool.durationMs() != null) toolDurationMs += tool.durationMs();
     if (tool.status().isPresent()) failedTools++;
   }

@@ -11,6 +11,7 @@ import com.feipi.session.browser.domain.normalized.NormalizedCallResponse;
 import com.feipi.session.browser.domain.normalized.NormalizedCallUsage;
 import com.feipi.session.browser.domain.normalized.NormalizedConstants;
 import com.feipi.session.browser.domain.normalized.NormalizedSessionArtifact;
+import com.feipi.session.browser.domain.normalized.NormalizedSessionContent;
 import com.feipi.session.browser.domain.normalized.NormalizedToolExecution;
 import com.feipi.session.browser.index.store.sqlite.row.SessionArtifactRow;
 import com.feipi.session.browser.index.store.sqlite.row.SessionRow;
@@ -680,6 +681,83 @@ class ArtifactRowMapperTest {
   class SubagentCounting {
 
     @Test
+    void codexCountsObservedChildIdsNotParentCallsOrDiscoveryMetadata() throws Exception {
+      var main = createCall(1, CallScope.MAIN, NormalizedCallUsage.empty(), List.of());
+      var calls =
+          List.of(
+              main,
+              childCall(2, main.callId(), "synthetic-a"),
+              childCall(3, main.callId(), "synthetic-b"),
+              childCall(4, main.callId(), ""));
+      var tools =
+          List.of(
+              observedTool("same-child", calls.get(1).callId(), CallScope.SUBAGENT, "synthetic-a"),
+              observedTool("tool-only", main.callId(), CallScope.SUBAGENT, "synthetic-c"),
+              observedTool("main-tool", main.callId(), CallScope.MAIN, "synthetic-d"));
+      Map<String, Object> session =
+          new HashMap<>(Map.of("session_key", "codex:synthetic", "session_id", "synthetic"));
+      for (boolean withDiscoveryCount : List.of(false, true)) {
+        if (withDiscoveryCount) session.put("subagentInstanceCount", 9L);
+        var artifact =
+            new NormalizedSessionArtifact(
+                NormalizedConstants.SCHEMA_VERSION,
+                NormalizedAgent.CODEX,
+                List.of(),
+                session,
+                calls,
+                tools,
+                List.of(),
+                Map.of(),
+                Map.of());
+        assertThat(ArtifactRowMapper.toSessionRow(artifact, 0, null).subagentInstanceCount())
+            .isEqualTo(3);
+        assertThat(
+                ArtifactRowMapper.toContentSessionRow(
+                        NormalizedSessionContent.fromArtifact(artifact), 0, null)
+                    .subagentInstanceCount())
+            .isEqualTo(3);
+      }
+    }
+
+    private static NormalizedCall childCall(int index, String parentCallId, String subagentId) {
+      var call = createCall(index, CallScope.SUBAGENT, NormalizedCallUsage.empty(), List.of());
+      return new NormalizedCall(
+          call.callId(),
+          index,
+          call.callKey(),
+          call.scope(),
+          Optional.of(parentCallId),
+          Optional.empty(),
+          Optional.empty(),
+          call.model(),
+          call.timestamp(),
+          call.usage(),
+          call.request(),
+          call.response(),
+          List.of(),
+          List.of(),
+          Map.of(),
+          Map.of(),
+          Optional.of(subagentId),
+          Optional.empty());
+    }
+
+    private static NormalizedToolExecution observedTool(
+        String callId, String owner, CallScope scope, String subagentId) {
+      return new NormalizedToolExecution(
+          callId,
+          "synthetic-tool",
+          scope,
+          owner,
+          Optional.empty(),
+          Optional.empty(),
+          Optional.empty(),
+          0,
+          List.of(),
+          Optional.of(subagentId));
+    }
+
+    @Test
     @DisplayName("subagent_instance_count 统计唯一子 agent 实例数")
     void subagentInstanceCountUnique() {
       NormalizedCallUsage usage = NormalizedCallUsage.empty();
@@ -751,6 +829,25 @@ class ArtifactRowMapperTest {
       SessionRow row = ArtifactRowMapper.toSessionRow(artifact, 0, null);
 
       assertThat(row.subagentInstanceCount()).isEqualTo(2);
+    }
+
+    @Test
+    void claudeMetadataStillProvidesSubagentCount() throws Exception {
+      var artifact =
+          buildArtifact(
+              Map.of(
+                  "session_key", "claude_code:synthetic",
+                  "session_id", "synthetic",
+                  "subagentInstanceCount", 5L),
+              List.of(),
+              List.of());
+      assertThat(ArtifactRowMapper.toSessionRow(artifact, 0, null).subagentInstanceCount())
+          .isEqualTo(5);
+      assertThat(
+              ArtifactRowMapper.toContentSessionRow(
+                      NormalizedSessionContent.fromArtifact(artifact), 0, null)
+                  .subagentInstanceCount())
+          .isEqualTo(5);
     }
   }
 

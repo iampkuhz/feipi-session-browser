@@ -39,7 +39,7 @@ final class CodexMetadataProjection {
         toolOutput ? CodexSourceAdapter.metadataSpawnOutput(payload.get("output")) : null;
     boolean metadata = "session_meta".equals(type);
     boolean sideCheckpoint =
-        CodexActivityRange.sidePolicy(event) || CodexActivityRange.sideBoundary(event);
+        CodexActivityRange.sidePolicy(event) || CodexSideContext.startupCandidate(event);
     if (!usage
         && !boundary
         && !metadata

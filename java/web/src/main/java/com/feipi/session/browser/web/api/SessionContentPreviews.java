@@ -1,8 +1,12 @@
 package com.feipi.session.browser.web.api;
 
+import com.fasterxml.jackson.core.JsonFactory;
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.core.JsonToken;
 import com.feipi.session.browser.application.sessiondetail.CallReadingEvidence;
 import com.feipi.session.browser.application.sessiondetail.PayloadCallContentExtractor;
 import com.feipi.session.browser.application.sessiondetail.ToolInputContents;
+import com.feipi.session.browser.domain.enums.CallScope;
 import com.feipi.session.browser.domain.normalized.NormalizedAgent;
 import com.feipi.session.browser.domain.normalized.NormalizedCall;
 import com.feipi.session.browser.domain.normalized.NormalizedCollaborationAction;
@@ -25,6 +29,13 @@ import java.util.Set;
 
 /** 只保留遮蔽后的短文本和引用元数据；不将完整载荷或工具输出物化到首屏。 */
 final class SessionContentPreviews {
+  private static final int MAX_TOOL_NAME = 180;
+  private static final Set<String> RESULT_TYPES =
+      Set.of("tool_result", "function_call_output", "custom_tool_call_output");
+  private static final List<String> RESULT_ID_FIELDS =
+      List.of("tool_call_id", "tool_use_id", "call_id");
+  private static final JsonFactory RESULT_READER =
+      new JsonFactory().enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION);
   private final boolean codex;
   private final Map<String, Entry> entries = new HashMap<>();
   private final Map<String, List<NormalizedSequenceChunk>> sequences = new HashMap<>();
@@ -35,9 +46,10 @@ final class SessionContentPreviews {
   private final Map<String, Integer> firstUserRound = new HashMap<>();
   private final Set<String> shownUserRefs = new HashSet<>();
   private final Set<String> shownUserRounds = new HashSet<>();
-  private final Set<String> resultIds = new HashSet<>();
+  private final Map<String, Boolean> resultIds = new HashMap<>();
   private NormalizedToolExecution resultTool;
   private boolean ambiguousResultTool;
+  private ResultDeclaration resultDeclaration;
   private final Map<String, Origin> origins = new HashMap<>();
   private final Map<String, String> declarations = new HashMap<>();
   private final Map<String, ToolClaim> collaborationTools = new HashMap<>();
@@ -90,6 +102,9 @@ final class SessionContentPreviews {
           for (String id : call.response().toolCallIds()) {
             if (result.declarations.putIfAbsent(id, call.callId()) != null)
               result.conflicts.add(id);
+            if (id.equals(resultToolId))
+              result.resultDeclaration =
+                  new ResultDeclaration(call.callId(), call.callKey(), origin);
           }
           for (var source : call.sourceUnits()) {
             if (!"user".equals(source.get("role")))
@@ -195,10 +210,66 @@ final class SessionContentPreviews {
   }
 
   boolean hasToolResult(String id) {
-    return resultIds.contains(id);
+    return resultIds.containsKey(id);
+  }
+
+  /** 只对当前响应的唯一声明开放链接；拒绝跨调用重用以及执行上下文冲突。 */
+  List<ApiResponses.ResponseToolEvidence> responseTools(NormalizedCall call) {
+    if (conflicts.contains("call:" + call.callId())) return List.of();
+    var inline = ToolInputContents.inline(call);
+    var result = new ArrayList<ApiResponses.ResponseToolEvidence>();
+    for (String id : call.response().toolCallIds()) {
+      if (conflicts.contains(id) || !call.callId().equals(declarations.get(id))) continue;
+      var execution = collaborationTools.get(id);
+      if (execution != null && !declaredBy(call.callId(), origins.get(call.callId()), execution))
+        continue;
+      var input = inline.get(id);
+      var summary =
+          input == null || input.input().isBlank()
+              ? tools.get(id)
+              : ToolInputPreview.summarize(input);
+      String name = input == null ? "" : input.name();
+      if (name.isBlank() && execution != null) name = execution.name();
+      name = SensitiveFieldPolicy.DEFAULT.applyMasking(name);
+      if (name.codePointCount(0, name.length()) > MAX_TOOL_NAME)
+        name = name.substring(0, name.offsetByCodePoints(0, MAX_TOOL_NAME - 1)) + "…";
+      String preview = summary == null ? "" : summary.preview();
+      result.add(
+          new ApiResponses.ResponseToolEvidence(
+              id, name, preview, !preview.isBlank(), Boolean.TRUE.equals(resultIds.get(id))));
+    }
+    return List.copyOf(result);
+  }
+
+  private static boolean declaredBy(String callId, Origin origin, ToolClaim execution) {
+    return origin != null
+        && callId.equals(execution.callId())
+        && origin.scope() == execution.origin().scope()
+        && (origin.scope() != CallScope.SUBAGENT
+            || origin.actor().equals(execution.origin().actor()));
+  }
+
+  Optional<ResultDeclaration> resultDeclaration() {
+    if (resultTool == null || ambiguousResultTool || resultDeclaration == null)
+      return Optional.empty();
+    String id = resultTool.toolCallId();
+    String callId = resultDeclaration.callId();
+    var execution = collaborationTools.get(id);
+    return Boolean.TRUE.equals(resultIds.get(id))
+            && !conflicts.contains(id)
+            && !conflicts.contains("call:" + callId)
+            && callId.equals(declarations.get(id))
+            && execution != null
+            && declaredBy(callId, resultDeclaration.origin(), execution)
+        ? Optional.of(resultDeclaration)
+        : Optional.empty();
   }
 
   ApiResponses.ToolResultEvidence toolResultEvidence() {
+    return toolResultEvidence(null);
+  }
+
+  ApiResponses.ToolResultEvidence toolResultEvidence(ApiResponses.DeclaringResponse response) {
     if (resultTool == null || ambiguousResultTool) return null;
     return new ApiResponses.ToolResultEvidence(
         SensitiveFieldPolicy.DEFAULT.applyMasking(resultTool.name()),
@@ -209,7 +280,8 @@ final class SessionContentPreviews {
             .filter(com.feipi.session.browser.domain.source.SourceToolObservation::measuresTool)
             .map(observation -> observation.durationNanos())
             .orElse(null),
-        ToolFailureEvidence.innerCommand(resultTool.observation().orElse(null)));
+        ToolFailureEvidence.innerCommand(resultTool.observation().orElse(null)),
+        response);
   }
 
   boolean hasPayload(NormalizedCall call, boolean request) {
@@ -236,17 +308,47 @@ final class SessionContentPreviews {
         if (block instanceof Map<?, ?>) observeResult(block, null, null);
       }
     }
-    var types = List.of("tool_result", "function_call_output", "custom_tool_call_output");
-    if (!(type != null && types.contains(type))
-        && !types.contains(String.valueOf(payload.get("type")))) return;
-    for (String field : List.of("tool_call_id", "tool_use_id", "call_id")) {
+    boolean typedCatalog = type != null && RESULT_TYPES.contains(type);
+    if (!typedCatalog && !RESULT_TYPES.contains(String.valueOf(payload.get("type")))) return;
+    for (String field : RESULT_ID_FIELDS) {
       if (payload.get(field) instanceof String id && !id.isBlank()) {
-        resultIds.add(id);
+        boolean exact = label == null || label.isBlank() || label.equals(id);
+        resultIds.merge(id, exact, Boolean::logicalOr);
         break;
       }
     }
     if (label != null && !label.isBlank()) {
-      resultIds.add(label);
+      boolean exact =
+          typedCatalog && value instanceof String raw && matchesResultIdentity(raw, label);
+      resultIds.merge(label, exact, Boolean::logicalOr);
+    }
+  }
+
+  /** 导入目录可能保留 JSON 字符串；只核验顶层身份，不展开输出正文或仅信任标签。 */
+  private static boolean matchesResultIdentity(String raw, String expected) {
+    try (var parser = RESULT_READER.createParser(raw)) {
+      if (parser.nextToken() != JsonToken.START_OBJECT) return false;
+      var fields = new HashMap<String, String>();
+      while (parser.nextToken() == JsonToken.FIELD_NAME) {
+        String field = parser.currentName();
+        var token = parser.nextToken();
+        if (token == JsonToken.VALUE_STRING
+            && (RESULT_ID_FIELDS.contains(field) || "type".equals(field) || "id".equals(field))) {
+          fields.put(field, parser.getText());
+        }
+        parser.skipChildren();
+      }
+      String resultType = fields.getOrDefault("type", "");
+      if (parser.currentToken() != JsonToken.END_OBJECT
+          || parser.nextToken() != null
+          || !RESULT_TYPES.contains(resultType)) return false;
+      for (String field : RESULT_ID_FIELDS) {
+        String id = fields.get(field);
+        if (id != null && !id.isBlank()) return expected.equals(id);
+      }
+      return "tool_result".equals(resultType) && expected.equals(fields.get("id"));
+    } catch (IOException invalid) {
+      return false;
     }
   }
 
@@ -483,6 +585,19 @@ final class SessionContentPreviews {
    * @param actor 完整执行实例；主上下文为空
    */
   private record Origin(com.feipi.session.browser.domain.enums.CallScope scope, String actor) {}
+
+  /**
+   * 仅为本次工具结果投影保存可能的声明响应标识，不保存调用正文。
+   *
+   * @param callId 声明调用标识
+   * @param callKey 声明调用的显示标识
+   * @param origin 声明所在的执行上下文
+   */
+  record ResultDeclaration(String callId, String callKey, Origin origin) {
+    CallScope scope() {
+      return origin.scope();
+    }
+  }
 
   /**
    * 工具紧凑身份与唯一声明；不保存完整执行边或正文。

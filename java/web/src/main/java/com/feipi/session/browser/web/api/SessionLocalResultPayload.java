@@ -176,7 +176,7 @@ final class SessionLocalResultPayload {
       }
       ctx.json(
           new ApiResponses.LocalResultPayloadResponse(
-              SessionApiHandler.payloadResponse(session, entry.get()),
+              SessionApiHandler.payloadResponse(session, entry.get(), reader.roundIndex()),
               new ApiResponses.LocalResultPage(
                   List.copyOf(items),
                   page.offset(),

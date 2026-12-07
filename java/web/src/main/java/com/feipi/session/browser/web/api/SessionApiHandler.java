@@ -117,9 +117,13 @@ public final class SessionApiHandler {
 
           SessionApiContext sessionCtx = ctxOpt.get();
           PayloadLookup lookup = sessionCtx.payloadLookup();
-          Optional<PayloadLookup.PayloadEntry> entryOpt =
+          var reader =
               sessionCtx.artifact() == null && sessionCtx.content() != null
-                  ? sessionCtx.contentReader().payload(payloadId, sessionCtx.detail().visibility())
+                  ? sessionCtx.contentReader()
+                  : null;
+          Optional<PayloadLookup.PayloadEntry> entryOpt =
+              reader != null
+                  ? reader.payload(payloadId, sessionCtx.detail().visibility())
                   : lookup.lookup(payloadId);
 
           if (entryOpt.isEmpty()) {
@@ -132,13 +136,16 @@ public final class SessionApiHandler {
             return;
           }
 
-          ctx.json(payloadResponse(sessionCtx, entryOpt.get()));
+          ctx.json(
+              payloadResponse(
+                  sessionCtx, entryOpt.get(), reader == null ? null : reader.roundIndex()));
         });
   }
 
   /** 保持非 opt-in 与显式结果视图的原文、Copy 和安全阅读合同一致。 */
   static PayloadResponse payloadResponse(
-      SessionApiContext sessionCtx, PayloadLookup.PayloadEntry entry) throws IOException {
+      SessionApiContext sessionCtx, PayloadLookup.PayloadEntry entry, ContentRoundIndex roundIndex)
+      throws IOException {
     boolean available = !entry.content().isEmpty();
     ApiResponses.ToolResultEvidence toolResult = null;
     if (entry.kind() == com.feipi.session.browser.query.api.PayloadSourceKind.TOOL_RESULT) {
@@ -149,7 +156,9 @@ public final class SessionApiHandler {
                   sessionCtx.artifact());
       var previews = SessionContentPreviews.read(content, entry.callId());
       available = previews.hasToolResult(entry.callId());
-      if (available) toolResult = previews.toolResultEvidence();
+      if (available)
+        toolResult =
+            previews.toolResultEvidence(resultDeclaringResponse(sessionCtx, previews, roundIndex));
     }
     var evidence =
         sessionCtx.content() == null
@@ -208,7 +217,77 @@ public final class SessionApiHandler {
         protocol.getOrDefault("cliVersion", ""),
         tokens,
         evidence.map(CallReadingEvidence.View::skillNames).orElse(List.of()),
-        toolResult);
+        toolResult,
+        responsePayloadTools(sessionCtx, entry));
+  }
+
+  private static ApiResponses.DeclaringResponse resultDeclaringResponse(
+      SessionApiContext session, SessionContentPreviews previews, ContentRoundIndex roundIndex) {
+    var evidence = previews.resultDeclaration();
+    if (evidence.isEmpty() || session.content() == null) return null;
+    var declaration = evidence.get();
+    int round;
+    try {
+      var index =
+          roundIndex == null
+              ? ContentRoundIndex.build(session.content(), session.sessionRow().userMessageCount())
+              : roundIndex;
+      round = index.roundIndexForCall(declaration.callId()).orElse(0);
+    } catch (IOException unavailable) {
+      // 定位证据不能让已经找到的工具结果正文消失。
+      return null;
+    }
+    if (round < 1) return null;
+    String prefix = declaration.scope() == CallScope.SUBAGENT ? "sa:resp:" : "main:resp:";
+    return new ApiResponses.DeclaringResponse(
+        prefix + declaration.callId(),
+        declaration.callId(),
+        declaration.callKey(),
+        declaration.scope().getValue(),
+        round);
+  }
+
+  private static List<ApiResponses.ResponseToolEvidence> responsePayloadTools(
+      SessionApiContext session, PayloadLookup.PayloadEntry entry) throws IOException {
+    if (session.content() == null) return List.of();
+    var call =
+        switch (entry.kind()) {
+          case LLM_RESPONSE, SUBAGENT_RESPONSE -> responsePayloadCall(session, entry);
+          default -> Optional.<NormalizedCall>empty();
+        };
+    if (call.isEmpty() || call.get().response().toolCallIds().isEmpty()) return List.of();
+    return SessionContentPreviews.read(session.content()).responseTools(call.get());
+  }
+
+  private static Optional<NormalizedCall> responsePayloadCall(
+      SessionApiContext session, PayloadLookup.PayloadEntry entry) throws IOException {
+    if (entry.payloadId().startsWith("round:resp:")) {
+      int round = Integer.parseInt(entry.payloadId().substring("round:resp:".length()));
+      var reader = session.contentReader();
+      if (round < 1 || round > reader.roundIndex().roundCount()) return Optional.empty();
+      var window = reader.calls(round, 0, 2, call -> call);
+      return window.total() == 1 ? Optional.of(window.items().getFirst()) : Optional.empty();
+    }
+    boolean subagent =
+        entry.kind() == com.feipi.session.browser.query.api.PayloadSourceKind.SUBAGENT_RESPONSE;
+    if (!entry.payloadId().equals((subagent ? "sa:resp:" : "main:resp:") + entry.callId()))
+      return Optional.empty();
+    if (session.artifact() != null)
+      return session
+          .findCall(entry.callId())
+          .filter(call -> subagent == (call.scope() == CallScope.SUBAGENT));
+    // 不为直接命中的响应重建轮次索引；没有工具时也不扫描结果投影。
+    try (var cursor = session.content().openCursor()) {
+      while (cursor.hasNext()) {
+        for (var call : cursor.next().calls()) {
+          if (entry.callId().equals(call.callId()))
+            return subagent == (call.scope() == CallScope.SUBAGENT)
+                ? Optional.of(call)
+                : Optional.empty();
+        }
+      }
+    }
+    return Optional.empty();
   }
 
   /**

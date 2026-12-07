@@ -82,6 +82,77 @@ class SessionDetailResourceApiTest {
         });
   }
 
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void sideChatParentLinkRequiresAnIndexedCodexSessionAndDoesNotRollUpTokens(boolean indexedParent)
+      throws Exception {
+    String child = "00000000-0000-0000-0000-000000000001";
+    String parent = "00000000-0000-0000-0000-000000000002";
+    Path path = tempDir.resolve("synthetic-side.normalized.json");
+    var artifact =
+        (ObjectNode) MAPPER.readTree(tempDir.resolve("alpha-001.normalized.json").toFile());
+    artifact.put("agent", "codex");
+    artifact
+        .putObject("session")
+        .put("session_key", "codex:" + child)
+        .put("session_id", child)
+        .put("codex_history_parent_id", parent)
+        .put("codex_history_parent_kind", "side_chat_history");
+    MAPPER.writeValue(path.toFile(), artifact);
+    indexConnection
+        .writeQueue()
+        .submit(
+            db -> {
+              try (var s =
+                  db.prepareStatement(
+                      """
+                      INSERT INTO sessions(session_key, agent, session_id, project_key, project_name,
+                                           ended_at, fresh_input_tokens, total_tokens)
+                      VALUES (?, 'codex', ?, 'synthetic', 'Synthetic', '2026-01-01T00:00:00Z', ?, ?)
+                      """)) {
+                for (String id : indexedParent ? List.of(child, parent) : List.of(child)) {
+                  s.setString(1, "codex:" + id);
+                  s.setString(2, id);
+                  s.setInt(3, id.equals(child) ? 200 : 999);
+                  s.setInt(4, id.equals(child) ? 200 : 999);
+                  s.executeUpdate();
+                }
+              }
+              try (var s =
+                  db.prepareStatement(
+                      "INSERT INTO session_artifacts(session_key, artifact_type, path) VALUES (?, 'normalized', ?)")) {
+                s.setString(1, "codex:" + child);
+                s.setString(2, path.toString());
+                s.executeUpdate();
+              }
+              try (var s = db.createStatement()) {
+                s.executeUpdate(
+                    """
+                    INSERT INTO index_metadata(key,value,updated_at)
+                    VALUES ('published_generation','synthetic-side-evidence',0)
+                    ON CONFLICT(key) DO UPDATE SET value=excluded.value
+                    """);
+              }
+            })
+        .join();
+    String url = "/api/sessions/codex/" + child;
+    JavalinTest.test(
+        createWebRoot().app(),
+        (app, client) -> {
+          var response = client.get(url + "/meta");
+          assertThat(response.code()).isEqualTo(200);
+          var relation = MAPPER.readTree(response.body().string()).at("/parity/historyParent");
+          assertThat(relation.path("kind").asText()).isEqualTo("side_chat_history");
+          assertThat(relation.path("evidence").asText()).isEqualTo("source_declared");
+          assertThat(relation.path("parentUrl").asText())
+              .isEqualTo(indexedParent ? "/sessions/codex/" + parent : "");
+          var metrics = client.get(url + "/metrics");
+          assertThat(metrics.code()).isEqualTo(200);
+          assertThat(MAPPER.readTree(metrics.body().string()).at("/tokens/total").asLong())
+              .isEqualTo(200);
+        });
+  }
+
   @Test
   void personalCompatibilityRowDoesNotReadUnpublishedSourceOrAdjacentChildren() throws Exception {
     Path raw = tempDir.resolve("synthetic-unpublished.jsonl");

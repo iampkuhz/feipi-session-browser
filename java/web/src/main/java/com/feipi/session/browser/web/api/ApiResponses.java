@@ -1,5 +1,6 @@
 package com.feipi.session.browser.web.api;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.feipi.session.browser.common.validation.ParamChecks;
 import com.feipi.session.browser.domain.source.SourceToolObservation;
 import java.net.URLDecoder;
@@ -130,6 +131,7 @@ public final class ApiResponses {
    * @param tokens 可证的 total 和 reasoning
    * @param skillNames 当时记录的技能清单名称
    * @param toolResult 结果对应的工具发起与执行器观测证据
+   * @param responseTools 当前响应中有唯一归属的工具声明及原文可用状态
    */
   public record PayloadResponse(
       String payloadId,
@@ -148,7 +150,8 @@ public final class ApiResponses {
       String cliVersion,
       Map<String, Long> tokens,
       List<String> skillNames,
-      ToolResultEvidence toolResult) {
+      ToolResultEvidence toolResult,
+      List<ResponseToolEvidence> responseTools) {
 
     /**
      * 紧凑构造器，验证不变量。
@@ -163,8 +166,21 @@ public final class ApiResponses {
       schemaVersion = schemaVersion == null ? "" : schemaVersion;
       text = text == null ? content : text;
       reading = List.copyOf(reading);
+      responseTools = List.copyOf(responseTools);
     }
   }
+
+  /**
+   * 直接由响应载荷提供的证据目录，不依赖另外的 Token 归因请求。
+   *
+   * @param id 已确认的工具声明身份
+   * @param name 脱敏后的工具名称，没有来源时为空
+   * @param preview 脱敏、限长的参数预览，没有原文时为空
+   * @param inputObserved 是否保存了声明参数
+   * @param resultObserved 是否记录了可归属的此工具结果，包括已记录的空输出
+   */
+  public record ResponseToolEvidence(
+      String id, String name, String preview, boolean inputObserved, boolean resultObserved) {}
 
   /**
    * 阅读区片段；纯文本和安全 HTML 二选一。
@@ -196,13 +212,27 @@ public final class ApiResponses {
    * @param durationMs 来源记录的执行耗时（毫秒）
    * @param durationNanos 执行器上报的原始执行耗时（纳秒）
    * @param innerCommand 已关联的子命令证据，不计入外层耗时
+   * @param declaringResponse 可追溯的唯一声明响应；冲突、未知或不可定位时为空
    */
   public record ToolResultEvidence(
       String name,
       String declaredAt,
       Long durationMs,
       Long durationNanos,
-      InnerCommandEvidence innerCommand) {}
+      InnerCommandEvidence innerCommand,
+      @JsonInclude(JsonInclude.Include.ALWAYS) DeclaringResponse declaringResponse) {}
+
+  /**
+   * 从工具结果回到声明响应的定位信息；不指向后续消费工具结果的调用。
+   *
+   * @param payloadId 同一会话内的响应载荷标识
+   * @param callId 响应调用的稳定身份
+   * @param callKey 响应调用在页面中的显示标识
+   * @param scope 响应调用的执行作用域
+   * @param roundIndex 响应实际所在轮次
+   */
+  public record DeclaringResponse(
+      String payloadId, String callId, String callKey, String scope, int roundIndex) {}
 
   /**
    * 子命令完成事件中的标量证据，不含命令、输出、进程或路径。

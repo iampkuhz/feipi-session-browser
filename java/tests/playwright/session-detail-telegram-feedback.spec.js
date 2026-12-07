@@ -6,14 +6,21 @@ const { executionSourceRecords } = require('../fixtures/generate-session-fixture
 const COMMAND = 'git push origin synthetic-review';
 const WRAPPER = `const receipt = await tools.exec_command({cmd:"${COMMAND}",yield_time_ms:1000}); text(JSON.stringify(receipt));`;
 const OUTPUT = 'SYNTHETIC final stdout\nfirst line\nsecond line\n';
+const executor = output => ({ chunk_id: 'synthetic-chunk', exit_code: 0, original_token_count: 30, output });
 const RAW = 'Script completed\nWall time 5.1 seconds\nOutput:\n' + JSON.stringify({
-  chunk_id: 'synthetic-chunk', exit_code: 0, script: 'synthetic wrapper explanation', output: OUTPUT,
+  ...executor(OUTPUT), script: 'synthetic wrapper explanation',
 });
 const UNKNOWN = JSON.stringify({ script: 'synthetic declaration, not final output', message: 'unrecognized envelope' });
 const FALLBACKS = [
   JSON.stringify({ output: ['synthetic non-text output'], extra: 'must remain visible' }),
   JSON.stringify({ output: 'one', result: 'two' }),
   '{"output":"synthetic incomplete',
+];
+const BUSINESS_RESULTS = [
+  JSON.stringify({ result: 'synthetic result', status: 'ready', counts: { processed: 12 } }),
+  JSON.stringify({ output: 'synthetic business output', cursor: 'synthetic-next-page' }),
+  JSON.stringify({ ...executor('synthetic non-executor output'), cursor: 'synthetic-page' }),
+  JSON.stringify(executor('synthetic duplicate output')).replace(',"output":', ',"output":"synthetic decoy","output":'),
 ];
 const LONG_OUTPUT = 'synthetic long line ' + 'abcdef'.repeat(80);
 const test = base.extend({
@@ -28,11 +35,12 @@ const test = base.extend({
     call(3).arguments = 'const dynamic = await tools.exec_command({cmd:buildCommand()});';
     call(4).arguments = JSON.stringify({ cmd: 'printf "four"' });
     result(1).output = RAW;
-    result(2).output = JSON.stringify({ result: '' });
+    result(2).output = JSON.stringify(executor(''));
     result(3).output = UNKNOWN;
     result(4).output = 'Script completed\nWall time 1 seconds\nOutput:\n  synthetic plain stdout\n';
     FALLBACKS.forEach((value, i) => { result(i + 5).output = value; });
-    result(8).output = JSON.stringify({ output: LONG_OUTPUT });
+    result(8).output = JSON.stringify(executor(LONG_OUTPUT));
+    BUSINESS_RESULTS.forEach((value, i) => { result(i + 9).output = value; });
     const response = await request.post('/api/imports', {
       headers,
       multipart: { source: 'codex', file: { name: 'synthetic-telegram-feedback.jsonl', mimeType: 'application/x-ndjson',
@@ -189,6 +197,14 @@ for (const width of [1440, 1024]) {
     expect(await page.evaluate(() => window.syntheticCopied.at(-1))).toBe(LONG_OUTPUT);
     expect(await modal.locator('.payload-modal__panel').evaluate(n => n.scrollWidth <= n.clientWidth + 1)).toBe(true);
     await page.keyboard.press('Escape');
+    for (const [i, raw] of BUSINESS_RESULTS.entries()) {
+      modal = await openResult(page, i + 9);
+      const body = modal.locator('[data-reading-category="result"]');
+      expect(await body.locator('pre').textContent()).toBe(raw);
+      await expect(body.locator('.sd-reading-block-measure')).toContainText(raw.length + ' 字符');
+      await expect(modal.getByRole('button', { name: '复制输出', exact: true })).toHaveCount(0);
+      await page.keyboard.press('Escape');
+    }
 
     // UI-only 状态边界：字段拆分说明不能覆盖截断或未记录状态，不作为来源解析证明。
     let injected;
@@ -211,6 +227,11 @@ for (const width of [1440, 1024]) {
       }
       await page.keyboard.press('Escape');
     }
+    injected = { kind: 'tool_result', status: 'available', text: BUSINESS_RESULTS[0] };
+    await resultButton(page, 'synthetic-action-3').click();
+    await expect(modal.locator('[data-unitemized-tool-output] [data-reading-category="result"] pre')).toHaveText(BUSINESS_RESULTS[0]);
+    await expect(modal.getByRole('button', { name: '复制输出', exact: true })).toHaveCount(0);
+    await page.keyboard.press('Escape');
   });
 }
 

@@ -23,6 +23,8 @@ final class CandidateContentMetadata {
       throws IOException {
     Map<String, String> meta = candidate.metadata();
     session.putAll(TokenProvenance.fromMetadata(meta).toMetadata());
+    putStringIfAbsent(session, "codex_history_parent_id", meta.get("codex_history_parent_id"));
+    putStringIfAbsent(session, "codex_history_parent_kind", meta.get("codex_history_parent_kind"));
 
     putStringIfAbsent(session, "title", meta.get("title"));
     putStringIfAbsent(session, "model", meta.get("model"));

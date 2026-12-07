@@ -259,12 +259,6 @@ public final class CodexSourceAdapter implements SourceAdapter {
       }
     }
     if (disc.hasFile()) {
-      long subagentCount = countSubagentChildren(disc.rolloutPath(), disc.sessionId());
-      if (subagentCount > 0) {
-        meta.put("subagentInstanceCount", Long.toString(subagentCount));
-      }
-    }
-    if (disc.hasFile()) {
       try {
         meta.put(
             "collaborationSourceFingerprint",
@@ -273,7 +267,7 @@ public final class CodexSourceAdapter implements SourceAdapter {
         throw new java.io.UncheckedIOException(e);
       }
     }
-    meta.putAll(tokenProvenance(disc));
+    meta.putAll(discoveryEvidence(disc));
     return Map.copyOf(meta);
   }
 
@@ -322,8 +316,10 @@ public final class CodexSourceAdapter implements SourceAdapter {
     }
   }
 
-  private static Map<String, String> tokenProvenance(CodexDiscovery.CodexSessionDiscovery disc) {
+  private static Map<String, String> discoveryEvidence(CodexDiscovery.CodexSessionDiscovery disc) {
     CodexTokenProvenance provenance = new CodexTokenProvenance();
+    String historyParent = "";
+    String historyKind = "";
     if (!disc.hasFile()) {
       provenance.addUnknown();
       return provenance.metadata();
@@ -331,6 +327,20 @@ public final class CodexSourceAdapter implements SourceAdapter {
     try {
       var result = CodexMetadataProjection.read(new JsonlReader(), disc.rolloutPath());
       var range = CodexActivityRange.create(result.events(), result.diagnostics());
+      var header = range.ownSessionMeta();
+      if (disc.sessionId().equals(header.path("payload").path("id").asText())
+          && !CodexDiscovery.isSubagentMetaEvent(CodexDiscovery.flattenPayloadFields(header))) {
+        String declared = CodexForkReadingEvidence.declaredParent(header);
+        if (!declared.isEmpty()) {
+          historyParent = declared;
+          boolean side =
+              range.verifiedSideChat()
+                  || range.events().stream()
+                      .anyMatch(
+                          event -> CodexSideContext.paginatedStartupWithParent(event, declared));
+          historyKind = side ? "side_chat_history" : "attached_history";
+        }
+      }
       appendTokenProvenance(disc.rolloutPath(), range, provenance);
       Path root = disc.rolloutPath();
       var context = new ChildCollection("", null, new ArrayList<>(), null);
@@ -343,7 +353,11 @@ public final class CodexSourceAdapter implements SourceAdapter {
       provenance.addUnknown();
       LOG.fine("读取 Codex usage provenance 失败");
     }
-    return provenance.metadata();
+    if (historyParent.isEmpty()) return provenance.metadata();
+    var evidence = new LinkedHashMap<>(provenance.metadata());
+    evidence.put("codex_history_parent_id", historyParent);
+    evidence.put("codex_history_parent_kind", historyKind);
+    return evidence;
   }
 
   /** 审计与 parse 使用相同的显式父边、深度、文件数和字节边界。 */
@@ -708,13 +722,6 @@ public final class CodexSourceAdapter implements SourceAdapter {
       return "";
     }
     return "";
-  }
-
-  private static long countSubagentChildren(Path rolloutPath, String parentSessionId) {
-    if (rolloutPath == null || parentSessionId == null || parentSessionId.isBlank()) {
-      return 0;
-    }
-    return childRolloutFiles(rolloutPath, parentSessionId).size();
   }
 
   private static Map<String, String> readFirstSessionMeta(Path candidate) {
@@ -1796,7 +1803,7 @@ public final class CodexSourceAdapter implements SourceAdapter {
       }
     }
 
-    Map<String, SpawnAgentResult> spawnResults = new LinkedHashMap<>();
+    Map<String, Set<SpawnAgentResult>> spawnResults = new LinkedHashMap<>();
     for (JsonNode event : events) {
       JsonNode payload = event.path("payload");
       String payloadType = text(payload, "type");
@@ -1811,75 +1818,83 @@ public final class CodexSourceAdapter implements SourceAdapter {
       parseSpawnAgentResult(payload.get("output"))
           .ifPresent(
               result -> {
-                var previous = spawnResults.putIfAbsent(callId, result);
-                if (previous != null && !previous.equals(result)) conflictingCalls.add(callId);
+                var reports = spawnResults.computeIfAbsent(callId, ignored -> new HashSet<>());
+                reports.add(result);
+                if (reports.size() > 1) conflictingCalls.add(callId);
               });
     }
 
     List<Map<String, String>> children =
         childRollouts.stream().map(CodexSourceAdapter::readFirstSessionMeta).toList();
-    Map<String, SourceRecordRelation> relations = new LinkedHashMap<>();
-    for (Map.Entry<String, SpawnAgentResult> entry : spawnResults.entrySet()) {
+    Map<String, Set<SourceRecordRelation>> claimsByChild = new LinkedHashMap<>();
+    for (var entry : spawnResults.entrySet()) {
       String callId = entry.getKey();
-      SpawnAgentResult result = entry.getValue();
       if (conflictingCalls.contains(callId)) {
         diagnostics.add(
             codexInfoDiagnostic("Conflicting spawn identity", "SUBAGENT_SPAWN_AMBIGUOUS", locator));
-        continue;
       }
-      List<Map<String, String>> matches =
-          children.stream()
-              .filter(
-                  meta ->
-                      result.agentId().isEmpty()
-                          ? result.agentPath().equals(subagentMetaField(meta, "agent_path"))
-                          : result.agentId().equals(meta.get("id")))
-              .toList();
-      String agentId = result.agentId();
-      if (!agentId.isEmpty()
-          && (matches.size() > 1
-              || spawnResults.values().stream()
-                      .filter(other -> result.agentId().equals(other.agentId()))
-                      .count()
-                  > 1)) {
+      for (var report : entry.getValue()) {
+        resolveSpawnRelation(report, callId, children, diagnostics, locator)
+            .ifPresent(
+                relation ->
+                    claimsByChild
+                        .computeIfAbsent(
+                            relation.subagentId().orElseThrow(), ignored -> new HashSet<>())
+                        .add(relation));
+      }
+    }
+    Map<String, SourceRecordRelation> relations = new LinkedHashMap<>();
+    for (var child : claimsByChild.entrySet()) {
+      if (child.getValue().size() != 1) {
         diagnostics.add(
             codexInfoDiagnostic("Conflicting child identity", "SUBAGENT_SPAWN_AMBIGUOUS", locator));
         continue;
       }
-      if (agentId.isEmpty()) {
-        long matchingSpawns =
-            spawnResults.values().stream()
-                .filter(spawn -> result.agentPath().equals(spawn.agentPath()))
-                .count();
-        if (matches.size() > 1 || matchingSpawns > 1) {
-          diagnostics.add(
-              codexInfoDiagnostic(
-                  "Multiple child rollouts or spawn outputs share an agent_path",
-                  "SUBAGENT_SPAWN_AMBIGUOUS",
-                  locator));
-          continue;
-        }
-        if (matches.isEmpty()) {
-          continue;
-        }
-        agentId = matches.getFirst().getOrDefault("id", "").trim();
-        if (agentId.isEmpty()) {
-          continue;
-        }
-      }
-      SourceRecordRelation relation =
-          new SourceRecordRelation(
-              Optional.of(agentId),
-              matches.size() == 1
-                  ? optionalText(parentThreadId(matches.getFirst()))
-                  : Optional.empty(),
-              Optional.of(callId),
-              Optional.empty(),
-              Optional.of("spawn_agent"));
+      var relation = child.getValue().iterator().next();
+      var callId = relation.parentToolCallId().orElseThrow();
+      if (conflictingCalls.contains(callId)) continue;
       relations.put("tool:" + callId, relation);
-      relations.put("agent:" + agentId, relation);
+      relations.put("agent:" + child.getKey(), relation);
     }
     return Map.copyOf(relations);
+  }
+
+  /** 路径只是唯一匹配时的备选标识；所有父工具最终在来源子线程 ID 上判重。 */
+  private static Optional<SourceRecordRelation> resolveSpawnRelation(
+      SpawnAgentResult result,
+      String callId,
+      List<Map<String, String>> children,
+      List<SourceDiagnostic> diagnostics,
+      String locator) {
+    boolean byPath = result.agentId().isEmpty();
+    List<Map<String, String>> matches =
+        children.stream()
+            .filter(
+                meta ->
+                    byPath
+                        ? result.agentPath().equals(subagentMetaField(meta, "agent_path"))
+                        : result.agentId().equals(meta.get("id")))
+            .toList();
+    if (matches.size() > 1) {
+      diagnostics.add(
+          codexInfoDiagnostic(
+              byPath ? "Multiple child rollouts share an agent_path" : "Conflicting child identity",
+              "SUBAGENT_SPAWN_AMBIGUOUS",
+              locator));
+      return Optional.empty();
+    }
+    String agentId =
+        byPath && !matches.isEmpty()
+            ? matches.getFirst().getOrDefault("id", "").trim()
+            : result.agentId();
+    if (agentId.isEmpty()) return Optional.empty();
+    return Optional.of(
+        new SourceRecordRelation(
+            Optional.of(agentId),
+            matches.isEmpty() ? Optional.empty() : optionalText(parentThreadId(matches.getFirst())),
+            Optional.of(callId),
+            Optional.empty(),
+            Optional.of("spawn_agent")));
   }
 
   /** 复用原关联解析，仅为 discovery 留下可核对的 child 身份。 */
@@ -1916,37 +1931,6 @@ public final class CodexSourceAdapter implements SourceAdapter {
       return Optional.empty();
     }
     return Optional.of(new SpawnAgentResult(agentId, agentPath));
-  }
-
-  private static List<Path> childRolloutFiles(Path parentRollout, String parentThreadId) {
-    if (parentRollout == null || parentThreadId == null || parentThreadId.isBlank()) {
-      return List.of();
-    }
-    Path dir = parentRollout.getParent();
-    if (dir == null || !Files.isDirectory(dir)) {
-      return List.of();
-    }
-    List<Path> children = new ArrayList<>();
-    try (var stream = Files.list(dir)) {
-      for (Path candidate :
-          stream
-              .filter(path -> Files.isRegularFile(path, java.nio.file.LinkOption.NOFOLLOW_LINKS))
-              .filter(path -> path.getFileName().toString().startsWith("rollout-"))
-              .filter(path -> path.getFileName().toString().endsWith(".jsonl"))
-              .sorted()
-              .toList()) {
-        if (candidate.equals(parentRollout)) {
-          continue;
-        }
-        Map<String, String> meta = readFirstSessionMeta(candidate);
-        if (parentThreadId.equals(parentThreadId(meta))) {
-          children.add(candidate);
-        }
-      }
-    } catch (IOException e) {
-      LOG.log(Level.FINEST, "扫描 Codex child rollout 失败: " + dir, e);
-    }
-    return List.copyOf(children);
   }
 
   private static String parentThreadIdForParent(Map<String, String> parentMeta, String sessionKey) {

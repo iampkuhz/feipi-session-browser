@@ -113,7 +113,7 @@ for (const [label, sample, active] of [
     await expect(trace.locator('th.duration-col')).toHaveAttribute('title', /源中独立计量/);
     await expect(trace.locator('td.time-col .sd-time-point')).toHaveText(['23:59:58', '—']);
     await expect(trace.locator('td.duration-col .sd-time-duration')).toHaveText(['—', '—']);
-    await expect(page.locator('.sd-kpi[aria-label="Cache Health"]')).toContainText('低缓存记录 N/A');
+    await expect(page.locator('.sd-kpi[aria-label="Cache Health"]')).toContainText('低缓存轮次 N/A');
     for (const width of [1440, 1024]) {
       await page.setViewportSize({ width, height: 1100 });
       const overflow = await card.evaluate(element => [...element.querySelectorAll('.sd-kpi__value, .sd-kpi__subgrid > span')]

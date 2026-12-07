@@ -268,12 +268,12 @@
         if (showCallRow) html += renderAssistantTimelineItem(roundId, call, idx + 1, callText, declared, single, phase);
         hasChildContent ||= showCallRow || declared.length > 0;
         var toolRows = renderToolTimelineItems(declared, roundId, false, call);
-        html += '<div class="sd-call-tools" data-call-tools="' + escapeRoundHtml(call.callId)
-          + '" data-call-actions="' + escapeRoundHtml(call.callId) + '"'
+        html += '<div class="sd-call-tools" data-call-tools="' + escapeRoundHtml(call.callId) + '"'
           + (declared.length && !showCallRow ? ' data-execution-call="' + escapeRoundHtml(call.callId) + '"' : '') + '>'
-          + (declared.length > 1 ? '<div class="sd-call-tools__label">同一调用</div>' : '')
           + (declared.length && !showCallRow && !single ? toolOnlyCallAccess(call, roundId) : '')
-          + toolRows + '</div>';
+          + '<div data-call-actions="' + escapeRoundHtml(call.callId) + '">'
+          + (declared.length > 1 ? '<div class="sd-call-tools__label">同一调用</div>' : '')
+          + toolRows + '</div></div>';
       });
       if (!mainCalls.length && toolCallIds.length) {
         var unownedTools = tools.filter(function (tool) {
@@ -306,6 +306,8 @@
   function memberPayloadButtons(call, roundId, payloadTitle) {
     if (!call.callId) return '';
     return ['req', 'resp'].map(function (side) {
+      var available = side === 'req' ? call.requestAvailable : call.responseAvailable;
+      if (available === false) return '<span class="se-missing">' + (side === 'req' ? '输入未记录' : '输出未记录') + '</span>';
       var kind = side === 'req' ? 'request' : 'response';
       var label = side === 'req' ? 'Request' : 'Response';
       var path = memberAttributionPath(roundId, call.callId, kind);
@@ -395,7 +397,9 @@
       item.hidden = Boolean(filter.value) && filter.value !== kind;
     });
     qsa(container, '[data-call-tools]').forEach(function (group) {
-      group.hidden = !group.querySelector('[data-tool-execution-kind]:not([hidden])');
+      var actions = qs(group, '[data-call-actions]');
+      actions.hidden = !qs(actions, '[data-tool-execution-kind]:not([hidden])');
+      group.hidden = actions.hidden && !qs(group, '.sd-call-sources');
     });
   }
 
@@ -477,11 +481,18 @@
           }
         })
           .then(function (data) {
-            body.textContent = data.content || data.text || '内容未记录';
-            if (side === 'input' && (data.content || data.text)) {
+            var text = data.content || data.text || '';
+            var recorded = data.status === 'available';
+            body.textContent = text || (recorded ? '已有记录，正文为空' : '内容未记录');
+            if (data.truncated === true) {
+              var notice = document.createElement('p');
+              notice.className = 'sd-reading-usage-note';
+              notice.textContent = '显示的原文已截断';
+              body.before(notice);
+            }
+            if (side === 'input' && (text || recorded)) {
               var action = document.createElement('div');
-              var label = side === 'input' ? 'Input' : 'Result';
-              setMarkup(action, contentPayloadButton(id, 'tool_' + side, title.textContent, label, ''));
+              setMarkup(action, contentPayloadButton(id, 'tool_input', title.textContent, 'Input', ''));
               title.after(action);
             }
           })
