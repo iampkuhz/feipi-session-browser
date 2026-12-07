@@ -13,11 +13,13 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 /** 保存完整原始事件与独立工具结果；不改变共享归一化的计量或调用归属。 */
 final class ImportPayloadCatalog {
@@ -65,6 +67,48 @@ final class ImportPayloadCatalog {
               value.diagnostics());
       put(catalog, entry);
     }
+  }
+
+  /** 复用来源解析签发的结果锚点，完整原始事件仍保留在各自的目录项。 */
+  static void mergeResults(
+      Map<String, SourceUnitCatalogEntry> catalog,
+      Map<String, SourceUnitCatalogEntry> normalized,
+      String logicalPath) {
+    var recorded =
+        catalog.values().stream()
+            .filter(entry -> "tool_result".equals(entry.unitType()))
+            .collect(Collectors.groupingBy(entry -> entry.label().orElse("")));
+    var anchored =
+        normalized.values().stream()
+            .filter(entry -> entry.unitKey().startsWith("tool-result:"))
+            .filter(entry -> logicalPath.equals(entry.originPath()))
+            .sorted(
+                Comparator.comparingInt(SourceUnitCatalogEntry::eventOrder)
+                    .thenComparingInt(SourceUnitCatalogEntry::partIndex))
+            .collect(Collectors.groupingBy(entry -> entry.label().orElse("")));
+    recorded.forEach(
+        (tool, raw) -> {
+          var results = anchored.get(tool);
+          if (tool.isEmpty()
+              || raw.size() < 2
+              || results == null
+              || !sameResultSequence(raw, results)) return;
+          raw.forEach(entry -> catalog.remove(entry.unitKey()));
+          results.forEach(entry -> catalog.put(entry.unitKey(), entry));
+        });
+  }
+
+  private static boolean sameResultSequence(
+      List<SourceUnitCatalogEntry> raw, List<SourceUnitCatalogEntry> anchored) {
+    // 一个工具的独立目录优先于原始目录。只有整组一致才替换，避免遗漏未适配的结果。
+    if (raw.size() != anchored.size()) return false;
+    for (int i = 0; i < raw.size(); i++) {
+      var original = raw.get(i);
+      var result = anchored.get(i);
+      if (original.eventOrder() != result.eventOrder() || !original.text().equals(result.text()))
+        return false;
+    }
+    return true;
   }
 
   static Map<String, SourceUnitCatalogEntry> read(Path file, String logicalPath)
