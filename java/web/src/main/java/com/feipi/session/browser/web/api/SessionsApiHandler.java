@@ -3,6 +3,7 @@ package com.feipi.session.browser.web.api;
 import com.feipi.session.browser.application.QueryCompositionRoot;
 import com.feipi.session.browser.application.SessionListUseCase;
 import com.feipi.session.browser.index.api.query.ProjectOption;
+import com.feipi.session.browser.index.api.query.SessionInvestigationTarget;
 import com.feipi.session.browser.index.api.query.SessionListSummary;
 import com.feipi.session.browser.index.api.query.SessionRecord;
 import com.feipi.session.browser.query.api.PageResult;
@@ -18,11 +19,11 @@ import com.feipi.session.browser.web.api.SessionsApiResponses.SessionsOptionsRes
 import com.feipi.session.browser.web.api.SessionsApiResponses.SessionsRowsResponse;
 import com.feipi.session.browser.web.page.QueryParams;
 import io.javalin.http.Context;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
-import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /** Sessions list 页面的资源 API。 */
@@ -38,7 +39,7 @@ public final class SessionsApiHandler {
   /** 处理 /api/sessions/summary 的 GET 请求。 */
   public void handleSummary(Context ctx) {
     Map<String, String> params = QueryParams.sessionsPageParams(ApiQueryParams.flat(ctx));
-    SessionListFilter filter = QueryParams.parseSessionListFilter(params);
+    SessionListFilter filter = QueryParams.parseSessionsPageFilter(params);
     SessionListSummary summary = queryRoot.sessionList().summary(filter);
     ctx.json(
         ApiSessionSummaries.response(
@@ -48,7 +49,7 @@ public final class SessionsApiHandler {
   /** 处理 /api/sessions/options 的 GET 请求。 */
   public void handleOptions(Context ctx) {
     Map<String, String> params = QueryParams.sessionsPageParams(ApiQueryParams.flat(ctx));
-    SessionListFilter filter = QueryParams.parseSessionListFilter(params);
+    SessionListFilter filter = QueryParams.parseSessionsPageFilter(params);
     SessionListUseCase useCase = queryRoot.sessionList();
     List<SelectOptionDto> modelOptions =
         useCase.modelOptions(filter).stream()
@@ -62,6 +63,9 @@ public final class SessionsApiHandler {
             ApiQueryParams.sessionsFilterEcho(params),
             agentOptions(),
             modelOptions,
+            useCase.callModelOptions(filter).stream()
+                .map(value -> new SelectOptionDto(value, value))
+                .toList(),
             projectOptions,
             statusOptions()));
   }
@@ -69,12 +73,19 @@ public final class SessionsApiHandler {
   /** 处理 /api/sessions/rows 的 GET 请求。 */
   public void handleRows(Context ctx) {
     Map<String, String> params = QueryParams.sessionsPageParams(ApiQueryParams.flat(ctx));
-    SessionListFilter filter = QueryParams.parseSessionListFilter(params);
+    SessionListFilter filter = QueryParams.parseSessionsPageFilter(params);
     SessionListUseCase.AnnotatedPageResult result =
         queryRoot.sessionList().listWithAnomalies(filter);
     PageResult<SessionRecord> page = result.page();
     String search = params.getOrDefault("q", "");
-    List<SessionRowDto> rows = page.items().stream().map(row -> rowDto(row, search)).toList();
+    String back = QueryParams.sessionsUrl(params);
+    List<SessionRowDto> rows =
+        page.items().stream()
+            .map(
+                row ->
+                    rowDto(
+                        row, search, detailUrl(row, result.targets().get(row.sessionKey()), back)))
+            .toList();
     ctx.json(
         ApiPageRows.response(
             params,
@@ -95,8 +106,15 @@ public final class SessionsApiHandler {
                     "agent",
                     "Agent",
                     labelForOption(params.getOrDefault("agent", ""), agentOptions())),
-                chip(params, "model", "Model", params.getOrDefault("model", "")),
+                chip(params, "model", "Model label", params.getOrDefault("model", "")),
+                chip(
+                    params,
+                    "call_model",
+                    "Actual call model",
+                    params.getOrDefault("call_model", "")),
                 chip(params, "project", "Project", params.getOrDefault("project", "")),
+                chip(params, "from", "Call from (UTC)", params.getOrDefault("from", "")),
+                chip(params, "to", "Call through (UTC)", params.getOrDefault("to", "")),
                 chip(
                     params,
                     "status",
@@ -120,6 +138,10 @@ public final class SessionsApiHandler {
   }
 
   static SessionRowDto rowDto(SessionRecord row, String search) {
+    return rowDto(row, search, detailUrl(row, null, "/sessions"));
+  }
+
+  private static SessionRowDto rowDto(SessionRecord row, String search, String detailUrl) {
     return new SessionRowDto(
         row.sessionKey(),
         row.sessionId(),
@@ -149,9 +171,23 @@ public final class SessionsApiHandler {
         row.contentMeasured() ? row.failedToolCount() : null,
         row.startedAt(),
         row.endedAt(),
-        "/sessions/" + ApiQueryParams.url(row.agent()) + "/" + ApiQueryParams.url(row.sessionId()),
+        detailUrl,
         "/projects/" + ApiQueryParams.url(row.projectKey()),
         matchReasons(row, search));
+  }
+
+  private static String detailUrl(
+      SessionRecord row, SessionInvestigationTarget target, String back) {
+    String detail =
+        "/sessions/" + ApiQueryParams.url(row.agent()) + "/" + ApiQueryParams.url(row.sessionId());
+    if (target == null && "/sessions".equals(back)) return detail;
+    StringBuilder url = new StringBuilder(detail).append("?back=").append(ApiQueryParams.url(back));
+    if (target != null) {
+      url.append("&call=").append(ApiQueryParams.url(target.callId()));
+      if (!target.toolCallId().isEmpty())
+        url.append("&execution=").append(ApiQueryParams.url(target.toolCallId()));
+    }
+    return url.toString();
   }
 
   private static PageStateDto summaryState(long totalCount, boolean hasFilter) {
@@ -189,8 +225,9 @@ public final class SessionsApiHandler {
   private static List<SelectOptionDto> statusOptions() {
     return List.of(
         new SelectOptionDto("", "All"),
-        new SelectOptionDto("failed", "Failed"),
-        new SelectOptionDto("no-failures", "No failures"));
+        new SelectOptionDto("tool-failure", "Observed tool failure"),
+        new SelectOptionDto("failed", "Recorded session failure"),
+        new SelectOptionDto("no-failures", "No recorded session failures"));
   }
 
   private static SelectOptionDto projectOption(ProjectOption row) {
@@ -204,23 +241,10 @@ public final class SessionsApiHandler {
     if (raw.isEmpty() || ("agent".equals(key) && "all".equalsIgnoreCase(raw))) {
       return null;
     }
-    return new ActiveFilterDto(key, label, displayValue, removeUrl("/sessions", params, key));
-  }
-
-  private static String removeUrl(String basePath, Map<String, String> params, String removeKey) {
-    String query =
-        List.of("agent", "model", "project", "status", "q", "sort", "dir", "page_size").stream()
-            .filter(key -> !key.equals(removeKey))
-            .map(key -> Map.entry(key, params.getOrDefault(key, "").trim()))
-            .filter(entry -> !entry.getValue().isEmpty())
-            .filter(
-                entry ->
-                    !("agent".equals(entry.getKey()) && "all".equalsIgnoreCase(entry.getValue())))
-            .map(
-                entry ->
-                    ApiQueryParams.url(entry.getKey()) + "=" + ApiQueryParams.url(entry.getValue()))
-            .collect(Collectors.joining("&"));
-    return query.isEmpty() ? basePath : basePath + "?" + query;
+    Map<String, String> remaining = new HashMap<>(params);
+    remaining.remove(key);
+    remaining.remove("page");
+    return new ActiveFilterDto(key, label, displayValue, QueryParams.sessionsUrl(remaining));
   }
 
   private static List<String> matchReasons(SessionRecord row, String search) {
@@ -249,7 +273,7 @@ public final class SessionsApiHandler {
   }
 
   private static boolean hasUserFilter(Map<String, String> params) {
-    for (String key : List.of("agent", "model", "project", "status", "q")) {
+    for (String key : QueryParams.SESSION_FILTER_KEYS) {
       String value = params.getOrDefault(key, "").trim();
       if (!value.isEmpty() && !("agent".equals(key) && "all".equalsIgnoreCase(value))) {
         return true;

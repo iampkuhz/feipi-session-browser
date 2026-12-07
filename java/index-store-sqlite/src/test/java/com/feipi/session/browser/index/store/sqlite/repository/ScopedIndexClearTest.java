@@ -54,6 +54,9 @@ class ScopedIndexClearTest {
             "INSERT INTO session_artifacts(session_key,artifact_type,path) SELECT"
                 + " session_key,'normalized','/synthetic/' || session_key FROM sessions");
         statement.executeUpdate(
+            "INSERT INTO session_calls(session_key,call_id,call_index,model) SELECT"
+                + " session_key,'c1',1,'synthetic-model' FROM sessions");
+        statement.executeUpdate(
             "INSERT INTO index_metadata(key,value) SELECT 'scan_candidate_metadata:' ||"
                 + " session_key,'fingerprint' FROM sessions");
         statement.executeUpdate(
@@ -65,6 +68,8 @@ class ScopedIndexClearTest {
           .containsExactly("qoder:codex:a");
       assertThat(values(connection, "SELECT session_key FROM session_artifacts"))
           .containsExactly("qoder:codex:a");
+      assertThat(values(connection, "SELECT session_key FROM session_calls"))
+          .containsExactly("qoder:codex:a");
       assertThat(values(connection, "SELECT key || '=' || value FROM index_metadata ORDER BY key"))
           .containsExactly(
               "published_generation=G-before",
@@ -73,6 +78,7 @@ class ScopedIndexClearTest {
       writer.clearExistingIndex(Set.of());
       assertThat(values(connection, "SELECT session_key FROM sessions")).isEmpty();
       assertThat(values(connection, "SELECT session_key FROM session_artifacts")).isEmpty();
+      assertThat(values(connection, "SELECT session_key FROM session_calls")).isEmpty();
       assertThat(values(connection, "SELECT key || '=' || value FROM index_metadata ORDER BY key"))
           .containsExactly("published_generation=G-before", "scan_logic_version=10");
     }

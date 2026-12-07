@@ -27,6 +27,9 @@ public final class SessionsApiResponses {
    * @param dir 该字段在 API 响应中的业务值。
    * @param page 当前页码。
    * @param pageSize 每页数量。
+   * @param callModel 实际调用模型。
+   * @param from 包含当天的起始 UTC 日期。
+   * @param to 包含当天的截止 UTC 日期。
    */
   public record SessionsFilterEcho(
       String agent,
@@ -37,7 +40,10 @@ public final class SessionsApiResponses {
       String sort,
       String dir,
       int page,
-      int pageSize) {
+      int pageSize,
+      String callModel,
+      String from,
+      String to) {
 
     /** 规范化输入字段并校验边界。 */
     public SessionsFilterEcho {
@@ -48,6 +54,9 @@ public final class SessionsApiResponses {
       q = ApiResponses.empty(q);
       sort = ApiResponses.empty(sort);
       dir = ApiResponses.empty(dir);
+      callModel = ApiResponses.empty(callModel);
+      from = ApiResponses.empty(from);
+      to = ApiResponses.empty(to);
       if (page < 1) {
         throw new IllegalArgumentException("page must be >= 1; got " + page);
       }
@@ -96,6 +105,7 @@ public final class SessionsApiResponses {
    * @param filters 规范化后的过滤条件。
    * @param agents 该字段在 API 响应中的业务值。
    * @param models 该字段在 API 响应中的业务值。
+   * @param callModels 当前查询范围中各调用的模型选项。
    * @param projects 该字段在 API 响应中的业务值。
    * @param statuses 该字段在 API 响应中的业务值。
    */
@@ -104,6 +114,7 @@ public final class SessionsApiResponses {
       SessionsFilterEcho filters,
       List<SelectOptionDto> agents,
       List<SelectOptionDto> models,
+      List<SelectOptionDto> callModels,
       List<SelectOptionDto> projects,
       List<SelectOptionDto> statuses) {
 
@@ -117,6 +128,7 @@ public final class SessionsApiResponses {
       Objects.requireNonNull(statuses, "statuses must not be null");
       agents = List.copyOf(agents);
       models = List.copyOf(models);
+      callModels = List.copyOf(callModels);
       projects = List.copyOf(projects);
       statuses = List.copyOf(statuses);
     }

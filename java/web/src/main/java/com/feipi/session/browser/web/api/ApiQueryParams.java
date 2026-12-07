@@ -65,7 +65,10 @@ final class ApiQueryParams {
         QueryParams.uiSortKey(params),
         normalizeDir(params.getOrDefault("dir", "desc")),
         QueryParams.parsePage(params),
-        QueryParams.parsePageSize(params));
+        QueryParams.parsePageSize(params),
+        params.getOrDefault("call_model", "").trim(),
+        params.getOrDefault("from", "").trim(),
+        params.getOrDefault("to", "").trim());
   }
 
   /** 使用 UTF-8 对路径片段做 URL 编码，并将空格编码为 %20。 */

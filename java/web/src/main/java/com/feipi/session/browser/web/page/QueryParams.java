@@ -6,12 +6,21 @@ import com.feipi.session.browser.query.api.ModelFilter;
 import com.feipi.session.browser.query.api.PageRequest;
 import com.feipi.session.browser.query.api.ProjectFilter;
 import com.feipi.session.browser.query.api.ProjectListFilter;
+import com.feipi.session.browser.query.api.SessionInvestigationFilter;
 import com.feipi.session.browser.query.api.SessionListFilter;
 import com.feipi.session.browser.query.api.Sort;
 import com.feipi.session.browser.query.api.TitleFilter;
+import io.javalin.http.BadRequestResponse;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.time.LocalDate;
+import java.time.format.DateTimeParseException;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * HTTP 查询参数解析。
@@ -22,6 +31,10 @@ import java.util.Set;
  * <p>对应 Python presenters 中的 {@code parse_*_query_params} 函数族。
  */
 public final class QueryParams {
+
+  /** Sessions URL 中可回显、移除或随分页带回的筛选条件。 */
+  public static final List<String> SESSION_FILTER_KEYS =
+      List.of("agent", "model", "project", "status", "q", "call_model", "from", "to");
 
   private static final Set<Integer> VALID_PAGE_SIZES = Set.of(1, 25, 50, 100);
 
@@ -65,6 +78,28 @@ public final class QueryParams {
     normalized.put("sort", "updated");
     normalized.put("dir", "desc");
     return normalized;
+  }
+
+  /** 将当前筛选、排序和分页编码为可返回的站内列表 URL。 */
+  public static String sessionsUrl(Map<String, String> params) {
+    String query =
+        Stream.concat(SESSION_FILTER_KEYS.stream(), Stream.of("sort", "dir", "page_size", "page"))
+            .map(
+                key ->
+                    Map.entry(
+                        key,
+                        "agent".equals(key)
+                            ? normalizeSessionAgent(params.getOrDefault(key, ""))
+                            : params.getOrDefault(key, "").trim()))
+            .filter(entry -> !entry.getValue().isEmpty())
+            .map(
+                entry ->
+                    entry.getKey()
+                        + "="
+                        + URLEncoder.encode(entry.getValue(), StandardCharsets.UTF_8)
+                            .replace("+", "%20"))
+            .collect(Collectors.joining("&"));
+    return query.isEmpty() ? "/sessions" : "/sessions?" + query;
   }
 
   /**
@@ -153,6 +188,41 @@ public final class QueryParams {
     filter = filter.withPage(PageRequest.ofOffset(offset, pageSize));
 
     return filter;
+  }
+
+  /** 为 Sessions 追加按 UTC 日期和同一调用筛选的条件。 */
+  public static SessionListFilter parseSessionsPageFilter(Map<String, String> params) {
+    SessionListFilter filter = parseSessionListFilter(params);
+    String callModel = params.getOrDefault("call_model", "").trim();
+    boolean observedFailure =
+        "tool-failure".equals(params.get("status"))
+            || (!callModel.isEmpty() && filter.failureStatus() == FailureStatus.FAILED_ONLY);
+    if (observedFailure) filter = filter.withFailureStatus(FailureStatus.ALL);
+    LocalDate from = date(params, "from");
+    LocalDate through = date(params, "to");
+    if (from != null && through != null && from.isAfter(through)) {
+      throw new BadRequestResponse("The start date must not follow the end date.");
+    }
+    return filter.withInvestigation(
+        new SessionInvestigationFilter(from, through, callModel, observedFailure));
+  }
+
+  private static LocalDate date(Map<String, String> params, String key) {
+    String value = params.getOrDefault(key, "").trim();
+    if (value.isEmpty()) return null;
+    LocalDate parsed = utcDate(value);
+    if (parsed == null)
+      throw new BadRequestResponse("Expected a UTC calendar date in yyyy-MM-dd format.");
+    return parsed;
+  }
+
+  private static LocalDate utcDate(String value) {
+    if (value.length() != 10) return null;
+    try {
+      return LocalDate.parse(value);
+    } catch (DateTimeParseException e) {
+      return null;
+    }
   }
 
   /**

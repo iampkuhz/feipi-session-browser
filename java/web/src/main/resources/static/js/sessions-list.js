@@ -236,7 +236,7 @@
     if (!form) return;
 
     form.addEventListener('change', function (e) {
-      if (e.target.tagName !== 'SELECT') return;
+      if (e.target.tagName !== 'SELECT' && e.target.type !== 'date') return;
       // Reset to page 1 when filter changes
       var pageInput = form.querySelector('input[name="page"]');
       if (pageInput) {
@@ -401,7 +401,7 @@
     var form = document.getElementById('session-filter-form');
     if (!form) return;
     var params = new URLSearchParams(window.location.search);
-    ['q', 'agent', 'model', 'project', 'status', 'sort', 'dir', 'page_size', 'page'].forEach(function (key) {
+    ['q', 'agent', 'model', 'call_model', 'project', 'status', 'from', 'to', 'sort', 'dir', 'page_size', 'page'].forEach(function (key) {
       var field = form.querySelector('[name="' + key + '"]');
       if (!field) return;
       var value = params.get(key) || '';
@@ -486,6 +486,11 @@
     if (!options) return;
     setSelectOptions(document.getElementById('filter-agent'), options.agents, filters.agent, 'All Agents');
     setSelectOptions(document.getElementById('filter-model'), options.models, filters.model, 'All Models');
+    var callModels = (options.callModels || []).slice();
+    if (filters.call_model && !callModels.some(function (option) { return option.value === filters.call_model; })) {
+      callModels.push({ value: filters.call_model, label: filters.call_model });
+    }
+    setSelectOptions(document.getElementById('filter-call-model'), callModels, filters.call_model, 'All call models');
     setSelectOptions(document.getElementById('filter-project'), options.projects, filters.project, 'All Projects');
     setSelectOptions(document.getElementById('filter-status'), options.statuses, filters.status, 'All');
   }

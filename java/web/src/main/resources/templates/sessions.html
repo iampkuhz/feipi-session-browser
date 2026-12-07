@@ -59,7 +59,7 @@
             </label>
 
             <label class="ui-select sessions-filter-select sessions-filter-select--model" for="filter-model">
-                <span class="ui-select__label">Model</span>
+                <span class="ui-select__label">Model label</span>
                 <select class="ui-select__control" name="model" id="filter-model">
                     <option value="">All Models</option>
                     <option value="gpt-4o"{{ filter_model == 'gpt-4o' ? ' selected' : '' }}>gpt-4o</option>
@@ -87,13 +87,33 @@
                 <span class="ui-select__label">Status</span>
                 <select class="ui-select__control" name="status" id="filter-status">
                     <option value="">All</option>
-                    <option value="failed"{{ filter_status == 'failed' ? ' selected' : '' }}>Failed</option>
-                    <option value="no-failures"{{ filter_status == 'no-failures' ? ' selected' : '' }}>No failures</option>
+                    <option value="tool-failure"{{ filter_status == 'tool-failure' ? ' selected' : '' }}>Observed tool failure</option>
+                    <option value="failed"{{ filter_status == 'failed' ? ' selected' : '' }}>Recorded session failure</option>
+                    <option value="no-failures"{{ filter_status == 'no-failures' ? ' selected' : '' }}>No recorded session failures</option>
                 </select>
             </label>
 
             <span class="filter-row__push"></span>
             <a href="/sessions" class="btn sm js-clear-all" data-action="clear">Reset</a>
+        </div>
+        <div class="filter-row">
+            <label class="ui-select sessions-filter-select--call-model" for="filter-call-model">
+                <span class="ui-select__label">Actual call model</span>
+                <select class="ui-select__control" name="call_model" id="filter-call-model">
+                    <option value="">All call models</option>
+                    {% if filter_call_model is not empty %}
+                    <option value="{{ filter_call_model }}" selected>{{ filter_call_model }}</option>
+                    {% endif %}
+                </select>
+            </label>
+            <label class="ui-select sessions-investigation-date" for="filter-from">
+                <span class="ui-select__label">Call from (UTC)</span>
+                <input class="input" type="date" name="from" id="filter-from" value="{{ filter_from }}">
+            </label>
+            <label class="ui-select sessions-investigation-date" for="filter-to">
+                <span class="ui-select__label">Through (UTC)</span>
+                <input class="input" type="date" name="to" id="filter-to" value="{{ filter_to }}">
+            </label>
         </div>
         <div class="filter-footer">
             <div class="active-filters" aria-live="polite">

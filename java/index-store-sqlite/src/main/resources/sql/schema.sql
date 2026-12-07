@@ -84,6 +84,18 @@ CREATE TABLE session_artifacts (
     FOREIGN KEY(session_key) REFERENCES sessions(session_key) ON DELETE CASCADE
 );
 
+-- 调查入口所需的调用事实和一个外层工具失败定位。
+CREATE TABLE session_calls (
+    session_key TEXT NOT NULL,
+    call_id TEXT NOT NULL,
+    call_index INTEGER NOT NULL CHECK (call_index > 0),
+    model TEXT NOT NULL,
+    call_day TEXT,
+    failed_tool_id TEXT,
+    PRIMARY KEY(session_key, call_id),
+    FOREIGN KEY(session_key) REFERENCES sessions(session_key) ON DELETE CASCADE
+);
+
 CREATE INDEX idx_sessions_project ON sessions(project_key);
 CREATE INDEX idx_sessions_agent ON sessions(agent);
 CREATE INDEX idx_sessions_ended_at ON sessions(ended_at DESC);
@@ -91,3 +103,5 @@ CREATE INDEX idx_sessions_model ON sessions(model);
 CREATE INDEX idx_sessions_title ON sessions(title);
 CREATE INDEX idx_session_artifacts_type ON session_artifacts(artifact_type);
 CREATE INDEX idx_session_artifacts_path ON session_artifacts(path);
+CREATE INDEX idx_session_calls_session_model_day ON session_calls(session_key, model, call_day);
+CREATE INDEX idx_session_calls_model ON session_calls(model);

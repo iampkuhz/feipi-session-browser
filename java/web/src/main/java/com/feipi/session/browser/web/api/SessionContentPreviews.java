@@ -271,15 +271,18 @@ final class SessionContentPreviews {
 
   ApiResponses.ToolResultEvidence toolResultEvidence(ApiResponses.DeclaringResponse response) {
     if (resultTool == null || ambiguousResultTool) return null;
+    var outer =
+        resultTool
+            .observation()
+            .filter(com.feipi.session.browser.domain.source.SourceToolObservation::measuresTool);
     return new ApiResponses.ToolResultEvidence(
         SensitiveFieldPolicy.DEFAULT.applyMasking(resultTool.name()),
         toolTimestamp(resultTool),
         resultTool.durationMs(),
-        resultTool
-            .observation()
-            .filter(com.feipi.session.browser.domain.source.SourceToolObservation::measuresTool)
-            .map(observation -> observation.durationNanos())
-            .orElse(null),
+        outer.map(observation -> observation.durationNanos()).orElse(null),
+        outer
+            .map(observation -> observation.exitCode())
+            .orElseGet(() -> resultTool.exitCode().orElse(null)),
         ToolFailureEvidence.innerCommand(resultTool.observation().orElse(null)),
         response);
   }

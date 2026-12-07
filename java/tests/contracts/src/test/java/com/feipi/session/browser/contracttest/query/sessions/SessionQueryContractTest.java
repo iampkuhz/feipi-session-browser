@@ -2,6 +2,7 @@ package com.feipi.session.browser.contracttest.query.sessions;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.feipi.session.browser.index.api.query.SessionInvestigationTarget;
 import com.feipi.session.browser.index.api.query.SessionListAggregate;
 import com.feipi.session.browser.index.api.query.SessionRecord;
 import com.feipi.session.browser.index.store.sqlite.connection.IndexConnection;
@@ -13,6 +14,7 @@ import com.feipi.session.browser.query.api.FailureStatus;
 import com.feipi.session.browser.query.api.PageRequest;
 import com.feipi.session.browser.query.api.PageResult;
 import com.feipi.session.browser.query.api.ProjectFilter;
+import com.feipi.session.browser.query.api.SessionInvestigationFilter;
 import com.feipi.session.browser.query.api.SessionListFilter;
 import com.feipi.session.browser.query.api.SessionSortField;
 import com.feipi.session.browser.query.api.Sort;
@@ -22,6 +24,7 @@ import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.Statement;
+import java.time.LocalDate;
 import java.util.List;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -146,6 +149,38 @@ class SessionQueryContractTest {
   @Nested
   @DisplayName("List：过滤与排序契约")
   class ListContract {
+
+    @Test
+    void actualModelDayAndFailureSelectTheSameCall() throws Exception {
+      try (var statement = ic.writerConnection().createStatement()) {
+        statement.execute(
+            """
+            INSERT INTO session_calls(session_key, call_id, call_index, model, call_day, failed_tool_id)
+            VALUES ('cc:s2', 'a-first', 1, 'model-a', '2024-01-01', 'tool-a'),
+                   ('cc:s2', 'a-next', 2, 'model-a', '2024-01-02', NULL),
+                   ('cc:s2', 'b-next', 3, 'model-b', '2024-01-02', 'tool-b'),
+                   ('cc:s2', 'a-undated', 4, 'model-a', NULL, 'tool-undated')
+            """);
+      }
+      var repo = new SqliteSessionQueryRepository(ic);
+      var project = SessionListFilter.defaults().withProject(ProjectFilter.of("pk1"));
+      var first = LocalDate.of(2024, 1, 1);
+      var second = first.plusDays(1);
+      var failedOnFirst =
+          project.withInvestigation(new SessionInvestigationFilter(first, first, "model-a", true));
+      var failedOnSecond =
+          project.withInvestigation(
+              new SessionInvestigationFilter(second, second, "model-a", true));
+      assertThat(repo.listSessions(failedOnFirst).items())
+          .extracting(SessionRecord::sessionKey)
+          .containsExactly("cc:s2");
+      assertThat(repo.listAggregate(failedOnFirst).totalTokens()).isEqualTo(200_000);
+      assertThat(repo.investigationTargets(failedOnFirst, List.of("cc:s2")))
+          .containsEntry("cc:s2", new SessionInvestigationTarget("a-first", "tool-a"));
+      assertThat(repo.countSessions(failedOnSecond)).isZero();
+      assertThat(repo.listSummary(failedOnSecond).sessionCount()).isZero();
+      assertThat(repo.listCallModelOptions(failedOnSecond)).containsExactly("model-b");
+    }
 
     @Test
     @DisplayName("无过滤器返回全部行，默认 ended_at DESC")

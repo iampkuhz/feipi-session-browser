@@ -233,6 +233,7 @@ public final class ApiResponses {
    * @param declaredAt 记录的工具声明时间
    * @param durationMs 来源记录的执行耗时（毫秒）
    * @param durationNanos 执行器上报的原始执行耗时（纳秒）
+   * @param exitCode 外层工具记录的退出码，未提供时为空
    * @param innerCommand 已关联的子命令证据，不计入外层耗时
    * @param declaringResponse 可追溯的唯一声明响应；冲突、未知或不可定位时为空
    */
@@ -241,6 +242,7 @@ public final class ApiResponses {
       String declaredAt,
       Long durationMs,
       Long durationNanos,
+      @JsonInclude(JsonInclude.Include.NON_NULL) Integer exitCode,
       InnerCommandEvidence innerCommand,
       @JsonInclude(JsonInclude.Include.ALWAYS) DeclaringResponse declaringResponse) {}
 

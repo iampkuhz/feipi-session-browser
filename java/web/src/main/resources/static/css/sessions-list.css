@@ -117,7 +117,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   padding: 10px 12px;
   border-bottom: 1px solid var(--sessions-line-soft);
   background: #fff;
@@ -171,7 +171,16 @@
 }
 
 .sessions-page .card.filter-card .sessions-filter-select--status {
-  width: 122px;
+  width: 212px;
+}
+
+.sessions-page .card.filter-card .sessions-filter-select--call-model {
+  width: 230px;
+}
+
+.sessions-page .card.filter-card .sessions-investigation-date .input {
+  height: 28px;
+  border: 0;
 }
 
 .sessions-page .card.filter-card .js-clear-all {

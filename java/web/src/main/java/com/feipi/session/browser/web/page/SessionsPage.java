@@ -13,10 +13,7 @@ import com.feipi.session.browser.web.model.PaginationModel;
 import com.feipi.session.browser.web.template.PebbleEnvironment;
 import io.javalin.http.Context;
 import io.javalin.http.HttpStatus;
-import java.net.URLEncoder;
-import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -56,7 +53,7 @@ public final class SessionsPage {
    */
   public void handle(Context ctx) {
     Map<String, String> params = QueryParams.sessionsPageParams(flatQueryParams(ctx));
-    SessionListFilter filter = QueryParams.parseSessionListFilter(params);
+    SessionListFilter filter = QueryParams.parseSessionsPageFilter(params);
 
     try {
       SessionListUseCase useCase = queryRoot.sessionList();
@@ -91,6 +88,9 @@ public final class SessionsPage {
       context.put(
           "filter_agent", QueryParams.normalizeSessionAgent(params.getOrDefault("agent", "")));
       context.put("filter_model", params.getOrDefault("model", ""));
+      context.put("filter_call_model", params.getOrDefault("call_model", ""));
+      context.put("filter_from", params.getOrDefault("from", ""));
+      context.put("filter_to", params.getOrDefault("to", ""));
       context.put("filter_project", params.getOrDefault("project", ""));
       context.put("filter_q", params.getOrDefault("q", ""));
       context.put("filter_status", params.getOrDefault("status", ""));
@@ -130,38 +130,16 @@ public final class SessionsPage {
 
   private static String buildSessionsUrl(
       Map<String, String> params, String sortKey, String sortDir, int pageSize) {
-    Map<String, String> clean = new LinkedHashMap<>();
-    putIfNotEmpty(clean, "q", params.getOrDefault("q", ""));
-    putIfNotEmpty(
-        clean, "agent", QueryParams.normalizeSessionAgent(params.getOrDefault("agent", "")));
-    putIfNotEmpty(clean, "status", params.getOrDefault("status", ""));
-    putIfNotEmpty(clean, "model", params.getOrDefault("model", ""));
-    putIfNotEmpty(clean, "project", params.getOrDefault("project", ""));
+    Map<String, String> clean = new HashMap<>(params);
+    clean.remove("page");
+    clean.remove("page_size");
     clean.put("sort", sortKey);
     clean.put("dir", normalizeSortDir(sortDir));
     if (pageSize != 25) {
       clean.put("page_size", Integer.toString(pageSize));
     }
 
-    StringBuilder query = new StringBuilder();
-    for (Map.Entry<String, String> entry : clean.entrySet()) {
-      if (query.length() > 0) {
-        query.append('&');
-      }
-      query.append(encode(entry.getKey())).append('=').append(encode(entry.getValue()));
-    }
-    return "/sessions" + (query.length() == 0 ? "" : "?" + query);
-  }
-
-  private static void putIfNotEmpty(Map<String, String> target, String key, String value) {
-    String trimmed = value == null ? "" : value.trim();
-    if (!trimmed.isEmpty()) {
-      target.put(key, trimmed);
-    }
-  }
-
-  private static String encode(String value) {
-    return URLEncoder.encode(value, StandardCharsets.UTF_8).replace("+", "%20");
+    return QueryParams.sessionsUrl(clean);
   }
 
   private String renderError(Context ctx, String message) {

@@ -250,7 +250,9 @@ for (const scenario of [
     await row.getByRole('button', { name: scenario.title, exact: true }).click();
     const modal = page.locator('dialog.payload-modal');
     await expect(modal).toBeVisible();
-    await expect(modal).toContainText('仅展示本地记录，不等同于完整发送载荷；未公开推理范围未知。');
+    await expect(modal).toContainText(scenario.title === 'Request'
+      ? '输入正文与上下文来自本地记录'
+      : '响应正文来自本地记录。未公开推理的正文未知');
     if (scenario.empty) {
       await expect(modal.locator('.sd-payload-empty')).toHaveText(scenario.empty);
       await expect(modal.locator('.sd-reading-composition')).toContainText('没有可用于分类估算的本地文本');
@@ -754,6 +756,7 @@ test('Request distinguishes wire fields from prepared context without showing th
   const wire = evidence.locator('[data-request-trace-view="wire"]');
   const prepared = evidence.locator('[data-request-trace-view="prepared"]');
   await expect(evidence.getByRole('heading', { name: '当次 API 请求证据' })).toBeVisible();
+  await expect(wire.getByRole('heading', { name: '已匹配的实际发送项目' })).toBeVisible();
   await expect(wire).toContainText('续接此前响应；这里仅统计本次请求体包含的项目');
   await expect(wire.locator('[data-request-trace-kind]')).toHaveCount(1);
   await expect(wire.locator('[data-request-trace-kind="toolResult"] dd')).toContainText('1 项 · 22 字符');
@@ -763,6 +766,7 @@ test('Request distinguishes wire fields from prepared context without showing th
   await expect(prepared).toContainText('不代表服务商最终处理的上下文');
   await expect(evidence).not.toContainText(/900 tokens|%/);
   await expect(modal.locator('[data-payload-attribution="request"]')).toContainText('900 tokens');
+  await expect(modal.locator('[data-payload-attribution="request"]')).toContainText('服务商计量');
   await expect(modal.locator('.sd-reading-composition')).toContainText('按本地文本估算');
   await expect(modal.locator('[data-payload-usage-fallback]')).toHaveCount(0);
   await expect(modal.getByRole('button', { name: /Response$/ })).toHaveCount(0);
@@ -782,6 +786,7 @@ test('Request distinguishes wire fields from prepared context without showing th
   wireTrace = { ...wireTrace, wire: [{ kind: 'attachment', count: -1, characters: 0 }] };
   await request.click();
   await expect(modal.locator('[data-request-trace="unavailable"]')).toContainText('未取得当次 API 请求证据');
+  await expect(modal.locator('[data-request-trace="unavailable"]')).toContainText('实际发送项目未知');
   await expect(evidence).toHaveCount(0);
 });
 

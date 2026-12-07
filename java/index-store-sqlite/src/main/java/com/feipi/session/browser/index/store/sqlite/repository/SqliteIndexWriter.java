@@ -59,11 +59,17 @@ public final class SqliteIndexWriter implements IndexWriterPort {
           + ") VALUES (";
 
   private final Connection conn;
-  private final List<String> pending = new ArrayList<>();
+  private final List<PendingWrite> pending = new ArrayList<>();
   private Savepoint scanSavepoint;
   private boolean scanAutoCommit;
   private boolean publicationRequired;
   private boolean scanPriorPublicationRequired;
+
+  /** 一项与其他待写操作按入队顺序执行的索引变更。 */
+  @FunctionalInterface
+  private interface PendingWrite {
+    void execute(Statement statement) throws SQLException;
+  }
 
   /**
    * 使用调用方管理的 SQLite 连接创建写入器。
@@ -88,8 +94,10 @@ public final class SqliteIndexWriter implements IndexWriterPort {
 
   @Override
   public void clearExistingIndex() {
-    try (PreparedStatement artifacts = conn.prepareStatement("DELETE FROM session_artifacts")) {
+    try (PreparedStatement artifacts = conn.prepareStatement("DELETE FROM session_artifacts");
+        PreparedStatement calls = conn.prepareStatement("DELETE FROM session_calls")) {
       publicationRequired |= artifacts.executeUpdate() > 0;
+      publicationRequired |= calls.executeUpdate() > 0;
       try (PreparedStatement metadata =
           conn.prepareStatement("DELETE FROM index_metadata WHERE substr(key, 1, ?) = ?")) {
         metadata.setInt(1, CANDIDATE_METADATA_PREFIX.length());
@@ -118,6 +126,7 @@ public final class SqliteIndexWriter implements IndexWriterPort {
     List<String> deletes =
         List.of(
             "DELETE FROM session_artifacts WHERE session_key IN (" + selectedSessions + ")",
+            "DELETE FROM session_calls WHERE session_key IN (" + selectedSessions + ")",
             "DELETE FROM index_metadata WHERE key IN (SELECT '"
                 + CANDIDATE_METADATA_PREFIX
                 + "' || session_key FROM sessions WHERE agent IN ("
@@ -143,14 +152,18 @@ public final class SqliteIndexWriter implements IndexWriterPort {
     }
     try (PreparedStatement artifacts =
             conn.prepareStatement("DELETE FROM session_artifacts WHERE session_key = ?");
+        PreparedStatement calls =
+            conn.prepareStatement("DELETE FROM session_calls WHERE session_key = ?");
         PreparedStatement metadata =
             conn.prepareStatement("DELETE FROM index_metadata WHERE key = ?");
         PreparedStatement sessions =
             conn.prepareStatement("DELETE FROM sessions WHERE session_key = ?")) {
       artifacts.setString(1, sessionKey);
+      calls.setString(1, sessionKey);
       metadata.setString(1, CANDIDATE_METADATA_PREFIX + sessionKey);
       sessions.setString(1, sessionKey);
       publicationRequired |= artifacts.executeUpdate() > 0;
+      publicationRequired |= calls.executeUpdate() > 0;
       publicationRequired |= metadata.executeUpdate() > 0;
       publicationRequired |= sessions.executeUpdate() > 0;
     } catch (SQLException e) {
@@ -370,6 +383,9 @@ public final class SqliteIndexWriter implements IndexWriterPort {
     Objects.requireNonNull(indexedAt, "indexedAt 不得为 null");
 
     SessionRow sessionRow = ArtifactRowMapper.toSessionRow(artifact, sourceMtime, sourcePath);
+    var projection = new SessionCallProjection();
+    artifact.toolExecutions().forEach(projection::observeTool);
+    projection.capture(artifact.calls());
     enqueueContentRows(
         sessionRow,
         artifactPath,
@@ -377,6 +393,7 @@ public final class SqliteIndexWriter implements IndexWriterPort {
         artifact.session(),
         sizeBytes,
         indexedAt);
+    queueCalls(sessionRow.sessionKey(), projection);
   }
 
   @Override
@@ -392,7 +409,20 @@ public final class SqliteIndexWriter implements IndexWriterPort {
     Objects.requireNonNull(artifactPath, "artifactPath");
     Objects.requireNonNull(sourcePath, "sourcePath");
     Objects.requireNonNull(indexedAt, "indexedAt");
-    SessionRow row = ArtifactRowMapper.toContentSessionRow(content, sourceMtime, sourcePath);
+    var projection = new SessionCallProjection();
+    SessionRow row =
+        ArtifactRowMapper.toContentSessionRow(
+            content, sourceMtime, sourcePath, projection::observeTool);
+    boolean capture = scanSavepoint == null;
+    if (capture) {
+      try (var cursor = content.openCursor()) {
+        while (cursor.hasNext()) {
+          projection.capture(cursor.next().calls());
+        }
+      }
+    }
+    int priorPending = pending.size();
+    boolean priorPublication = publicationRequired;
     enqueueContentRows(
         row,
         artifactPath,
@@ -400,6 +430,49 @@ public final class SqliteIndexWriter implements IndexWriterPort {
         content.header().session(),
         sizeBytes,
         indexedAt);
+    if (capture) {
+      queueCalls(row.sessionKey(), projection);
+    } else {
+      flushWithStreamedCalls(content, row.sessionKey(), projection, priorPending, priorPublication);
+    }
+  }
+
+  private void queueCalls(String sessionKey, SessionCallProjection projection) {
+    pending.add(statement -> projection.insert(statement.getConnection(), sessionKey));
+  }
+
+  private void flushWithStreamedCalls(
+      NormalizedSessionContent content,
+      String sessionKey,
+      SessionCallProjection projection,
+      int priorPending,
+      boolean priorPublication)
+      throws IOException {
+    try {
+      // 快照源只在本方法中可读，父记录和流式调用共享一个可回滚写入点。
+      Savepoint write = conn.setSavepoint();
+      try {
+        executePending();
+        projection.stream(conn, sessionKey, content);
+        conn.releaseSavepoint(write);
+      } catch (SQLException | IOException | RuntimeException error) {
+        try {
+          conn.rollback(write);
+          conn.releaseSavepoint(write);
+        } catch (SQLException rollback) {
+          error.addSuppressed(rollback);
+        }
+        throw error;
+      }
+      pending.clear();
+    } catch (SQLException error) {
+      throw new IndexWriteException("Index call projection failed", error);
+    } finally {
+      if (!pending.isEmpty()) {
+        pending.subList(priorPending, pending.size()).clear();
+        publicationRequired = priorPublication;
+      }
+    }
   }
 
   private void enqueueContentRows(
@@ -427,7 +500,7 @@ public final class SqliteIndexWriter implements IndexWriterPort {
               "INSERT OR REPLACE INTO index_metadata(key, value, updated_at) VALUES (");
       appendSqlValue(metadata, CANDIDATE_METADATA_PREFIX + sessionRow.sessionKey()).append(", ");
       appendSqlValue(metadata, value).append(", ").append(epochSeconds(indexedAt)).append(')');
-      pending.add(metadata.toString());
+      addSql(metadata.toString());
     }
   }
 
@@ -490,8 +563,12 @@ public final class SqliteIndexWriter implements IndexWriterPort {
 
   private void executePending() throws SQLException {
     try (Statement statement = conn.createStatement()) {
-      for (String sql : pending) statement.execute(sql);
+      for (PendingWrite write : pending) write.execute(statement);
     }
+  }
+
+  private void addSql(String sql) {
+    pending.add(statement -> statement.execute(sql));
   }
 
   private void finishScan(
@@ -526,6 +603,11 @@ public final class SqliteIndexWriter implements IndexWriterPort {
 
   private void addSessionInsert(SessionRow row) {
     publicationRequired = true;
+    addSql(
+        appendSqlValue(
+                new StringBuilder("DELETE FROM session_calls WHERE session_key = "),
+                row.sessionKey())
+            .toString());
     StringBuilder sb = new StringBuilder(SESSION_INSERT_PREFIX);
     appendSqlValue(sb, row.sessionKey()).append(", ");
     appendSqlValue(sb, row.agent()).append(", ");
@@ -572,7 +654,7 @@ public final class SqliteIndexWriter implements IndexWriterPort {
     sb.append(row.assistantMessageMeasured() ? 1 : 0).append(", ");
     sb.append(row.modelCallCount() == null ? "NULL" : row.modelCallCount());
     sb.append(")");
-    pending.add(sb.toString());
+    addSql(sb.toString());
   }
 
   private void addArtifactInsert(SessionArtifactRow row) {
@@ -588,7 +670,7 @@ public final class SqliteIndexWriter implements IndexWriterPort {
     sb.append(row.createdAt()).append(", ");
     sb.append(row.updatedAt());
     sb.append(")");
-    pending.add(sb.toString());
+    addSql(sb.toString());
   }
 
   private static StringBuilder appendSqlValue(StringBuilder sb, String value) {

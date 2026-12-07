@@ -79,13 +79,40 @@ function toolRound(seed, offsetSeconds) {
   ];
 }
 
+function investigationCalls(seed, offset) {
+  return ['a', 'b'].flatMap((attempt, index) => {
+    const marker = `${seed}-${attempt}`;
+    const failed = index === 0;
+    const tool = `synthetic-investigation-${marker}`;
+    const time = offset + 1 + index * 2;
+    const assistant = assistantEvent([
+      { type: 'text', text: `Synthetic investigation response ${marker}` },
+      { type: 'tool_use', id: tool, name: 'Read', input: { path: `/synthetic/${marker}.txt` } },
+    ], time, seed, 'tool_use');
+    assistant.message.id = `synthetic-investigation-response-${marker}`;
+    assistant.message.model = `synthetic-investigation-${attempt}`;
+    assistant.message.usage = {
+      input_tokens: failed ? 10 : 20,
+      cache_read_input_tokens: 0,
+      cache_creation_input_tokens: 0,
+      output_tokens: failed ? 2 : 3,
+    };
+    return [assistant, userEvent([{
+      type: 'tool_result', tool_use_id: tool, content: `Synthetic investigation result ${marker}`,
+      is_error: failed,
+    }], time + 1)];
+  });
+}
+
 function generateMockSessions(projectDir) {
   const history = [];
   for (let index = 1; index <= SPEC.mockCount; index += 1) {
     const id = `mock-session-${String(index).padStart(3, '0')}`;
     const offset = index * 10;
     const events = [userEvent(`Synthetic mock request ${index}`, offset)];
-    if (index % 4 === 0) {
+    if (index === 38 || index === 39) {
+      events.push(...investigationCalls(index, offset));
+    } else if (index % 4 === 0) {
       events.push(...toolRound(index, offset + 1));
     } else {
       events.push(

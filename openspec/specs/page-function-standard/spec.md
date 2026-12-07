@@ -93,3 +93,17 @@ Sessions SHALL preserve metric semantics and use the page-specific presentation 
 - **And** Updated SHALL display one decimal in its relative-time unit and sort by raw timestamps
 - **And** titles SHALL have stronger two-line hierarchy, subordinate ID/branch metadata, full-title disclosure and an Untitled session fallback without losing detail navigation
 - **And** loading, empty, search, filtering, pagination and row navigation SHALL remain usable
+
+### Requirement: Sessions preserves the scope of a call investigation
+
+Sessions SHALL share one selection predicate for rows, count, pagination and aggregate. `model` SHALL retain the session model label. `call_model`, the inclusive UTC dates `from` and `to`, and the observed outer tool failure condition `status=tool-failure` SHALL constrain the same canonical call. Aggregates SHALL count each matching session once and report the whole session metrics. Existing legacy status URLs SHALL retain their session interpretation when used without a call model.
+
+#### Scenario: A failed tool belongs to a different model
+
+- **WHEN** one session contains a failed tool declared by model A and a healthy call from model B
+- **THEN** selecting model B and observed tool failure SHALL exclude the session from all result resources. The model A selection SHALL open A and the tool that A declared. Missing observations SHALL carry no success claim.
+
+#### Scenario: Return to the investigation
+
+- **WHEN** a user follows a Sessions investigation result
+- **THEN** the detail page SHALL locate the canonical call or tool by identity and offer a same-origin Sessions return URL preserving filters, sorting and page.

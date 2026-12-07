@@ -25,6 +25,8 @@
 每版使用全新索引目录，从原始会话源重建。索引与运行状态不跨版本复用；不实现旧索引迁移、旧版回滚或跨版本兼容。
 发布不读取、迁移或删除旧索引，不改变当前会话源解析、安全校验与同版本正常增量扫描。
 
+Sessions 逐调用调查要求第 9 版索引。若源码开发实例仍指向旧索引，请用 `--index-dir` 选一个新的空目录并从原始来源重新扫描。旧目录和会话源保留原状。
+
 `java/gradle/VERSION` 是版本唯一真源。Quality 在同一个 macOS arm64 job 中选择并运行一档 Gate：一般文档和脚本变更走 incremental；Java、发布链变更及手动和 tag 运行走 full。Release 复用 Quality 的 full 路径：根 `check` 通过后只构建 `runtimeDistTar`，再解包启动并封存唯一候选。Java Quality 仅用于人工请求的专项报告。
 
 正式发布先把包含 `VERSION` 的发行提交合入远端 `main`，再从该提交创建并推送 `v<VERSION>` tag。不从未合入的分支发布。

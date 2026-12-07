@@ -43,10 +43,14 @@
           || !document.body.hasAttribute('data-index-generation')
           || document.querySelector('[data-snapshot-batch-error]')) return;
       return runReadingNavigation(function (current) {
+        var call = pending.params.get('call');
         if (recovery?.kind === 'tool-result') {
-          return locateExecution(recovery.tool, current);
+          return locateExecution(recovery.tool, current, call);
         }
-        if (pending.params.get('execution')) return locateExecution(pending.params.get('execution'), current);
+        var execution = pending.params.get('execution');
+        if (execution || call) {
+          return locateExecution(execution, current, call);
+        }
         return jumpRound(pending.root, pending.params.get('round'), {
           current: current,
           traceStatus: pending.traceStatus,
@@ -102,11 +106,12 @@
             var root = document.querySelector('[data-trace-page]') || document;
             var status = params.get('trace_status') || 'all';
             var traceStatus = status === 'failed' || status === 'low-cache' ? status : '';
+            var hasTarget = params.get('round') || params.get('execution') || params.get('call');
             if (traceStatus) {
               setFilter(root, traceStatus);
-              if (!params.get('round') && !params.get('execution')) reloadPagedRoundsFilter(traceStatus);
+              if (!hasTarget) reloadPagedRoundsFilter(traceStatus);
             }
-            if (params.get('round') || params.get('execution')) {
+            if (hasTarget) {
               pendingDeepLink = { root: root, params: params, traceStatus: traceStatus, rounds: sessionDetailState.rounds };
             }
           }
@@ -157,6 +162,7 @@
         target.searchParams.delete('subagent');
         target.searchParams.delete('subagentround');
         target.searchParams.delete('subagent_round');
+        if (recovery?.kind !== 'tool-result') target.searchParams.delete('call');
         target.searchParams.delete('execution');
         window.history.replaceState(window.history.state, '', target);
       }
@@ -282,7 +288,7 @@
       applySessionRounds(part);
       setFilter(document, status);
       var url = new URL(location.href);
-      ['round', 'subagent', 'subagentround', 'subagent_round', 'execution'].forEach(function (key) { url.searchParams.delete(key); });
+      ['round', 'subagent', 'subagentround', 'subagent_round', 'call', 'execution'].forEach(function (key) { url.searchParams.delete(key); });
       history.replaceState(history.state, '', url);
     }).catch(function (error) {
       if (sessionDetailState.filterTicket !== ticket) return;

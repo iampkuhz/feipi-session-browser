@@ -3,15 +3,19 @@ package com.feipi.session.browser.index.store.sqlite.mapper;
 import com.feipi.session.browser.domain.normalized.NormalizedAgent;
 import com.feipi.session.browser.domain.normalized.NormalizedCall;
 import com.feipi.session.browser.domain.normalized.NormalizedSessionArtifact;
+import com.feipi.session.browser.domain.normalized.NormalizedSessionContent;
+import com.feipi.session.browser.domain.normalized.NormalizedToolExecution;
 import com.feipi.session.browser.domain.normalized.SessionTiming;
 import com.feipi.session.browser.domain.normalized.TokenProvenance;
 import com.feipi.session.browser.index.api.query.ContentRoundIndex;
 import com.feipi.session.browser.index.api.query.RoundAssembler;
 import com.feipi.session.browser.index.store.sqlite.row.SessionArtifactRow;
 import com.feipi.session.browser.index.store.sqlite.row.SessionRow;
+import java.io.IOException;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.Consumer;
 
 /**
  * 归一化制品到 index row 的唯一映射器。
@@ -73,10 +77,17 @@ public final class ArtifactRowMapper {
 
   /** 通过有界遍历映射完整逻辑会话，不构造伪造的旧格式制品。 */
   public static SessionRow toContentSessionRow(
-      com.feipi.session.browser.domain.normalized.NormalizedSessionContent content,
+      NormalizedSessionContent content, double fileMtime, String filePath) throws IOException {
+    return toContentSessionRow(content, fileMtime, filePath, ignored -> {});
+  }
+
+  /** 映射完整逻辑会话，并在统计遍历中提供工具执行记录。 */
+  public static SessionRow toContentSessionRow(
+      NormalizedSessionContent content,
       double fileMtime,
-      String filePath)
-      throws java.io.IOException {
+      String filePath,
+      Consumer<NormalizedToolExecution> observeTool)
+      throws IOException {
     Objects.requireNonNull(content, "content");
     var agent = content.header().agent();
     var aggregate = new ContentSessionAggregate(agent);
@@ -87,7 +98,10 @@ public final class ArtifactRowMapper {
         var unit = cursor.next();
         unit.calls().forEach(aggregate::add);
         if (codex) modelCalls += modelCalls(agent, unit.calls());
-        unit.toolExecutions().forEach(aggregate::add);
+        for (var tool : unit.toolExecutions()) {
+          aggregate.add(tool);
+          observeTool.accept(tool);
+        }
         aggregate.sequenceObserved |=
             unit.sourceUnitSequences().stream().anyMatch(v -> !v.keys().isEmpty());
       }

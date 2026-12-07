@@ -1350,6 +1350,35 @@ class SessionExecutionProjectionTest {
   }
 
   @Test
+  void typedExecutionTargetDistinguishesMatchingToolAndCallIds() throws Exception {
+    String id = "call-1";
+    var content =
+        content(
+            List.of(owned(tool(id, 7L, 0), "call-2")),
+            List.of(call(1, List.of(), List.of()), call(2, List.of(id), List.of())));
+
+    var callTarget =
+        new SessionExecutionProjection.ReadRequest(
+            "scope", null, 1, id, "all", "", SessionExecutionProjection.TargetKind.CALL);
+    var call =
+        SessionExecutionProjection.read(content, callTarget, new SessionContextLabels())
+            .items()
+            .getFirst();
+    assertThat(call.group().id()).isEqualTo(id);
+    assertThat(call.tool()).isNull();
+
+    var toolTarget =
+        new SessionExecutionProjection.ReadRequest(
+            "scope", null, 1, id, "all", "", SessionExecutionProjection.TargetKind.TOOL);
+    var action =
+        SessionExecutionProjection.read(content, toolTarget, new SessionContextLabels())
+            .items()
+            .getFirst();
+    assertThat(action.group().id()).isEqualTo("call-2");
+    assertThat(action.tool().toolCallId()).isEqualTo(id);
+  }
+
+  @Test
   void longResponseHasBoundedActionsAndStableOwnerAcrossPages() throws Exception {
     var tools =
         IntStream.rangeClosed(1, 205).mapToObj(i -> tool("tool-" + i, (long) i, 0)).toList();

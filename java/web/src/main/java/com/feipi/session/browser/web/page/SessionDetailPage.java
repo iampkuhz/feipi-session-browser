@@ -18,6 +18,7 @@ import com.feipi.session.browser.web.template.PebbleEnvironment;
 import io.javalin.http.Context;
 import io.javalin.http.HttpStatus;
 import java.io.IOException;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -202,7 +203,25 @@ public final class SessionDetailPage {
     Map<String, Object> context = buildContext(detail, anomalies, agent, sessionId, visibility);
     context.put(
         IndexSnapshotGuard.PAGE_GENERATION, ctx.attribute(IndexSnapshotGuard.PAGE_GENERATION));
+    context.put("sessions_return_url", sessionsReturnUrl(ctx.queryParam("back")));
     ctx.html(templates.render("session.html", context));
+  }
+
+  private static String sessionsReturnUrl(String value) {
+    if (value == null) return "";
+    URI target;
+    try {
+      target = URI.create(value);
+    } catch (IllegalArgumentException ignored) {
+      return "";
+    }
+    return value.startsWith("/sessions")
+            && target.getScheme() == null
+            && target.getRawAuthority() == null
+            && "/sessions".equals(target.getRawPath())
+            && target.getRawFragment() == null
+        ? value
+        : "";
   }
 
   /**

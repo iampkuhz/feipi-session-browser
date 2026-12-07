@@ -23,9 +23,10 @@ Sessions 是完整 session 检索和浏览页，负责让用户按 session、pro
 
 - 搜索框只搜索当前 Sessions 列表，placeholder 固定为 `Search title, project, agent, model, session id`。
 - Agent 过滤候选项固定包含 `All Agents`、`Claude Code`、`Qoder`、`Codex`。
-- Model 过滤候选项来自当前索引中出现过的 model，默认 `All Models`。
+- Model label 使用会话模型标签，保留 `model` URL。Actual call model 使用已索引的具体调用模型，URL 参数为 `call_model`。
 - Project 过滤候选项来自当前索引中出现过的 project，默认 `All Projects`。
-- Status/failure 过滤候选项固定为 `All`、`Failed`、`No failures`。
+- `Call from (UTC)` 和 `Through (UTC)` 包含选定日期，筛选具体调用的记录时间。缺少调用时间的记录不命中日期条件。
+- `Observed tool failure` 由调用声明的工具执行证据决定。依据包括已知非零退出、执行器异常状态或结果错误信号。缺测没有成功结论。保留旧的会话失败 URL 和其统计语义。
 - Reset 按钮清空搜索和过滤，保留默认排序。
 - Reset 按钮必须和搜索框、Agent、Model、Project、Status 下拉筛选框保持在同一行；标准桌面宽度下不得被挤到独立一行。
 - Agent、Model、Project、Status 下拉筛选框使用紧凑宽度，长值在控件内截断并保留原始下拉选项。
@@ -36,7 +37,7 @@ Sessions 是完整 session 检索和浏览页，负责让用户按 session、pro
 - 页面标题固定为 `Sessions`。
 - 表格标题固定为 `All Sessions`。
 - Active filters 使用字段名 + 当前值，例如 `Agent: Claude Code`。
-- Active filters 只展示 Agent、Model、Project、Status 过滤条件，不展示搜索框 `Search:` chip。
+- Active filters 回显列表 URL 的筛选条件。移除一项后使用其余条件重新查第一页。
 - 过滤无结果文案必须说明当前过滤条件无匹配，并提供 Clear All Filters。
 - 默认空态文案必须说明未索引 session。
 
@@ -46,7 +47,8 @@ Sessions 是完整 session 检索和浏览页，负责让用户按 session、pro
 
 - `Sessions`：当前过滤条件下的 session 总数；未应用过滤时等于已索引 session 总数。
 - `Projects`：当前过滤条件下的 project key 去重数。
-- `Total Tokens`：当前过滤条件下 `Fresh + Cache Read + Cache Write + Output` 的合计。
+- `Total Tokens`：每条匹配会话的完整 `Fresh + Cache Read + Cache Write + Output`，每条会话只计一次。
+- 选择调用模型、调用日期或已观察工具失败时，行链接进入满足全部调用条件的具体目标。详情的 `返回 Sessions` 保留筛选、排序和页码。
 
 ### All Sessions 表格
 
