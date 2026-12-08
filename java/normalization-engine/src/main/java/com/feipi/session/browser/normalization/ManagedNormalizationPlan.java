@@ -643,6 +643,7 @@ final class ManagedNormalizationPlan {
     final Optional<String> timestamp;
     final NormalizedCallUsage usage;
     final Map<String, String> provenance;
+    final Map<String, Object> callEvidence;
     final List<String> results = new ArrayList<>();
     final List<String> declaredTools = new ArrayList<>();
     List<UnitRef> units = new ArrayList<>();
@@ -671,6 +672,7 @@ final class ManagedNormalizationPlan {
       this.timestamp = record.timestamp();
       this.usage = TokenAccountant.extractUsage(record);
       this.provenance = TokenAccountant.usageProvenance(record.usage());
+      this.callEvidence = TokenAccountant.callEvidence(record);
     }
 
     boolean closing() {

@@ -604,7 +604,8 @@ public final class ClaudeSourceAdapter implements SourceAdapter {
                   record.messageRole(),
                   record.toolObservation(),
                   record.readingEvidence(),
-                  record.collaboration());
+                  record.collaboration(),
+                  record.callEvidence());
             })
         .toList();
   }

@@ -102,7 +102,8 @@ final class ClaudeResponseRecords {
             .flatMap(record -> record.collaboration().stream())
             .distinct()
             .limit(128)
-            .toList());
+            .toList(),
+        first.callEvidence());
   }
 
   /**

@@ -1,5 +1,6 @@
 package com.feipi.session.browser.index.store.sqlite.mapper;
 
+import com.feipi.session.browser.domain.normalized.CallEvidenceCodec;
 import com.feipi.session.browser.domain.normalized.NormalizedAgent;
 import com.feipi.session.browser.domain.normalized.NormalizedCall;
 import com.feipi.session.browser.domain.normalized.NormalizedSessionArtifact;
@@ -70,7 +71,7 @@ public final class ArtifactRowMapper {
         agent,
         aggregate,
         RoundAssembler.buildRounds(artifact, users).size(),
-        agent == NormalizedAgent.CODEX ? modelCalls(agent, artifact.calls()) : null,
+        agent == NormalizedAgent.CODEX ? modelCalls(artifact.calls()) : null,
         fileMtime,
         filePath);
   }
@@ -97,7 +98,7 @@ public final class ArtifactRowMapper {
       while (cursor.hasNext()) {
         var unit = cursor.next();
         unit.calls().forEach(aggregate::add);
-        if (codex) modelCalls += modelCalls(agent, unit.calls());
+        if (codex) modelCalls += modelCalls(unit.calls());
         for (var tool : unit.toolExecutions()) {
           aggregate.add(tool);
           observeTool.accept(tool);
@@ -118,9 +119,9 @@ public final class ArtifactRowMapper {
         filePath);
   }
 
-  private static long modelCalls(NormalizedAgent agent, List<NormalizedCall> calls) {
+  private static long modelCalls(List<NormalizedCall> calls) {
     return calls.stream()
-        .filter(call -> !ContentRoundIndex.modelCallEvidence(agent, call).isEmpty())
+        .filter(call -> CallEvidenceCodec.decode(call.attributionCandidates()).isPresent())
         .count();
   }
 

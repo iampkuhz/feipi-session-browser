@@ -219,7 +219,8 @@ final class QoderResponseRecords {
         record.messageRole(),
         record.toolObservation(),
         record.readingEvidence(),
-        record.collaboration());
+        record.collaboration(),
+        record.callEvidence());
   }
 
   private static SourceRecord mergeGroup(
@@ -293,7 +294,8 @@ final class QoderResponseRecords {
         first.messageRole(),
         first.toolObservation(),
         first.readingEvidence(),
-        first.collaboration());
+        first.collaboration(),
+        first.callEvidence());
   }
 
   private static SourceRecordUsage snapshotUsage(SourceRecord record) {

@@ -128,7 +128,7 @@ for (const typed of [true, false]) {
       page.on('request', req => {
         if (req.url().includes(importedApi + '/payload/')) reads.push(decodeURIComponent(new URL(req.url()).pathname));
       });
-      await page.goto(imported.detail_url);
+      await page.goto(imported.detail_url + '?records=legacy');
       await expect(page.locator('body')).toHaveAttribute('data-session-api-hydrated', 'true');
       for (const [index, tool] of tools.entries()) {
         const roundId = data.items[index].group.round;
@@ -319,7 +319,7 @@ test('investigation call links and legacy execution links retain their URL ident
 test('three tools declared by the same response remain together without reads of their bodies', async ({ page, executionImport: { api, detail } }) => {
   const reads = [];
   page.on('request', req => { if (req.url().includes(api + '/payload/')) reads.push(req.url()); });
-  await page.goto(detail);
+  await page.goto(detail + '?records=legacy');
   await expect(page.locator('body')).toHaveAttribute('data-session-api-hydrated', 'true');
   await page.locator('[data-trace-round-row]').first().locator('[data-action="toggle-round"]').click();
   const group = page.locator('[data-call-tools="token_usage_record:synthetic-response-1"]');
@@ -349,7 +349,7 @@ async function localResultFixture(page, api, setup) {
 }
 
 test('local result inclusion manual bounded references and exact late window', async ({ page, executionImport: { api, detail } }) => {
-  await page.goto(detail); await expect(page.locator('body')).toHaveAttribute('data-session-api-hydrated', 'true');
+  await page.goto(detail + '?records=legacy'); await expect(page.locator('body')).toHaveAttribute('data-session-api-hydrated', 'true');
   await localResultFixture(page, api, async ({ trigger, rootPath, targetPath, target, relation, item, result, input }) => {
     const requests = [];
     await page.route('**' + api + '/payload/**', async route => {
@@ -382,7 +382,7 @@ test('local result inclusion manual bounded references and exact late window', a
 });
 
 test('local result inclusion null empty unknown ambiguous partial and safe complete raw', async ({ page, executionImport: { api, detail } }) => {
-  await page.goto(detail); await expect(page.locator('body')).toHaveAttribute('data-session-api-hydrated', 'true');
+  await page.goto(detail + '?records=legacy'); await expect(page.locator('body')).toHaveAttribute('data-session-api-hydrated', 'true');
   await localResultFixture(page, api, async ({ trigger, rootPath, relation, item, result }) => {
     await page.route('**' + rootPath + '?**', route => route.fulfill({ json: result([
       item('', { targetPreview: null }), item('', { targetPreview: relation() }),
@@ -407,7 +407,7 @@ test('local result inclusion null empty unknown ambiguous partial and safe compl
 });
 
 for (const status of [500, 400, 409]) test(`local result inclusion target HTTP ${status} preserves scoped recovery`, async ({ page, executionImport: { api, detail } }) => {
-  await page.goto(detail); await expect(page.locator('body')).toHaveAttribute('data-session-api-hydrated', 'true');
+  await page.goto(detail + '?records=legacy'); await expect(page.locator('body')).toHaveAttribute('data-session-api-hydrated', 'true');
   await localResultFixture(page, api, async ({ trigger, rootPath, targetPath, item, result, input }) => {
     const requests = []; let targetReads = 0;
     await page.route('**' + api + '/payload/**', async route => {
@@ -443,7 +443,7 @@ for (const status of [500, 400, 409]) test(`local result inclusion target HTTP $
 });
 
 test('local result inclusion same ID reopening rejects late payload', async ({ page, executionImport: { api, detail } }) => {
-  await page.goto(detail); await expect(page.locator('body')).toHaveAttribute('data-session-api-hydrated', 'true');
+  await page.goto(detail + '?records=legacy'); await expect(page.locator('body')).toHaveAttribute('data-session-api-hydrated', 'true');
   await localResultFixture(page, api, async ({ trigger, rootPath, item, result }) => {
     let release, arrived; const gate = new Promise(r => { release = r; }), waiting = new Promise(r => { arrived = r; }); let reads = 0;
     await page.route('**' + rootPath + '?**', async route => {
@@ -461,7 +461,7 @@ test('local result inclusion same ID reopening rejects late payload', async ({ p
 });
 
 for (const action of ['focus', 'return', 'close']) test(`local result inclusion delayed target respects later ${action}`, async ({ page, executionImport: { api, detail } }) => {
-  await page.goto(detail); await expect(page.locator('body')).toHaveAttribute('data-session-api-hydrated', 'true');
+  await page.goto(detail + '?records=legacy'); await expect(page.locator('body')).toHaveAttribute('data-session-api-hydrated', 'true');
   await localResultFixture(page, api, async ({ trigger, rootPath, item, result, input }) => {
     let release, arrived; const gate = new Promise(r => { release = r; }), waiting = new Promise(r => { arrived = r; });
     await page.route('**' + api + '/payload/**', async route => {
@@ -483,7 +483,7 @@ for (const action of ['focus', 'return', 'close']) test(`local result inclusion 
 });
 
 test('local result inclusion typed empty input survives missing legacy status and copies safe original', async ({ page, executionImport: { api, detail } }) => {
-  await page.goto(detail); await expect(page.locator('body')).toHaveAttribute('data-session-api-hydrated', 'true');
+  await page.goto(detail + '?records=legacy'); await expect(page.locator('body')).toHaveAttribute('data-session-api-hydrated', 'true');
   await page.evaluate(() => { window.syntheticResultCopies = []; Object.defineProperty(navigator, 'clipboard', { configurable: true,
     value: { writeText: async text => window.syntheticResultCopies.push(text) } }); });
   await localResultFixture(page, api, async ({ trigger, rootPath, item, result, input }) => {
@@ -510,7 +510,7 @@ test('local result inclusion typed empty input survives missing legacy status an
 });
 
 test('local result inclusion late relationship page cannot revive closed source', async ({ page, executionImport: { api, detail } }) => {
-  await page.goto(detail); await expect(page.locator('body')).toHaveAttribute('data-session-api-hydrated', 'true');
+  await page.goto(detail + '?records=legacy'); await expect(page.locator('body')).toHaveAttribute('data-session-api-hydrated', 'true');
   await localResultFixture(page, api, async ({ trigger, rootPath, relation, target, item, result }) => {
     let release, arrived; const gate = new Promise(r => { release = r; }), waiting = new Promise(r => { arrived = r; }); let reads = 0;
     await page.route('**' + rootPath + '?**', async route => {
@@ -529,7 +529,7 @@ test('local result inclusion late relationship page cannot revive closed source'
 });
 
 test('local result inclusion rejects a target from another API scope without fallback', async ({ page, executionImport: { api, detail } }) => {
-  await page.goto(detail); await expect(page.locator('body')).toHaveAttribute('data-session-api-hydrated', 'true');
+  await page.goto(detail + '?records=legacy'); await expect(page.locator('body')).toHaveAttribute('data-session-api-hydrated', 'true');
   await localResultFixture(page, api, async ({ trigger, rootPath, target, relation, item, result }) => {
     const requests = [];
     page.on('request', r => {
@@ -547,7 +547,7 @@ test('local result inclusion rejects a target from another API scope without fal
 });
 
 for (const status of [500, 409]) test(`local result inclusion delayed attribution ${status} respects newer focus`, async ({ page, executionImport: { api, detail } }) => {
-  await page.goto(detail); await expect(page.locator('body')).toHaveAttribute('data-session-api-hydrated', 'true');
+  await page.goto(detail + '?records=legacy'); await expect(page.locator('body')).toHaveAttribute('data-session-api-hydrated', 'true');
   await localResultFixture(page, api, async ({ trigger, rootPath, target, relation, item, result, input }) => {
     let release, arrived; const gate = new Promise(r => { release = r; }), waiting = new Promise(r => { arrived = r; });
     const attributionPath = '/attribution/call/synthetic-exact-input/request';
@@ -568,7 +568,7 @@ for (const status of [500, 409]) test(`local result inclusion delayed attributio
 });
 
 test('local result inclusion input pagination keeps pending attribution and its Retry alive', async ({ page, executionImport: { api, detail } }) => {
-  await page.goto(detail); await expect(page.locator('body')).toHaveAttribute('data-session-api-hydrated', 'true');
+  await page.goto(detail + '?records=legacy'); await expect(page.locator('body')).toHaveAttribute('data-session-api-hydrated', 'true');
   await localResultFixture(page, api, async ({ trigger, rootPath, target, relation, item, result, input }) => {
     let release, arrived; const gate = new Promise(r => { release = r; }), waiting = new Promise(r => { arrived = r; }); let reads = 0;
     const attributionPath = '/attribution/call/synthetic-exact-input/request';
@@ -601,7 +601,7 @@ test('local result inclusion input pagination keeps pending attribution and its 
 });
 
 test('local result inclusion result page Retry retains current rows and original cursor', async ({ page, executionImport: { api, detail } }) => {
-  await page.goto(detail); await expect(page.locator('body')).toHaveAttribute('data-session-api-hydrated', 'true');
+  await page.goto(detail + '?records=legacy'); await expect(page.locator('body')).toHaveAttribute('data-session-api-hydrated', 'true');
   await localResultFixture(page, api, async ({ trigger, rootPath, relation, item, result }) => {
     const pages = []; let reads = 0;
     await page.route('**' + rootPath + '?**', async route => {
@@ -628,7 +628,7 @@ test('local result inclusion result page Retry retains current rows and original
 });
 
 test('Result leads with recorded status; only complete blank evidence is zero', async ({ page, executionImport: { api, detail } }) => {
-  await page.goto(detail);
+  await page.goto(detail + '?records=legacy');
   await expect(page.locator('body')).toHaveAttribute('data-session-api-hydrated', 'true');
   await localResultFixture(page, api, async ({ trigger, rootPath, item, result }) => {
     let body;
@@ -660,7 +660,7 @@ test('Result leads with recorded status; only complete blank evidence is zero', 
 
 test('local result inclusion tool-level truncation stays explicit without changing Copy', async ({ page, executionImport: { api, detail } }, testInfo) => {
   await page.setViewportSize({ width: 1024, height: 900 });
-  await page.goto(detail); await expect(page.locator('body')).toHaveAttribute('data-session-api-hydrated', 'true');
+  await page.goto(detail + '?records=legacy'); await expect(page.locator('body')).toHaveAttribute('data-session-api-hydrated', 'true');
   await page.evaluate(() => { window.syntheticResultCopies = []; Object.defineProperty(navigator, 'clipboard', { configurable: true,
     value: { writeText: async text => window.syntheticResultCopies.push(text) } }); });
   await localResultFixture(page, api, async ({ trigger, rootPath, item, result }) => {
@@ -681,7 +681,7 @@ test('local result inclusion tool-level truncation stays explicit without changi
 });
 
 test('local result inclusion expired target recovery cannot reopen an old ID in a new API scope', async ({ page, executionImport: { api, detail } }) => {
-  await page.goto(detail); await expect(page.locator('body')).toHaveAttribute('data-session-api-hydrated', 'true');
+  await page.goto(detail + '?records=legacy'); await expect(page.locator('body')).toHaveAttribute('data-session-api-hydrated', 'true');
   await localResultFixture(page, api, async ({ trigger, rootPath, item, result }) => {
     const otherApi = api + '-synthetic-other-scope', crossed = [];
     await page.route('**' + api + '/payload/**', route => new URL(route.request().url()).pathname === rootPath

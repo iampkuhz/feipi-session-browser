@@ -290,6 +290,66 @@ public final class SessionDetailApiHandler {
             roundState(rows.size(), traceStatus)));
   }
 
+  /** 分页返回已记录响应身份的调用，不把旧制品或缺测解释成无调用。 */
+  public void handleCalls(Context ctx) {
+    LoadedDetail loaded = load(ctx);
+    if (loaded == null) return;
+    int limit = windowLimit(ctx);
+    String scope = cursorScope(ctx, loaded, "calls", "all");
+    String target = ctx.queryParam("target");
+    if (target != null && (target.isBlank() || ctx.queryParam("cursor") != null)) {
+      throw new BadRequestResponse("target must be a call ID and cannot be used with cursor");
+    }
+    long offset = windowOffset(ctx, scope);
+    try {
+      var content = readingContent(loaded);
+      var page =
+          SessionCallRows.read(
+              content, loaded.apiBase(), loaded.echo().visibility(), offset, limit, target);
+      if (page.offset() < 0) {
+        ApiSessionDetails.sendError(
+            ctx, io.javalin.http.HttpStatus.NOT_FOUND, "not_found", "observed call not found");
+        return;
+      }
+      if (offset > page.callCount()) throw new BadRequestResponse("cursor exceeds section total");
+      sendCalls(ctx, loaded, page, content != null, scope);
+    } catch (IOException exception) {
+      throw (io.javalin.http.InternalServerErrorResponse)
+          new io.javalin.http.InternalServerErrorResponse("normalized content read failed")
+              .initCause(exception);
+    }
+  }
+
+  private static void sendCalls(
+      Context ctx,
+      LoadedDetail loaded,
+      SessionCallRows.Page page,
+      boolean hasContent,
+      String scope) {
+    long end = page.offset() + page.calls().size();
+    var response = new LinkedHashMap<String, Object>();
+    response.put("schemaVersion", ApiResponses.SCHEMA_VERSION);
+    response.put("filters", loaded.echo());
+    response.put("calls", page.calls());
+    response.put("callCount", page.callCount());
+    response.put("legacyRecordCount", page.legacyRecordCount());
+    response.put("measuredCallCount", page.measuredCallCount());
+    response.put("knownTokenTotal", page.measuredCallCount() == 0 ? null : page.knownTokenTotal());
+    response.put("offset", page.offset());
+    response.put(
+        "nextCursor", end < page.callCount() ? SessionContentCursor.encode(scope, end) : null);
+    response.put(
+        "evidenceCoverage",
+        Map.of(
+            "responseIdentity",
+            page.callCount() > 0 ? "observed" : hasContent ? "not_recorded" : "artifact_missing",
+            "attempts",
+            "unknown",
+            "complete",
+            false));
+    ctx.json(response);
+  }
+
   /** 处理 /api/sessions/{agent}/{sessionId}/payloads 的 GET 请求。 */
   public void handlePayloads(Context ctx) {
     LoadedDetail loaded = load(ctx);

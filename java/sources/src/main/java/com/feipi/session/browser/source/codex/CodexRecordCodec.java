@@ -1,5 +1,6 @@
 package com.feipi.session.browser.source.codex;
 
+import com.feipi.session.browser.domain.source.SourceCallEvidence;
 import com.feipi.session.browser.domain.source.SourceCollaborationEvidence;
 import com.feipi.session.browser.domain.source.SourceReadingEvidence;
 import com.feipi.session.browser.domain.source.SourceRecord;
@@ -22,7 +23,7 @@ import java.util.OptionalLong;
 
 /** 显式逐字段编码；UTF16 code units 保留未配对 surrogate，解码始终执行领域构造器校验。 */
 final class CodexRecordCodec {
-  private static final int MAGIC = 0x43525332;
+  private static final int MAGIC = 0x43525333;
 
   private CodexRecordCodec() {}
 
@@ -108,6 +109,17 @@ final class CodexRecordCodec {
     for (var evidence : r.readingEvidence()) {
       w.string(evidence.kind());
       w.string(evidence.text());
+    }
+    out.writeBoolean(r.callEvidence().isPresent());
+    if (r.callEvidence().isPresent()) {
+      var fact = r.callEvidence().orElseThrow();
+      w.string(fact.protocol());
+      w.string(fact.threadId());
+      w.string(fact.actor().name());
+      w.string(fact.responseId());
+      out.writeInt(fact.eventIndex());
+      out.writeInt(fact.observations());
+      w.string(fact.measurement().name());
     }
   }
 
@@ -301,7 +313,18 @@ final class CodexRecordCodec {
           role,
           observation,
           evidence,
-          collaboration);
+          collaboration,
+          flag()
+              ? Optional.of(
+                  new SourceCallEvidence(
+                      string(),
+                      string(),
+                      SourceCallEvidence.Actor.valueOf(string()),
+                      string(),
+                      integer(),
+                      integer(),
+                      SourceCallEvidence.Measurement.valueOf(string())))
+              : Optional.empty());
     }
   }
 }

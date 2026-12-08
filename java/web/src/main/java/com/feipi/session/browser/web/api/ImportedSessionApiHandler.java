@@ -163,6 +163,7 @@ public final class ImportedSessionApiHandler {
       case "metrics" -> details.handleMetrics(ctx);
       case "diagnostics" -> details.handleDiagnostics(ctx);
       case "rounds" -> details.handleRounds(ctx);
+      case "calls" -> details.handleCalls(ctx);
       case "execution" -> details.handleExecution(ctx);
       case "collaboration" -> details.handleCollaboration(ctx);
       case "payloads" -> details.handlePayloads(ctx);

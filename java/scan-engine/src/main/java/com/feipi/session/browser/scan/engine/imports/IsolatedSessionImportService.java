@@ -311,7 +311,8 @@ public final class IsolatedSessionImportService implements SessionImportPort {
                         : fact)
             .map(
                 fact -> fact.withSourceLocator(logicalPath + "#event[" + record.eventIndex() + "]"))
-            .toList());
+            .toList(),
+        record.callEvidence());
   }
 
   /** 来源精度独立于数值；只覆盖显式估算段，正式 usage 保持解析器原值。 */

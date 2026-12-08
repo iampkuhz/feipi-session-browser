@@ -315,6 +315,7 @@
     }
     if (!current() || !round.isConnected) return;
     if (options.target && !target) throw new Error('当前轮次未找到指定证据');
+    sessionDetailState.callRecords?.showLegacy();
     setRoundOpen(round, true);
     updateTraceJumpUrl(roundId, options);
     if (target) {

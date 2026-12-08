@@ -37,6 +37,7 @@ import java.util.Optional;
  * @param toolObservation 工具执行器显式观测，缺失时为空
  * @param readingEvidence 该物理事件附带的阅读证据，不改变正文或事件类型
  * @param collaboration 明确协议的紧凑协作事实
+ * @param callEvidence 源确认的响应身份，不从兼容调用 ID 推断
  * @param messageRole 原始消息的显式 user/assistant 角色；usage、推理和派生表示默认无角色
  */
 @DomainModel
@@ -99,7 +100,8 @@ public record SourceRecord(
     @NotNull Optional<String> messageRole,
     @NotNull Optional<SourceToolObservation> toolObservation,
     @NotNull List<SourceReadingEvidence> readingEvidence,
-    @NotNull List<SourceCollaborationEvidence> collaboration) {
+    @NotNull List<SourceCollaborationEvidence> collaboration,
+    @NotNull Optional<SourceCallEvidence> callEvidence) {
 
   /** 未提供阅读或协作证据的源码便利入口。 */
   public SourceRecord(
@@ -145,7 +147,8 @@ public record SourceRecord(
         messageRole,
         toolObservation,
         List.of(),
-        List.of());
+        List.of(),
+        Optional.empty());
   }
 
   /** 仅替换明确来源关系，保留其余证据。 */
@@ -172,7 +175,8 @@ public record SourceRecord(
         messageRole,
         toolObservation,
         readingEvidence,
-        collaboration);
+        collaboration,
+        callEvidence);
   }
 
   /** 仅替换紧凑协作事实。 */
@@ -201,7 +205,8 @@ public record SourceRecord(
         readingEvidence,
         facts.stream()
             .map(fact -> fact.sourceLocator().isEmpty() ? fact.withSourceLocator(locator) : fact)
-            .toList());
+            .toList(),
+        callEvidence);
   }
 
   /** 未提供执行器观测时保持未知。 */
@@ -494,7 +499,8 @@ public record SourceRecord(
         messageRole,
         toolObservation,
         readingEvidence,
-        collaboration);
+        collaboration,
+        callEvidence);
   }
 
   /** 返回仅替换文本内容的不可变副本，保留全部元数据。 */
@@ -521,7 +527,8 @@ public record SourceRecord(
         messageRole,
         toolObservation,
         readingEvidence,
-        collaboration);
+        collaboration,
+        callEvidence);
   }
 
   /** 仅标注源明确提供的消息角色，不改变调用、内容或身份。 */
@@ -548,7 +555,8 @@ public record SourceRecord(
         role,
         toolObservation,
         readingEvidence,
-        collaboration);
+        collaboration,
+        callEvidence);
   }
 
   /** 仅替换执行器观测，不更改事件分类、结果或计数。 */
@@ -575,7 +583,8 @@ public record SourceRecord(
         messageRole,
         observation,
         readingEvidence,
-        collaboration);
+        collaboration,
+        callEvidence);
   }
 
   /** 返回绑定所选阅读证据的记录副本，保留全部事件字段。 */
@@ -603,7 +612,8 @@ public record SourceRecord(
         messageRole,
         toolObservation,
         evidence,
-        collaboration);
+        collaboration,
+        callEvidence);
   }
 
   /** 日志摘要不包含文本或其他 provider 原始字段。 */
@@ -618,6 +628,7 @@ public record SourceRecord(
    * <p>当 {@code eventType} 为空时默认为 {@code "unknown"}。新元数据规范化为 Optional.empty()。
    */
   public SourceRecord {
+    callEvidence = callEvidence == null ? Optional.empty() : callEvidence;
     collaboration = List.copyOf(collaboration == null ? List.of() : collaboration);
     if (collaboration.size() > 128) throw new IllegalArgumentException("协作事实超限");
     toolObservation = toolObservation == null ? Optional.empty() : toolObservation;
@@ -662,7 +673,8 @@ public record SourceRecord(
           messageRole,
           toolObservation,
           readingEvidence,
-          collaboration);
+          collaboration,
+          callEvidence);
     } catch (ConstraintViolationException e) {
       translateValidation(e);
     }

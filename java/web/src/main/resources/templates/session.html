@@ -45,6 +45,7 @@
 <script src="/static/js/session-detail/events.js"></script>
 <script src="/static/js/session-detail/execution.js"></script>
 <script src="/static/js/session-detail/collaboration.js"></script>
+<script src="/static/js/session-detail/call_records.js"></script>
 <script src="/static/js/session-detail/init.js"></script>
 {% endblock %}
 
@@ -193,13 +194,35 @@
     {% if sessions_return_url is defined and sessions_return_url %}
     <a class="sd-btn sd-btn--secondary sd-btn--sm" href="{{ sessions_return_url }}">返回 Sessions</a>
     {% endif %}
-    <div class="sd-record-card">
-    <div class="sd-trace-head" id="session-records" tabindex="-1">
+    <div class="sd-record-card" id="session-records" tabindex="-1">
+    <section data-call-records aria-label="模型调用" hidden>
+        <div class="sd-trace-head sd-call-head">
+            <div>
+                <h3 class="sd-call-heading" data-call-count></h3>
+                <div class="sd-trace-sub" data-call-coverage></div>
+            </div>
+            <a class="sd-btn sd-btn--secondary sd-btn--sm sd-trace-actions" data-record-view="legacy">查看旧来源记录</a>
+        </div>
+        <table class="sd-call-table" aria-label="模型调用清单">
+            <thead><tr>
+                <th scope="col">调用 / 响应 ID</th>
+                <th scope="col">归属 / 模型</th>
+                <th scope="col">Token</th>
+                <th scope="col">记录时间</th>
+                <th scope="col">证据入口</th>
+            </tr></thead>
+            <tbody></tbody>
+        </table>
+        <div class="sd-call-pagination" data-call-pagination></div>
+    </section>
+    <div data-legacy-records>
+    <div class="sd-trace-head">
         <div>
             <div class="sd-trace-sub"><span data-trace-boundaries></span></div>
             <div class="sd-trace-sub"><span data-trace-matches aria-live="polite"></span></div>
         </div>
         <div class="sd-trace-actions">
+            <a class="sd-btn sd-btn--secondary sd-btn--sm" data-record-view="calls" hidden>返回模型调用</a>
             <div class="sd-seg" role="group" aria-label="Trace status filter">
                 <button type="button" class="sd-seg-btn is-active" data-action="status-all" data-status="all">All</button>
                 <button type="button" class="sd-seg-btn" data-action="status-failed" data-status="failed" title="包含外层工具失败、已关联的子命令异常及轮次记录缺口">Failed</button>
@@ -239,6 +262,7 @@
                 </td></tr>
             </tbody>
         </table>
+    </div>
     </div>
     </div>
 </section>
