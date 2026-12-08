@@ -22,7 +22,7 @@ final class CandidateContentMetadata {
       NormalizedSessionContent content)
       throws IOException {
     Map<String, String> meta = candidate.metadata();
-    session.putAll(TokenProvenance.fromMetadata(meta).toMetadata());
+    session.putAll(TokenProvenance.forSession(meta, session).toMetadata());
     putStringIfAbsent(session, "codex_history_parent_id", meta.get("codex_history_parent_id"));
     putStringIfAbsent(session, "codex_history_parent_kind", meta.get("codex_history_parent_kind"));
 

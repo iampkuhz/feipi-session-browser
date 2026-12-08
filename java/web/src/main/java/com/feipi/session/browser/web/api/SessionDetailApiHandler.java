@@ -181,11 +181,12 @@ public final class SessionDetailApiHandler {
         new SessionMetricsResponse(
             ApiResponses.SCHEMA_VERSION,
             loaded.echo(),
-            TokenSegments.of(
+            new TokenSegments(
                 row.freshInputTokens(),
                 row.cacheReadTokens(),
                 row.cacheWriteTokens(),
                 row.outputTokens(),
+                row.totalTokens(),
                 row.tokenProvenance()),
             row.userMessageCount(),
             row.assistantMessageCount(),

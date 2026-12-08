@@ -1,6 +1,5 @@
 package com.feipi.session.browser.index.store.sqlite.row;
 
-import com.feipi.session.browser.common.validation.TokenChecks;
 import com.feipi.session.browser.domain.normalized.TokenProvenance;
 import com.feipi.session.browser.index.api.query.SessionListSummary;
 import com.feipi.session.browser.validation.ValidationSupport;
@@ -33,7 +32,7 @@ public record SessionListSummaryRow(
     /* 相同查询范围的四段计量来源。 */ TokenProvenance tokenProvenance)
     implements SessionListSummary {
 
-  /** 紧凑构造器，校验 record component 约束和 token 总和不变量。 */
+  /** 紧凑构造器，校验会话与计量字段。 */
   public SessionListSummaryRow {
     tokenProvenance =
         tokenProvenance == null
@@ -50,8 +49,6 @@ public record SessionListSummaryRow(
         totalTokens,
         failedToolCount,
         tokenProvenance);
-    TokenChecks.requireTokenSegments(
-        freshInputTokens, cacheReadTokens, cacheWriteTokens, outputTokens, totalTokens);
   }
 
   /** 兼容未提供精度的旧调用点，不把旧数值推断为上报。 */

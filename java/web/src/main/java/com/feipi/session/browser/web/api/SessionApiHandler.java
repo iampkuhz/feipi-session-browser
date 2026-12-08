@@ -245,7 +245,9 @@ public final class SessionApiHandler {
                       html,
                       block.toolCallId(),
                       block.text().codePointCount(0, block.text().length()),
-                      SessionDetailParityAnalyzer.estimateTokens(block.text()));
+                      "context_snapshot_excerpt".equals(block.kind())
+                          ? 0
+                          : SessionDetailParityAnalyzer.estimateTokens(block.text()));
                 })
             .toList(),
         entry.unconfirmedContext(),
@@ -566,6 +568,7 @@ public final class SessionApiHandler {
             }
             ctx.json(
                 buildAttributionResponse(
+                    ctx,
                     new AttributionRequest(agent, sessionId, roundIndex, callIndex, kind),
                     window.items().getFirst(),
                     contentContext.get()));
@@ -596,6 +599,7 @@ public final class SessionApiHandler {
 
           ctx.json(
               buildAttributionResponse(
+                  ctx,
                   new AttributionRequest(agent, sessionId, roundIndex, callIndex, kind),
                   roundCalls.get(callIndex - 1),
                   sessionCtx));
@@ -688,6 +692,7 @@ public final class SessionApiHandler {
           }
           ctx.json(
               buildAttributionResponse(
+                  ctx,
                   new AttributionRequest(
                       agent,
                       sessionId,
@@ -762,6 +767,7 @@ public final class SessionApiHandler {
                             .orElseThrow();
                     ctx.json(
                         buildAttributionResponse(
+                            ctx,
                             new AttributionRequest(agent, sessionId, round, callIndex, kind),
                             call,
                             sessionCtx));
@@ -812,6 +818,7 @@ public final class SessionApiHandler {
           int roundIndex = findRoundIndexForCall(sessionCtx, call);
           ctx.json(
               buildAttributionResponse(
+                  ctx,
                   new AttributionRequest(agent, sessionId, roundIndex, callIndex, kind),
                   call,
                   sessionCtx));
@@ -837,19 +844,100 @@ public final class SessionApiHandler {
       return;
     }
 
+    if (bucketKey.startsWith(SessionAttributionEvidence.BUCKET_PREFIX)) {
+      handleReadingBucket(ctx, agent, sessionId, roundIndex, bucketKey);
+      return;
+    }
     executeWithRound(
         ctx,
         agent,
         sessionId,
         roundIndex,
         "bucket-detail",
-        (sessionCtx, round, roundCalls) -> {
-          // bucket-detail 内容需要完整的 session 解析数据，当前归一化模型不直接提供。
-          // 不返回伪成功空值；用显式 unavailable contract 暴露不可用原因。
+        (sessionCtx, round, roundCalls) ->
+            ctx.json(unavailableBucket(bucketKey, roundIndex, "bucket_detail_source_not_indexed")));
+  }
+
+  private void handleReadingBucket(
+      Context ctx, String agent, String sessionId, int roundIndex, String bucketKey) {
+    String callId = ctx.queryParam("call_id");
+    String kind = ctx.queryParam("kind");
+    if (callId == null || callId.isBlank() || !isAttributionKind(kind)) {
+      ApiSessionDetails.sendError(
+          ctx,
+          HttpStatus.BAD_REQUEST,
+          ERROR_BAD_REQUEST,
+          "reading bucket requires call_id and kind");
+      return;
+    }
+    executeWithExceptionHandling(
+        ctx,
+        agent,
+        sessionId,
+        "bucket-detail",
+        () -> {
+          var context = loadContextOrSend(ctx, agent, sessionId);
+          if (context.isEmpty()) return;
+          var session = context.orElseThrow();
+          if (session.content() == null) {
+            ctx.json(unavailableBucket(bucketKey, roundIndex, "bucket_detail_source_not_indexed"));
+            return;
+          }
+          var reader = session.contentReader();
+          var call =
+              reader
+                  .findCall(callId)
+                  .filter(
+                      value ->
+                          reader.roundIndex().roundIndexForCall(value.callId()).orElse(0)
+                              == roundIndex);
+          if (call.isEmpty()) {
+            ApiSessionDetails.sendError(
+                ctx, HttpStatus.NOT_FOUND, ERROR_NOT_FOUND, "call not found in requested round");
+            return;
+          }
+          var evidence =
+              SessionAttributionEvidence.read(
+                  session, call.orElseThrow(), ATTRIBUTION_KIND_REQUEST.equals(kind));
+          Optional<SessionAttributionEvidence.Excerpt> excerpt;
+          try {
+            excerpt = evidence.excerpt(bucketKey, attributionGeneration(ctx));
+          } catch (SessionContentCursor.StaleHandleException exception) {
+            ApiSessionDetails.sendError(
+                ctx, HttpStatus.CONFLICT, "index_generation_changed", "refresh call attribution");
+            return;
+          } catch (IllegalArgumentException exception) {
+            ApiSessionDetails.sendError(
+                ctx,
+                HttpStatus.NOT_FOUND,
+                ERROR_NOT_FOUND,
+                "reading bucket not found in requested scope");
+            return;
+          }
+          ctx.header("Cache-Control", "no-store");
           ctx.json(
-              new BucketDetailResponse(
-                  "unavailable", bucketKey, roundIndex, "", 0, "bucket_detail_source_not_indexed"));
+              excerpt
+                  .map(
+                      block ->
+                          new BucketDetailResponse(
+                              "bucket_detail",
+                              bucketKey,
+                              roundIndex,
+                              block.text(),
+                              SessionDetailParityAnalyzer.estimateTokens(block.text()),
+                              "",
+                              block.truncated()))
+                  .orElseGet(
+                      () -> unavailableBucket(bucketKey, roundIndex, "reading_block_unavailable")));
         });
+  }
+
+  private static String attributionGeneration(Context ctx) {
+    return Objects.requireNonNullElse(ctx.attribute(IndexSnapshotGuard.PAGE_GENERATION), "");
+  }
+
+  private static BucketDetailResponse unavailableBucket(String key, int round, String reason) {
+    return new BucketDetailResponse("unavailable", key, round, "", 0, reason, false);
   }
 
   /** 从单个调用提取既有摘要字段，不保留来源单元或正文引用。 */
@@ -1003,7 +1091,8 @@ public final class SessionApiHandler {
 
   /** 构建 attribution 响应。 */
   private static AttributionResponse buildAttributionResponse(
-      AttributionRequest request, NormalizedCall call, SessionApiContext session) {
+      Context ctx, AttributionRequest request, NormalizedCall call, SessionApiContext session)
+      throws IOException {
     NormalizedCallUsage usage = call.usage();
     String attributionKind = "llm." + request.kind() + "_attribution";
     var inputs = ToolInputContents.inline(call);
@@ -1028,6 +1117,9 @@ public final class SessionApiHandler {
                 .toList()
             : List.<ApiResponses.AttributionTool>of();
 
+    var evidence =
+        SessionAttributionEvidence.read(
+            session, call, ATTRIBUTION_KIND_REQUEST.equals(request.kind()));
     AttributionData data =
         new AttributionData(
             call.callId(),
@@ -1044,7 +1136,9 @@ public final class SessionApiHandler {
             ids.size(),
             com.feipi.session.browser.domain.normalized.TokenProvenance.fromMetadata(
                 call.usageSource()),
-            responseTools);
+            responseTools,
+            evidence.payloadId(),
+            evidence.summaries(attributionGeneration(ctx)));
 
     return new AttributionResponse(
         attributionKind,
@@ -1203,7 +1297,7 @@ public final class SessionApiHandler {
      * @throws SessionDataException 制品加载失败
      */
     void execute(SessionApiContext sessionCtx, CallRound round, List<NormalizedCall> roundCalls)
-        throws SessionDataException;
+        throws SessionDataException, IOException;
   }
 
   /**

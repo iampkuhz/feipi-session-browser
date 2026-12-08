@@ -22,7 +22,7 @@ import java.util.OptionalLong;
 
 /** 显式逐字段编码；UTF16 code units 保留未配对 surrogate，解码始终执行领域构造器校验。 */
 final class CodexRecordCodec {
-  private static final int MAGIC = 0x43525331;
+  private static final int MAGIC = 0x43525332;
 
   private CodexRecordCodec() {}
 
@@ -41,6 +41,9 @@ final class CodexRecordCodec {
     out.writeLong(usage.cacheReadInputTokens());
     out.writeLong(usage.cacheCreationInputTokens());
     out.writeLong(usage.outputTokens());
+    Long reportedTotal = usage.reportedTotal();
+    out.writeBoolean(reportedTotal != null);
+    if (reportedTotal != null) out.writeLong(reportedTotal);
     out.writeInt(usage.provenance().size());
     for (var entry : usage.provenance().entrySet()) {
       w.string(entry.getKey());
@@ -232,12 +235,13 @@ final class CodexRecordCodec {
       var timestamp = optional();
       var turn = optional();
       long input = number(), read = number(), write = number(), output = number();
+      Long reportedTotal = flag() ? number() : null;
       int precisionCount = count(8);
       Map<String, String> precision = new LinkedHashMap<>();
       for (int index = 0; index < precisionCount; index++) {
         if (precision.put(string(), string()) != null) throw new IOException("重复用量来源字段");
       }
-      var usage = new SourceRecordUsage(input, read, write, output, precision);
+      var usage = new SourceRecordUsage(input, read, write, output, reportedTotal, precision);
       int toolCount = count(12);
       List<SourceToolCall> tools = new ArrayList<>();
       for (int index = 0; index < toolCount; index++)

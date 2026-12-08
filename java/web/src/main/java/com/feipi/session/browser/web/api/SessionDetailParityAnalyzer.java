@@ -421,7 +421,8 @@ final class SessionDetailParityAnalyzer {
               call.usage().fresh(),
               call.usage().cacheRead(),
               call.usage().cacheWrite(),
-              call.usage().output()),
+              call.usage().output(),
+              call.usage().total()),
           TokenProvenance.fromMetadata(call.usageSource()));
       owner.tokenUsageBasis = "artifact_call_usage";
       owner.inputSideTokens +=
@@ -1142,11 +1143,12 @@ final class SessionDetailParityAnalyzer {
         && (parent.tokenSegments == null
             || (parent.llmTokens == 0 && row.tokenProvenance().estimatedSessionCount() > 0))) {
       parent.tokenSegments =
-          TokenSegments.of(
+          new TokenSegments(
               row.freshInputTokens(),
               row.cacheReadTokens(),
               row.cacheWriteTokens(),
               row.outputTokens(),
+              row.totalTokens(),
               row.tokenProvenance());
       parent.llmTokens = row.totalTokens();
       parent.tokenUsageBasis =
@@ -1752,11 +1754,12 @@ final class SessionDetailParityAnalyzer {
                 Math.max(current.unknownSessionCount(), incoming.unknownSessionCount()));
       }
       tokenSegments =
-          TokenSegments.of(
+          new TokenSegments(
               usage.fresh + (previous == null ? 0 : previous.fresh()),
               usage.cacheRead + (previous == null ? 0 : previous.cacheRead()),
               usage.cacheWrite + (previous == null ? 0 : previous.cacheWrite()),
               usage.output + (previous == null ? 0 : previous.output()),
+              usage.total + (previous == null ? 0 : previous.total()),
               combined);
     }
 
@@ -1798,11 +1801,15 @@ final class SessionDetailParityAnalyzer {
     final long total;
 
     UsageDelta(long fresh, long cacheRead, long cacheWrite, long output) {
+      this(fresh, cacheRead, cacheWrite, output, fresh + cacheRead + cacheWrite + output);
+    }
+
+    UsageDelta(long fresh, long cacheRead, long cacheWrite, long output, long total) {
       this.fresh = fresh;
       this.cacheRead = cacheRead;
       this.cacheWrite = cacheWrite;
       this.output = output;
-      this.total = fresh + cacheRead + cacheWrite + output;
+      this.total = total;
     }
   }
 

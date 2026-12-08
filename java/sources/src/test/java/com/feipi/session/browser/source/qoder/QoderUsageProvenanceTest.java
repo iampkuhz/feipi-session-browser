@@ -147,6 +147,55 @@ class QoderUsageProvenanceTest {
         .containsEntry("tokenEstimationMethod", "visible_context_v1");
   }
 
+  @Test
+  void openAiChatDetailsAreSubsetsAndZeroCacheIsMeasured() throws IOException {
+    Path file =
+        write(
+            """
+            {"type":"assistant","message":{"id":"cached","stop_reason":"end_turn","usage":{"prompt_tokens":30,"completion_tokens":10,"prompt_tokens_details":{"cached_tokens":20},"completion_tokens_details":{"reasoning_tokens":7}}}}
+            {"type":"assistant","message":{"id":"zero","stop_reason":"end_turn","usage":{"prompt_tokens":0,"completion_tokens":0,"prompt_tokens_details":{"cached_tokens":0}}}}
+            """);
+    QoderSourceAdapter adapter = new QoderSourceAdapter();
+    assertThat(adapter.singleFileMetadata(file))
+        .containsEntry("freshInputTokenPrecision", "provider_reported")
+        .containsEntry("outputTokenPrecision", "provider_reported")
+        .containsEntry("cacheReadTokenPrecision", "provider_reported")
+        .containsEntry("cacheWriteTokenPrecision", "unavailable")
+        .doesNotContainKey("tokenEstimationMethod");
+    try (var result =
+        (SourceResult.Success)
+            adapter.parse(adapter.discover(tempDir).orderedItems().getFirst(), null)) {
+      var cached = result.records().getFirst().usage();
+      assertThat(cached.inputTokens()).isEqualTo(10);
+      assertThat(cached.cacheReadInputTokens()).isEqualTo(20);
+      assertThat(cached.outputTokens()).isEqualTo(10);
+      assertThat(cached.total()).isEqualTo(40);
+      var zero = result.records().getLast().usage();
+      assertThat(zero.total()).isZero();
+      assertThat(zero.hasMeasurement()).isTrue();
+    }
+  }
+
+  @Test
+  void openAiChatWithoutCacheDetailsKeepsTotalAndDoesNotClaimKnownSplit() throws IOException {
+    Path file =
+        write(
+            """
+            {"type":"assistant","message":{"id":"partial","stop_reason":"end_turn","usage":{"prompt_tokens":30,"completion_tokens":10}}}
+            """);
+    QoderSourceAdapter adapter = new QoderSourceAdapter();
+    assertThat(adapter.singleFileMetadata(file))
+        .containsEntry("freshInputTokenPrecision", "unavailable")
+        .containsEntry("cacheReadTokenPrecision", "unavailable")
+        .containsEntry("outputTokenPrecision", "provider_reported")
+        .doesNotContainKey("tokenEstimationMethod");
+    try (var result =
+        (SourceResult.Success)
+            adapter.parse(adapter.discover(tempDir).orderedItems().getFirst(), null)) {
+      assertThat(result.records().getFirst().usage().total()).isEqualTo(40);
+    }
+  }
+
   private Path write(String events) throws IOException {
     Path project = Files.createDirectories(tempDir.resolve("projects/synthetic"));
     Path file = project.resolve("synthetic-response.jsonl");

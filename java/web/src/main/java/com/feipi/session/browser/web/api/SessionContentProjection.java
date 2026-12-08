@@ -6,7 +6,6 @@ import com.feipi.session.browser.application.sessiondetail.ToolInputContents;
 import com.feipi.session.browser.domain.enums.CallScope;
 import com.feipi.session.browser.domain.normalized.NormalizedSessionContent;
 import com.feipi.session.browser.index.api.query.ContentRoundIndex;
-import com.feipi.session.browser.web.api.PageApiDtos.TokenSegments;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -79,11 +78,6 @@ final class SessionContentProjection {
                       inlineToolPreviews.putIfAbsent(id, ToolInputPreview.summarize(input));
                     }
                   });
-          var usage = call.usage();
-          summary.fresh += usage.fresh();
-          summary.read += usage.cacheRead();
-          summary.write += usage.cacheWrite();
-          summary.output += usage.output();
           summary.subagent |= call.scope() == CallScope.SUBAGENT;
         }
         for (var tool : unit.toolExecutions()) {
@@ -107,7 +101,8 @@ final class SessionContentProjection {
     long sessionTokens =
         summaries.stream().mapToLong(value -> value.usage.segments().total()).sum();
     var rows = new ArrayList<SessionDetailApiResponses.RoundIndexDto>();
-    var freshValues = summaries.stream().map(value -> value.fresh).sorted().toList();
+    var freshValues =
+        summaries.stream().map(value -> value.usage.segments().fresh()).sorted().toList();
     double medianFresh =
         freshValues.isEmpty()
             ? 0
@@ -117,18 +112,20 @@ final class SessionContentProjection {
                     + freshValues.get(freshValues.size() / 2) / 2.0);
     for (int i = 0; i < summaries.size(); i++) {
       var summary = summaries.get(i);
-      var precision = summary.usage.segments().provenance();
+      var tokenUsage = summary.usage.segments();
+      var precision = tokenUsage.provenance();
       boolean cacheMeasured =
           "provider_reported".equals(precision.freshInput())
               && "provider_reported".equals(precision.cacheRead())
               && "provider_reported".equals(precision.cacheWrite());
-      long input = summary.fresh + summary.read + summary.write;
-      boolean lowCache = cacheMeasured && input > 0 && summary.read * 100.0 / input < 20.0;
+      long input = tokenUsage.fresh() + tokenUsage.cacheRead() + tokenUsage.cacheWrite();
+      boolean lowCache =
+          cacheMeasured && input > 0 && tokenUsage.cacheRead() * 100.0 / input < 20.0;
       boolean freshSpike =
           "provider_reported".equals(precision.freshInput())
               && medianFresh > 0
-              && summary.fresh > medianFresh * 2.0;
-      long tokens = summary.fresh + summary.read + summary.write + summary.output;
+              && tokenUsage.fresh() > medianFresh * 2.0;
+      long tokens = tokenUsage.total();
       var signals = new ArrayList<String>();
       if (summary.failed > 0) signals.add("Failed");
       if (summary.subagent) signals.add("Subagent");
@@ -151,12 +148,7 @@ final class SessionContentProjection {
               List.of(),
               List.of(),
               summary.parent,
-              TokenSegments.of(
-                  summary.fresh,
-                  summary.read,
-                  summary.write,
-                  summary.output,
-                  summary.usage.segments().provenance()),
+              tokenUsage,
               summary.calls,
               summary.tools,
               summary.failed,
@@ -205,10 +197,6 @@ final class SessionContentProjection {
     int tools;
     int failed;
     int innerCommandIssues;
-    long fresh;
-    long read;
-    long write;
-    long output;
     boolean subagent;
     boolean observedInputAvailable;
     boolean requestAvailable;

@@ -279,7 +279,7 @@ class IncrementalScanEngineTest {
   }
 
   @ParameterizedTest
-  @ValueSource(ints = {0, 6, 7, 11, 13, 21, 22, 23})
+  @ValueSource(ints = {0, 6, 7, 11, 13, 21, 22, 23, 25})
   void scanLogicVersionTriggersRebuild(int previousVersion) throws Exception {
     Path root = tempDir.resolve("rebuild");
     Files.createDirectories(root);

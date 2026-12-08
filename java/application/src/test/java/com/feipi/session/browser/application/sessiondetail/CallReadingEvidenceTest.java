@@ -42,6 +42,8 @@ class CallReadingEvidenceTest {
             List.of(
                 evidence("boundary", "replacement_history_measured"),
                 evidence("compaction_user", "2:400:100"),
+                evidence(
+                    "compaction_excerpt_user", "Synthetic replacement for password=secret-probe"),
                 evidence("compaction_assistant", "1:200:50"),
                 evidence("compaction_user", "2:600:150"),
                 evidence("compaction_tool_result", "not-a-measurement"),
@@ -86,6 +88,14 @@ class CallReadingEvidenceTest {
         .containsSubsequence("Stable synthetic instructions", "Current synthetic question")
         .doesNotContain("Unretained prior user text");
     assertThat(request.blocks())
+        .filteredOn(block -> "context_snapshot_excerpt".equals(block.kind()))
+        .singleElement()
+        .satisfies(
+            block -> {
+              assertThat(block.source()).isEqualTo("replacement_history");
+              assertThat(block.text()).isEqualTo("Synthetic replacement for password=[REDACTED]");
+            });
+    assertThat(request.blocks())
         .filteredOn(
             block ->
                 "base_instructions".equals(block.kind()) || "instructions".equals(block.kind()))
@@ -100,6 +110,26 @@ class CallReadingEvidenceTest {
         .singleElement()
         .satisfies(block -> assertThat(block.source()).isEqualTo("reconstructed"));
     assertThat(view(content, unknownReplacement, true).tokens()).isEmpty();
+    assertThat(view(content, unknownReplacement, true).blocks())
+        .noneMatch(block -> "context_snapshot_excerpt".equals(block.kind()));
+  }
+
+  @Test
+  void withholdsPrivateContextAndMasksCredentialsInExcerpts() {
+    assertThat(EvidenceExcerpt.conversation("<environment_context>synthetic private context", true))
+        .isEmpty();
+    for (String tag : List.of("app-context", "collaboration_mode", "plugins_instructions")) {
+      assertThat(EvidenceExcerpt.conversation("<" + tag + ">synthetic runtime context", true))
+          .isEmpty();
+    }
+    assertThat(EvidenceExcerpt.conversation("-----BEGIN PRIVATE KEY----- synthetic data", false))
+        .isEmpty();
+    assertThat(
+            EvidenceExcerpt.conversation(
+                ("Synthetic credential %s, authorization: Basic absent-probe at path:/synthetic/private")
+                    .formatted("sk-" + "x".repeat(20)),
+                false))
+        .isEqualTo("Synthetic credential [REDACTED], [REDACTED] at path:[REDACTED]");
   }
 
   @Test

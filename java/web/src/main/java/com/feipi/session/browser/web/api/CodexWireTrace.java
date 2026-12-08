@@ -8,6 +8,7 @@ import com.fasterxml.jackson.core.StreamReadFeature;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.feipi.session.browser.web.api.ApiResponses.WireTraceExcerpt;
 import io.airlift.compress.MalformedInputException;
 import java.io.IOException;
 import java.io.InputStream;
@@ -20,7 +21,7 @@ import java.util.Optional;
 import java.util.concurrent.Semaphore;
 import java.util.regex.Pattern;
 
-/** 从显式启用的本地 Codex 诊断包提取指定调用的无正文证据。 */
+/** 从显式启用的本地 Codex 诊断包提取指定调用的证据。 */
 final class CodexWireTrace {
   private static final int SCHEMA = 3;
   private static final int MAX_BUNDLES = 128;
@@ -139,7 +140,10 @@ final class CodexWireTrace {
         new Evidence(
             CodexWireTraceCategories.summarize(wire, false),
             CodexWireTraceCategories.summarize(prepared, true),
-            continuation));
+            continuation,
+            CodexWireTraceExcerpts.read(wire, false),
+            CodexWireTraceExcerpts.read(prepared, false),
+            CodexWireTraceExcerpts.read(response, true)));
   }
 
   private static boolean schema(JsonNode node) {
@@ -214,13 +218,22 @@ final class CodexWireTrace {
   private record Match(Path dir, JsonNode payloads, JsonNode call) {}
 
   /**
-   * 两种独立的请求观察口径。
+   * 同一次已验证调用的独立观察来源。
    *
    * @param wire 传输请求的分类摘要
    * @param prepared 客户端准备阶段的独立分类摘要
    * @param continuation 传输是否引用上一次响应
+   * @param requestExcerpts 实际发送请求中的脱敏片段
+   * @param preparedExcerpts 客户端准备阶段的脱敏片段
+   * @param responseExcerpts 从传输响应组装的脱敏片段
    */
-  record Evidence(List<Category> wire, List<Category> prepared, boolean continuation) {}
+  record Evidence(
+      List<Category> wire,
+      List<Category> prepared,
+      boolean continuation,
+      List<WireTraceExcerpt> requestExcerpts,
+      List<WireTraceExcerpt> preparedExcerpts,
+      List<WireTraceExcerpt> responseExcerpts) {}
 
   /**
    * 不含正文的分类计数。

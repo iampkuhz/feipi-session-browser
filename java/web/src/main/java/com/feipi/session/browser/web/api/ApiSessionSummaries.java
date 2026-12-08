@@ -19,11 +19,12 @@ final class ApiSessionSummaries {
         ApiQueryParams.sessionsFilterEcho(params),
         summary.sessionCount(),
         summary.projectCount(),
-        TokenSegments.of(
+        new TokenSegments(
             summary.freshInputTokens(),
             summary.cacheReadTokens(),
             summary.cacheWriteTokens(),
             summary.outputTokens(),
+            summary.totalTokens(),
             summary.tokenProvenance()),
         summary.failedToolCount(),
         state);

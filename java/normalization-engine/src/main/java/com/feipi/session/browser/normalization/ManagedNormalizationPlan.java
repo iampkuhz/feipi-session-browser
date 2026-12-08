@@ -465,13 +465,12 @@ final class ManagedNormalizationPlan {
         records.recordCount() <= Integer.MAX_VALUE
             ? (Object) (int) records.recordCount()
             : records.recordCount());
-    long fresh = 0, read = 0, write = 0, output = 0;
+    long total = 0;
+    boolean hasUnmeteredCall = false;
     Set<String> declared = new HashSet<>(), consumed = new HashSet<>(), executed = new HashSet<>();
     for (Frame frame : frames) {
-      fresh += frame.usage.fresh();
-      read += frame.usage.cacheRead();
-      write += frame.usage.cacheWrite();
-      output += frame.usage.output();
+      total += frame.usage.total();
+      hasUnmeteredCall |= TokenAccountant.hasUnmeteredUsage(frame.usage, frame.provenance);
       declared.addAll(frame.declaredTools);
       consumed.addAll(frame.results);
     }
@@ -484,7 +483,8 @@ final class ManagedNormalizationPlan {
       executed.add(id);
       if (tool.fact().hasError() || errors.containsKey(id)) failed++;
     }
-    session.put("totalTokens", fresh + read + write + output);
+    session.put("totalTokens", total);
+    if (hasUnmeteredCall) session.put("tokenContainsUnknown", true);
     session.put("declaredTools", declared.size());
     session.put("executedTools", executed.size());
     session.put("consumedResults", consumed.size());
@@ -670,7 +670,7 @@ final class ManagedNormalizationPlan {
       this.model = record.model().orElse("");
       this.timestamp = record.timestamp();
       this.usage = TokenAccountant.extractUsage(record);
-      this.provenance = record.usage().provenance();
+      this.provenance = TokenAccountant.usageProvenance(record.usage());
     }
 
     boolean closing() {

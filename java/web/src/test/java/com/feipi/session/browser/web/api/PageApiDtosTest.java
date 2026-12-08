@@ -3,6 +3,7 @@ package com.feipi.session.browser.web.api;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.feipi.session.browser.domain.normalized.TokenProvenance;
 import com.feipi.session.browser.web.api.PageApiDtos.PaginationDto;
 import com.feipi.session.browser.web.api.PageApiDtos.SafeErrorDetails;
 import com.feipi.session.browser.web.api.PageApiDtos.TokenSegments;
@@ -20,6 +21,17 @@ class PageApiDtosTest {
 
     assertThat(tokens.total()).isEqualTo(155);
     assertThatThrownBy(() -> new TokenSegments(100, 20, 5, 30, 999))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("token segment sum");
+  }
+
+  @Test
+  @DisplayName("TokenSegments 带来源时保留独立总量")
+  void tokenSegmentsKeepUnsegmentedUsage() {
+    var measured = new TokenSegments(0, 0, 0, 0, 55, TokenProvenance.unknown());
+
+    assertThat(measured.total()).isEqualTo(55);
+    assertThatThrownBy(() -> new TokenSegments(100, 20, 5, 30, 99, TokenProvenance.unknown()))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageContaining("token segment sum");
   }

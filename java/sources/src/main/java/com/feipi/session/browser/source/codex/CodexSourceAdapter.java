@@ -504,6 +504,7 @@ public final class CodexSourceAdapter implements SourceAdapter {
 
     private void selectLegacyOnly(List<JsonNode> events) {
       TokenTotals previous = TokenTotals.zero();
+      JsonNode previousUsage = null;
       boolean ambiguous = false;
       for (int index = 0; index < events.size(); index++) {
         JsonNode event = events.get(index);
@@ -514,7 +515,13 @@ public final class CodexSourceAdapter implements SourceAdapter {
           continue;
         }
         TokenTotals current = cumulativeTotals(event);
-        if (!current.covers(previous)) {
+        boolean totalOnlyReset =
+            current.rawTotal() != null
+                && previous.rawTotal() != null
+                && current.rawTotal() < previous.rawTotal()
+                && current.hasOnlyTotal(usage)
+                && previous.hasOnlyTotal(previousUsage);
+        if (!current.covers(previous) || totalOnlyReset) {
           if (!ambiguous) resetEvents.add(index);
           ambiguous = true;
         }
@@ -533,6 +540,7 @@ public final class CodexSourceAdapter implements SourceAdapter {
           baselineProvenance = precision;
         }
         previous = current;
+        previousUsage = usage;
       }
     }
 
@@ -1437,7 +1445,7 @@ public final class CodexSourceAdapter implements SourceAdapter {
           || !outputs.contains(segment)
           || !isTokenCount(event)
           || cumulativeUsageNode(event) == null
-          || !cumulativeTotals(event).sameAs(TokenTotals.zero())
+          || !cumulativeTotals(event).isZero()
           || selection.ambiguousEvents.contains(record.eventIndex())) {
         continue;
       }
@@ -1718,6 +1726,7 @@ public final class CodexSourceAdapter implements SourceAdapter {
         usage.cacheReadInputTokens(),
         usage.cacheCreationInputTokens(),
         usage.outputTokens(),
+        usage.reportedTotal(),
         provenance);
   }
 
@@ -2607,9 +2616,18 @@ public final class CodexSourceAdapter implements SourceAdapter {
       /* 该字段在 API 响应中的业务值 */
       @PositiveOrZero long output,
       /* provider 原始 token 总数 */
-      @PositiveOrZero long rawTotal) {
+      @PositiveOrZero Long rawTotal) {
     private static TokenTotals zero() {
-      return new TokenTotals(0, 0, 0, 0, 0);
+      return new TokenTotals(0, 0, 0, 0, 0L);
+    }
+
+    private boolean isZero() {
+      return sameComponents(zero()) && (rawTotal == null || rawTotal == 0);
+    }
+
+    private boolean hasOnlyTotal(JsonNode usage) {
+      return sameComponents(zero())
+          && !CodexTokenProvenance.forUsage(usage, false).containsValue("provider_reported");
     }
 
     private SourceRecordUsage deltaSince(TokenTotals previous) {
@@ -2617,11 +2635,15 @@ public final class CodexSourceAdapter implements SourceAdapter {
           Math.max(0L, freshInput - previous.freshInput),
           Math.max(0L, cacheRead - previous.cacheRead),
           Math.max(0L, cacheWrite - previous.cacheWrite),
-          Math.max(0L, output - previous.output));
+          Math.max(0L, output - previous.output),
+          rawTotal != null && previous.rawTotal != null && rawTotal >= previous.rawTotal
+              ? rawTotal - previous.rawTotal
+              : null,
+          Map.of());
     }
 
     private TokenTotals components() {
-      return new TokenTotals(freshInput, cacheRead, cacheWrite, output, 0);
+      return new TokenTotals(freshInput, cacheRead, cacheWrite, output, null);
     }
 
     private boolean sameComponents(TokenTotals other) {
@@ -2644,7 +2666,9 @@ public final class CodexSourceAdapter implements SourceAdapter {
           cacheRead + other.cacheRead,
           cacheWrite + other.cacheWrite,
           output + other.output,
-          0);
+          rawTotal != null && other.rawTotal != null && rawTotal <= Long.MAX_VALUE - other.rawTotal
+              ? rawTotal + other.rawTotal
+              : null);
     }
 
     private TokenTotals minus(TokenTotals other) {
@@ -2653,7 +2677,7 @@ public final class CodexSourceAdapter implements SourceAdapter {
           cacheRead - other.cacheRead,
           cacheWrite - other.cacheWrite,
           output - other.output,
-          0);
+          null);
     }
 
     private boolean sameAs(TokenTotals previous) {
@@ -2661,7 +2685,7 @@ public final class CodexSourceAdapter implements SourceAdapter {
           && cacheRead == previous.cacheRead
           && cacheWrite == previous.cacheWrite
           && output == previous.output
-          && rawTotal == previous.rawTotal;
+          && Objects.equals(rawTotal, previous.rawTotal);
     }
   }
 
@@ -2774,7 +2798,7 @@ public final class CodexSourceAdapter implements SourceAdapter {
         CodexTokenProvenance.component(usage, "cacheReadTokenPrecision"),
         CodexTokenProvenance.component(usage, "cacheWriteTokenPrecision"),
         CodexTokenProvenance.component(usage, "outputTokenPrecision"),
-        readLong(usage, "total_tokens", "total_token_usage", "tokens_used"));
+        CodexTokenProvenance.reportedTotal(usage));
   }
 
   private static JsonNode cumulativeUsageNode(JsonNode event) {
@@ -2809,19 +2833,5 @@ public final class CodexSourceAdapter implements SourceAdapter {
     }
     JsonNode directUsage = payload.get("last_token_usage");
     return directUsage != null && directUsage.isObject() ? directUsage : null;
-  }
-
-  private static long readLong(JsonNode node, String... fieldNames) {
-    if (node == null || !node.isObject()) {
-      return 0L;
-    }
-    for (String fieldName : fieldNames) {
-      JsonNode child = node.get(fieldName);
-      if (child != null && child.isNumber()) {
-        Long value = CodexTokenProvenance.readUsageLong(node, List.of(fieldName));
-        return value == null ? 0 : value;
-      }
-    }
-    return 0L;
   }
 }

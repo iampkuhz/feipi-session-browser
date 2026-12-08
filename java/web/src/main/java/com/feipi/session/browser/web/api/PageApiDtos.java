@@ -33,13 +33,17 @@ public final class PageApiDtos {
 
     /** 校验字段和业务不变量。 */
     public TokenSegments {
-      TokenChecks.requireUsageSegments(fresh, cacheRead, cacheWrite, output, total, "");
+      TokenChecks.requireNonNegativeBreakdown(fresh, cacheRead, cacheWrite, output, total);
+      if (total < TokenChecks.componentTotal(fresh, cacheRead, cacheWrite, output)) {
+        throw new IllegalArgumentException("total cannot be less than token segment sum");
+      }
       provenance = provenance == null ? TokenProvenance.unknown() : provenance;
     }
 
     /** 兼容未提供计量来源的调用者；不将未知来源冒充 provider 上报。 */
     public TokenSegments(long fresh, long cacheRead, long cacheWrite, long output, long total) {
       this(fresh, cacheRead, cacheWrite, output, total, TokenProvenance.unknown());
+      TokenChecks.requireUsageSegments(fresh, cacheRead, cacheWrite, output, total, "");
     }
 
     /** 根据原始 component 值构建 token 分段。 */

@@ -174,7 +174,7 @@ Session Detail 先展示会话身份与 Token 用量，再通过唯一的「执�
 
 默认不读 Trace。要记录新的调用，用 Codex 支持的 `CODEX_ROLLOUT_TRACE_ROOT` 在当前进程启用[本地 Rollout Trace](https://github.com/openai/codex/blob/rust-v0.171.0/codex-rs/rollout-trace/README.md)。关闭该调用的记录后，使用同版本的 `codex debug trace-reduce <trace-bundle>` 生成 `state.json`。
 
-启动 Session Browser 时，将 `FEIPI_CODEX_TRACE_ROOT` 指向你选定的 Trace bundle 或其直接父目录。打开本机索引中同一 Codex 主会话、同一调用的 `Request`；导入和未确认身份的子 Agent 不匹配 Trace。页面只返回分类摘要，不返回 Trace 路径或原始载荷，也不会拿本机凭据尝试向 OpenAI 补查。Trace 原件可能含提示词、目录或工具输出，应保存在私有目录，不纳入仓库或导出文件。
+启动 Session Browser 时，将 `FEIPI_CODEX_TRACE_ROOT` 指向你选定的 Trace bundle 或其直接父目录。用本机索引中同一 Codex 主会话和调用身份读取 `Request` 或 `Response`。导入和未确认身份的子 Agent 不匹配 Trace。阅读 API 分别提供实际发送、客户端准备和实际响应的有界脱敏对话片段，以及请求分类摘要。Trace 路径、整份载荷和本机凭据保留在本机。Trace 原件可能含提示词、目录或工具输出，应保存在私有目录，不纳入仓库或导出文件。
 
 ## 执行过程交互
 

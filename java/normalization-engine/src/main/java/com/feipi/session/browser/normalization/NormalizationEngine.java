@@ -409,6 +409,10 @@ public final class NormalizationEngine {
     session.put("userMessageCountMeasured", userMessages > 0);
     session.put("assistantMessageCountMeasured", assistantMessages > 0);
     if (agent == NormalizedAgent.CODEX) {
+      if (calls.stream()
+          .anyMatch(c -> TokenAccountant.hasUnmeteredUsage(c.usage(), c.usageSource()))) {
+        session.put("tokenContainsUnknown", true);
+      }
       long codexToolCount =
           records.stream()
               .filter(record -> "tool_use".equals(record.eventType()))

@@ -15,11 +15,12 @@ final class SessionContentUsage {
     var precision = previous == null ? incoming : merge(previous.provenance(), incoming);
     var usage = call.usage();
     segments =
-        TokenSegments.of(
+        new TokenSegments(
             usage.fresh() + (previous == null ? 0 : previous.fresh()),
             usage.cacheRead() + (previous == null ? 0 : previous.cacheRead()),
             usage.cacheWrite() + (previous == null ? 0 : previous.cacheWrite()),
             usage.output() + (previous == null ? 0 : previous.output()),
+            usage.total() + (previous == null ? 0 : previous.total()),
             precision);
   }
 

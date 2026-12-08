@@ -162,7 +162,7 @@ public final class JsonSourceRecordMapper {
         fields.path("turn_id").asText(""),
         explicitTime(fields.get("started_at")),
         explicitTime(fields.get("completed_at")),
-        explicitMillis(fields.get("turn_duration".equals(kind) ? "durationMs" : "duration_ms")),
+        nonNegativeLong(fields.get("turn_duration".equals(kind) ? "durationMs" : "duration_ms")),
         OptionalLong.empty(),
         OptionalLong.empty(),
         firstText(event, "uuid", "id").orElse(""));
@@ -185,7 +185,7 @@ public final class JsonSourceRecordMapper {
     return Optional.empty();
   }
 
-  private static OptionalLong explicitMillis(JsonNode value) {
+  private static OptionalLong nonNegativeLong(JsonNode value) {
     return value != null
             && value.isIntegralNumber()
             && value.canConvertToLong()
@@ -349,6 +349,12 @@ public final class JsonSourceRecordMapper {
     if (usage == null || !usage.isObject()) {
       return SourceRecordUsage.empty();
     }
+    OptionalLong prompt = nonNegativeLong(usage.get("prompt_tokens"));
+    OptionalLong completion = nonNegativeLong(usage.get("completion_tokens"));
+    OptionalLong cached = nonNegativeLong(usage.path("prompt_tokens_details").get("cached_tokens"));
+    if (prompt.isPresent() || completion.isPresent() || cached.isPresent()) {
+      return openAiChatUsage(prompt, completion, cached);
+    }
     long inputTokens = readLong(usage, "input_tokens", "inputTokens");
     long cacheRead =
         readLong(usage, "cache_read_input_tokens", "cacheReadInputTokens", "cached_input_tokens");
@@ -381,6 +387,28 @@ public final class JsonSourceRecordMapper {
             "cacheWriteTokenPrecision",
                 usagePrecision(usage, "cache_creation_input_tokens", "cacheCreationInputTokens"),
             "outputTokenPrecision", usagePrecision(usage, "output_tokens", "outputTokens")));
+  }
+
+  private static SourceRecordUsage openAiChatUsage(
+      OptionalLong prompt, OptionalLong completion, OptionalLong cached) {
+    long input = prompt.orElse(0L);
+    if (prompt.isPresent() && cached.orElse(0L) > input) {
+      cached = OptionalLong.empty();
+    }
+    long cacheRead = cached.orElse(0L);
+    // prompt 包含缓存命中，completion 已包含推理 token。
+    long fresh = prompt.isPresent() ? input - cacheRead : 0L;
+    boolean freshKnown = prompt.isPresent() && (cached.isPresent() || input == 0L);
+    return new SourceRecordUsage(
+        fresh,
+        cacheRead,
+        0L,
+        completion.orElse(0L),
+        Map.of(
+            "freshInputTokenPrecision", freshKnown ? "provider_reported" : "unavailable",
+            "cacheReadTokenPrecision", cached.isPresent() ? "provider_reported" : "unavailable",
+            "cacheWriteTokenPrecision", "unavailable",
+            "outputTokenPrecision", completion.isPresent() ? "provider_reported" : "unavailable"));
   }
 
   private static String usagePrecision(JsonNode usage, String... fields) {

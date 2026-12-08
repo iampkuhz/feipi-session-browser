@@ -247,11 +247,12 @@ final class RoundIndexProjection {
         projection.callIds(),
         projection.toolCallIds(),
         round.parentCallId(),
-        TokenSegments.of(
+        new TokenSegments(
             projection.freshInputTokens(),
             projection.cacheReadTokens(),
             projection.cacheWriteTokens(),
             projection.outputTokens(),
+            projection.totalTokens(),
             calls.isEmpty() ? TokenProvenance.unknown() : usage.segments().provenance()),
         projection.callIds().size(),
         projection.toolCallIds().size(),

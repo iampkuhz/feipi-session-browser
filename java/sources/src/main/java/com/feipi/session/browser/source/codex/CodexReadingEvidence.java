@@ -81,6 +81,12 @@ final class CodexReadingEvidence {
       measurements
           .properties()
           .forEach(part -> add(evidence, part.getKey(), part.getValue().asText()));
+      for (var excerpt : payload.path(CodexEventProjection.PROJECTED_HISTORY_EXCERPTS)) {
+        add(
+            evidence,
+            "compaction_excerpt_" + excerpt.path("kind").asText(),
+            excerpt.path("text").asText());
+      }
     } else {
       add(
           evidence,
@@ -142,7 +148,7 @@ final class CodexReadingEvidence {
     if (output != null && output == owner.usage().outputTokens()) {
       add(evidence, "output_tokens", output.toString());
     }
-    Long total = CodexTokenProvenance.readUsageLong(usage, List.of("total_tokens"));
+    Long total = CodexTokenProvenance.reportedTotal(usage);
     if (total != null && total == owner.usage().total()) {
       add(evidence, "total_tokens", total.toString());
     }

@@ -1,6 +1,7 @@
 package com.feipi.session.browser.source.codex;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.util.EnumMap;
@@ -9,8 +10,10 @@ import java.util.List;
 import java.util.Set;
 import java.util.regex.Pattern;
 
-/** 从受限的替换快照投影正文分类估算，不保留压缩历史原文。 */
+/** 从受限的替换快照投影分类估算与少量对话证据。 */
 final class CodexCompactionEvidence {
+  private static final int MAX_EXCERPTS = 8;
+  private static final int MAX_EXCERPT_UNITS = 4096;
   private static final Pattern CJK =
       Pattern.compile("[\\u4e00-\\u9fff\\u3040-\\u309f\\u30a0-\\u30ff\\uac00-\\ud7af]");
   private static final Pattern ASCII = Pattern.compile("[ -~]");
@@ -20,19 +23,24 @@ final class CodexCompactionEvidence {
   private final JsonNode ownHeader;
   private final EnumMap<Category, Measurement> parts = new EnumMap<>(Category.class);
   private final Set<String> resultItems = new HashSet<>();
+  private final ArrayNode excerpts = JsonNodeFactory.instance.arrayNode();
 
   private CodexCompactionEvidence(JsonNode ownHeader) {
     this.ownHeader = ownHeader;
   }
 
-  static ObjectNode measure(JsonNode snapshot, JsonNode ownHeader) {
-    var result = JsonNodeFactory.instance.objectNode();
-    if (!snapshot.isArray()) return result;
+  static void project(JsonNode snapshot, JsonNode ownHeader, ObjectNode payload) {
+    if (!snapshot.isArray()) return;
     var projection = new CodexCompactionEvidence(ownHeader);
     snapshot.forEach(projection::item);
-    projection.parts.forEach(
-        (category, measurement) -> result.put(category.key, measurement.encoded()));
-    return result;
+    if (!projection.parts.isEmpty()) {
+      var measurements = payload.putObject(CodexEventProjection.PROJECTED_HISTORY_MEASUREMENTS);
+      projection.parts.forEach(
+          (category, measurement) -> measurements.put(category.key, measurement.encoded()));
+    }
+    if (!projection.excerpts.isEmpty()) {
+      payload.set(CodexEventProjection.PROJECTED_HISTORY_EXCERPTS, projection.excerpts);
+    }
   }
 
   private void item(JsonNode node) {
@@ -57,22 +65,30 @@ final class CodexCompactionEvidence {
   private void message(JsonNode node) {
     var content = node.path("content");
     switch (node.path("role").asText()) {
-      case "user" -> {
-        if (content.isArray()) {
-          for (int index = 0; index < content.size(); index++) {
-            Category category =
-                CodexUserMessage.injectionReadingKind(node, index).isEmpty()
-                    ? Category.USER
-                    : Category.INSTRUCTIONS;
-            textSection(category, content.get(index));
-          }
-        } else {
-          add(Category.USER, text(content));
-        }
-      }
-      case "assistant" -> sections(Category.ASSISTANT, content);
+      case "user" -> conversation(node, content, Category.USER);
+      case "assistant" -> conversation(node, content, Category.ASSISTANT);
       case "developer", "system" -> sections(Category.INSTRUCTIONS, content);
       default -> {}
+    }
+  }
+
+  private void conversation(JsonNode node, JsonNode content, Category role) {
+    var origins =
+        node.path("internal_chat_message_metadata_passthrough").path("content_item_kinds");
+    boolean user = role == Category.USER;
+    if (content.isArray()) {
+      for (int index = 0; index < content.size(); index++) {
+        Category category =
+            user && !CodexUserMessage.injectionReadingKind(node, index).isEmpty()
+                ? Category.INSTRUCTIONS
+                : role;
+        add(
+            category,
+            sectionText(content.get(index)),
+            conversationOrigin(origins, content.size(), index, user));
+      }
+    } else {
+      add(role, text(content), conversationOrigin(origins, 1, 0, user));
     }
   }
 
@@ -102,7 +118,20 @@ final class CodexCompactionEvidence {
   }
 
   private void textSection(Category category, JsonNode node) {
-    if (TEXT_TYPES.contains(node.path("type").asText())) add(category, text(node.path("text")));
+    add(category, sectionText(node));
+  }
+
+  private static String sectionText(JsonNode node) {
+    return TEXT_TYPES.contains(node.path("type").asText()) ? text(node.path("text")) : "";
+  }
+
+  private static boolean conversationOrigin(JsonNode origins, int size, int index, boolean user) {
+    if (origins.isMissingNode()) return true;
+    var kind = origins.path(index);
+    if (!origins.isArray() || origins.size() != size || !kind.isTextual()) return false;
+    String name = kind.textValue();
+    if (user) return "user.text".equals(name);
+    return !name.endsWith(".instructions") && !"environments.environment_context".equals(name);
   }
 
   private static String text(JsonNode node) {
@@ -110,11 +139,24 @@ final class CodexCompactionEvidence {
   }
 
   private void add(Category category, String text) {
+    add(category, text, true);
+  }
+
+  private void add(Category category, String text, boolean includeExcerpt) {
     if (text.isBlank()
         || (category == Category.INSTRUCTIONS
             && (text.equals(text(ownHeader.path("base_instructions").path("text")))
                 || text.equals(text(ownHeader.path("instructions")))))) return;
     parts.computeIfAbsent(category, ignored -> new Measurement()).append(text);
+    if (includeExcerpt
+        && (category == Category.USER || category == Category.ASSISTANT)
+        && excerpts.size() < MAX_EXCERPTS
+        && text.length() <= MAX_EXCERPT_UNITS) {
+      excerpts
+          .addObject()
+          .put("kind", category == Category.USER ? "user" : "assistant")
+          .put("text", text);
+    }
   }
 
   /** 只统计可归类的快照载荷片段。 */

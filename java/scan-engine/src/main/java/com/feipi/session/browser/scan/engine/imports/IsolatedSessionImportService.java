@@ -317,7 +317,7 @@ public final class IsolatedSessionImportService implements SessionImportPort {
   /** 来源精度独立于数值；只覆盖显式估算段，正式 usage 保持解析器原值。 */
   private static void applySingleFileMetadata(
       Map<String, Object> session, Map<String, String> metadata) {
-    session.putAll(TokenProvenance.fromMetadata(metadata).toMetadata());
+    session.putAll(TokenProvenance.forSession(metadata, session).toMetadata());
     Map<String, String> precisionKeys =
         Map.of(
             "freshInputTokens",
