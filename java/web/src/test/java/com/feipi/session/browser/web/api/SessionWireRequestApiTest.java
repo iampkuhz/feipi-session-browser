@@ -21,50 +21,71 @@ import io.javalin.Javalin;
 import io.javalin.testtools.JavalinTest;
 import io.javalin.testtools.Response;
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 class SessionWireRequestApiTest {
   private static final ObjectMapper JSON = new ObjectMapper();
-  private static final String THREAD = "synthetic-wire";
+  private static final String THREAD = CodexWireTraceTest.THREAD;
   private static final String ID = "token_usage_record:resp_synthetic";
   private static final String BASE = "/api/sessions/codex/" + THREAD + "/payload/";
 
+  @TempDir Path temp;
+
   @Test
-  void bothPersonalRequestViewsUseTheExactTraceWithoutChangingReportedUsage() {
+  void personalPayloadsReadTheMatchedTraceWithoutChangingReportedUsage() throws IOException {
     var input = call(ID, 1, CallScope.MAIN, true);
-    var visits = new AtomicInteger();
+    var bundle = Files.createDirectory(temp.resolve("synthetic-bundle"));
+    CodexWireTraceTest.create(bundle);
     JavalinTest.test(
-        app(List.of(input), matchingTrace(visits)),
+        app(List.of(input), (thread, response) -> CodexWireTrace.read(bundle, thread, response)),
         (server, client) -> {
           var response = client.get(BASE + "main:req:" + ID);
           assertThat(response.headers().get("Cache-Control")).containsExactly("no-store");
           var direct = read(response);
           var paired = read(client.get(BASE + "main:req:" + ID + "?view=local_results"));
           var round = read(client.get(BASE + "round:req:1"));
-          var expected =
-              JSON.readTree(
-                  """
-                  {"wire":[{"kind":"user","count":1,"characters":11,"estimatedTokens":3}],
-                   "prepared":[{"kind":"instructions","count":2,"characters":23,"estimatedTokens":6}],
-                   "continuation":true}
-                  """);
-          assertThat(direct.path("wireTrace")).isEqualTo(expected);
-          assertThat(paired.path("payload").path("wireTrace")).isEqualTo(expected);
-          assertThat(round.path("wireTrace")).isEqualTo(expected);
+          var trace = direct.path("wireTrace");
+          assertThat(trace.path("continuation").asBoolean()).isTrue();
+          assertThat(trace.path("requestExcerpts").path(0))
+              .isEqualTo(
+                  JSON.readTree(
+                      """
+              {"kind":"user","locator":"input[1].content[0].text","text":"ab😀"}
+              """));
+          assertThat(trace.path("preparedExcerpts").path(0).path("text").asText())
+              .isEqualTo("older");
+          assertThat(paired.path("payload").path("wireTrace")).isEqualTo(trace);
+          assertThat(round.path("wireTrace")).isEqualTo(trace);
           assertThat(direct.path("tokens"))
               .isEqualTo(JSON.readTree("{\"input\":20,\"output\":3,\"total\":23}"));
           assertThat(paired.path("payload").path("tokens")).isEqualTo(direct.path("tokens"));
           assertThat(round.path("tokens")).isEqualTo(direct.path("tokens"));
-          assertThat(visits.get()).isEqualTo(3);
+          var actualResponse = client.get(BASE + "main:resp:" + ID);
+          assertThat(actualResponse.headers().get("Cache-Control")).containsExactly("no-store");
+          var directResponse = read(actualResponse);
+          var responseTrace = directResponse.path("wireTrace");
+          assertThat(responseTrace.path("requestExcerpts")).isEmpty();
+          assertThat(responseTrace.path("preparedExcerpts")).isEmpty();
+          assertThat(responseTrace.path("responseExcerpts"))
+              .isEqualTo(trace.path("responseExcerpts"));
+          assertThat(responseTrace.path("responseExcerpts").path(0).path("text").asText())
+              .contains("Synthetic wire answer")
+              .doesNotContain("fake-password", "private-user");
+          assertThat(directResponse.path("content").asText()).contains("synthetic response");
+          assertThat(read(client.get(BASE + "round:resp:1")).path("wireTrace"))
+              .isEqualTo(responseTrace);
         });
   }
 
   @Test
-  void responseChildAmbiguousRoundAndImportDoNotBorrowPersonalTrace() {
+  void childAmbiguousRoundAndImportDoNotBorrowPersonalTrace() {
     var visits = new AtomicInteger();
     JavalinTest.test(
         app(
@@ -72,23 +93,33 @@ class SessionWireRequestApiTest {
                 call(ID, 1, CallScope.MAIN, true),
                 call("token_usage_record:resp_second", 2, CallScope.MAIN, false),
                 call("token_usage_record:resp_child", 3, CallScope.SUBAGENT, false)),
-            matchingTrace(visits)),
+            (thread, response) -> {
+              visits.incrementAndGet();
+              return Optional.empty();
+            }),
         (server, client) -> {
-          assertThat(read(client.get(BASE + "main:resp:" + ID)).has("wireTrace")).isFalse();
           var child =
               read(client.get(BASE + "sa:req:token_usage_record:resp_child?view=local_results"))
                   .path("payload");
           assertThat(child.path("kind").asText()).isEqualTo("subagent_request");
           assertThat(child.has("wireTrace")).isFalse();
+          assertThat(
+                  read(client.get(BASE + "sa:resp:token_usage_record:resp_child")).has("wireTrace"))
+              .isFalse();
           var round = read(client.get(BASE + "round:req:1"));
           assertThat(round.path("kind").asText()).isEqualTo("llm_request");
           assertThat(round.has("wireTrace")).isFalse();
+          assertThat(read(client.get(BASE + "round:resp:1")).has("wireTrace")).isFalse();
           var imported =
               read(client.get(
                       "/api/imports/synthetic/payload/main:req:" + ID + "?view=local_results"))
                   .path("payload");
           assertThat(imported.path("tokens").path("input").asLong()).isEqualTo(20);
           assertThat(imported.has("wireTrace")).isFalse();
+          assertThat(
+                  read(client.get("/api/imports/synthetic/payload/main:resp:" + ID))
+                      .has("wireTrace"))
+              .isFalse();
           assertThat(visits.get()).isZero();
         });
   }
@@ -108,19 +139,6 @@ class SessionWireRequestApiTest {
   private static JsonNode read(Response response) throws IOException {
     assertThat(response.code()).as(response.body().string()).isEqualTo(200);
     return JSON.readTree(response.body().string());
-  }
-
-  private static SessionRequestWireTrace.Lookup matchingTrace(AtomicInteger visits) {
-    return (thread, response) -> {
-      visits.incrementAndGet();
-      assertThat(thread).isEqualTo(THREAD);
-      assertThat(response).isEqualTo("resp_synthetic");
-      return Optional.of(
-          new CodexWireTrace.Evidence(
-              List.of(new CodexWireTrace.Category("user", 1, 11, 3)),
-              List.of(new CodexWireTrace.Category("instructions", 2, 23, 6)),
-              true));
-    };
   }
 
   private static Javalin app(List<NormalizedCall> calls, SessionRequestWireTrace.Lookup lookup) {

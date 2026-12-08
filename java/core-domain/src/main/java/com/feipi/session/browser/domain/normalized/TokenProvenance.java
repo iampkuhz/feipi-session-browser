@@ -82,6 +82,21 @@ public record TokenProvenance(
         states.contains("unknown") || flag(metadata, "tokenContainsUnknown") ? 1 : 0);
   }
 
+  /** 合并同一会话的计量来源与已观察到的缺测调用。 */
+  public static TokenProvenance forSession(Map<String, ?> source, Map<String, ?> normalized) {
+    var provenance = fromMetadata(source);
+    if (!flag(normalized, "tokenContainsUnknown")) return provenance;
+    return new TokenProvenance(
+        merge(provenance.freshInput, "unknown"),
+        merge(provenance.cacheRead, "unknown"),
+        merge(provenance.cacheWrite, "unknown"),
+        merge(provenance.output, "unknown"),
+        provenance.estimationMethod,
+        provenance.estimatedSessionCount,
+        provenance.unavailableSessionCount,
+        1);
+  }
+
   /** 写回 artifact session 的兼容扁平字段，不改顶层 artifact schema。 */
   public Map<String, Object> toMetadata() {
     Map<String, Object> metadata = new LinkedHashMap<>();

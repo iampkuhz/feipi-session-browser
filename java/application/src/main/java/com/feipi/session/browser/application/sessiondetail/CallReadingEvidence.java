@@ -18,6 +18,7 @@ import java.util.regex.Pattern;
 /** 仅重放请求调用所属作用域的历史，保持原始载荷不变。 */
 public final class CallReadingEvidence {
   private static final String PREFIX = "codex_context_";
+  private static final int MAX_REPLACEMENT_EXCERPTS = 8;
   private static final List<String> HISTORY_PARTS =
       List.of("instructions", "user", "assistant", "tool_input", "tool_result", "tool_definitions");
   private static final Pattern HOST_SKILLS =
@@ -151,6 +152,7 @@ public final class CallReadingEvidence {
     private boolean currentUserRecorded;
     private boolean responseUsage;
     private String responseCompaction = "";
+    private int replacementExcerpts;
     private final Map<String, Long> historyMeasurements = new LinkedHashMap<>();
     private HistoryEpoch historyEpoch = HistoryEpoch.INITIAL;
     private String latestConfiguration = "";
@@ -240,6 +242,23 @@ public final class CallReadingEvidence {
           historyMeasurement(type, "fork_", text);
         return;
       }
+      if ("compaction_excerpt_user".equals(type) || "compaction_excerpt_assistant".equals(type)) {
+        if (request
+            && historyEpoch == HistoryEpoch.MEASURED_REPLACEMENT
+            && replacementExcerpts < MAX_REPLACEMENT_EXCERPTS) {
+          boolean user = "compaction_excerpt_user".equals(type);
+          String excerpt = EvidenceExcerpt.conversation(text, user);
+          if (!excerpt.isBlank()) {
+            replacementExcerpts++;
+            add(
+                "context_snapshot_excerpt",
+                user ? "压缩替换快照 · User" : "压缩替换快照 · Assistant",
+                "replacement_history",
+                excerpt);
+          }
+        }
+        return;
+      }
       if (type.startsWith("compaction_")) {
         if (request && historyEpoch == HistoryEpoch.MEASURED_REPLACEMENT)
           historyMeasurement(type, "compaction_", text);
@@ -319,6 +338,7 @@ public final class CallReadingEvidence {
               ? HistoryEpoch.MEASURED_REPLACEMENT
               : HistoryEpoch.COMPACTED;
       historyMeasurements.clear();
+      replacementExcerpts = 0;
       blocks.removeIf(block -> !stable.contains(block));
       dedup.clear();
       stable.forEach(block -> dedup.add(dedupKey(block.kind(), block.text())));

@@ -14,7 +14,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 class CodexWireTraceTest {
-  private static final String THREAD = "synthetic-thread";
+  static final String THREAD = "synthetic-thread";
   private static final String RESPONSE = "resp_synthetic";
   private static final String WIRE =
       """
@@ -31,7 +31,8 @@ class CodexWireTraceTest {
       """;
   private static final String PREPARED_PART =
       """
-      {"type":"message","role":"assistant","content":[{"type":"output_text","text":"older"}]}
+      {"type":"message","role":"assistant","content":[{"type":"output_text","text":"older"}],
+      "internal_chat_message_metadata_passthrough":{"content_item_kinds":["unknown"]}}
       """;
   private static final String PREPARED_END =
       """
@@ -59,7 +60,15 @@ class CodexWireTraceTest {
         .containsExactly(
             new CodexWireTrace.Category("instructions", 2, 13, 3),
             new CodexWireTrace.Category("assistant", 1, 5, 1));
-    assertThat(evidence.toString()).doesNotContain("rules", "ignored-opaque", "older", "resp_");
+    JsonNode projection = CodexWireTrace.JSON.valueToTree(evidence);
+    assertThat(projection.path("requestExcerpts").path(0).path("text").asText()).isEqualTo("ab😀");
+    assertThat(projection.path("preparedExcerpts").path(0).path("text").asText())
+        .isEqualTo("older");
+    assertThat(projection.path("responseExcerpts").path(0).path("text").asText())
+        .contains("Synthetic wire answer", "[REDACTED]")
+        .doesNotContain("fake-password", "fake-bearer", "private-user");
+    assertThat(evidence.toString())
+        .doesNotContain("rules", "ignored-opaque", "ignored-header", "ignored-image", "resp_");
   }
 
   @Test
@@ -111,10 +120,57 @@ class CodexWireTraceTest {
     var evidence = CodexWireTrace.read(bundle, THREAD, RESPONSE).orElseThrow();
     assertThat(evidence.wire()).isNotEmpty();
     assertThat(evidence.prepared()).isEmpty();
+    assertThat(evidence.preparedExcerpts()).isEmpty();
 
     state.put("root_thread_id", "unexpected-thread");
     writeState(bundle, state);
     assertThat(CodexWireTrace.read(bundle, THREAD, RESPONSE)).isEmpty();
+  }
+
+  @Test
+  void returnsRecentBoundedTextWithFieldPositions() {
+    var request = CodexWireTrace.JSON.createObjectNode();
+    var messages = request.putArray("input");
+    for (int i = 0; i < 15; i++) {
+      messages
+          .addObject()
+          .put("role", "user")
+          .put("content", "synthetic " + i)
+          .putObject("internal_chat_message_metadata_passthrough")
+          .putArray("content_item_kinds")
+          .add("user.text");
+    }
+    messages.addObject().put("role", "assistant").put("content", "😀".repeat(520));
+    messages
+        .addObject()
+        .put("role", "user")
+        .put("content", "<environment_context>private-injected-context");
+    messages.addObject().put("role", "user").put("content", "oversized".repeat(600));
+    messages
+        .addObject()
+        .put("role", "user")
+        .put("content", "PRIVATE PROJECT RULE")
+        .putObject("internal_chat_message_metadata_passthrough")
+        .putArray("content_item_kinds")
+        .add("environments.environment_context");
+    messages
+        .addObject()
+        .put("role", "user")
+        .put("content", "FUTURE CONTEXT LABEL")
+        .putObject("internal_chat_message_metadata_passthrough")
+        .putArray("content_item_kinds")
+        .add("future_kind");
+    var excerpts = CodexWireTraceExcerpts.read(request, false);
+    assertThat(excerpts).hasSize(8);
+    assertThat(excerpts.getFirst().locator()).isEqualTo("input[8].content");
+    assertThat(excerpts.getLast().locator()).isEqualTo("input[15].content");
+    assertThat(excerpts.getLast().text()).isEqualTo("😀".repeat(383) + "…");
+    assertThat(excerpts.toString())
+        .doesNotContain(
+            "private-injected-context",
+            "oversized",
+            "PRIVATE PROJECT RULE",
+            "FUTURE CONTEXT LABEL");
   }
 
   @Test
@@ -128,7 +184,7 @@ class CodexWireTraceTest {
     assertThat(CodexWireTrace.read(temp, THREAD, RESPONSE)).isEmpty();
   }
 
-  private static ObjectNode create(Path dir) throws IOException {
+  static ObjectNode create(Path dir) throws IOException {
     var manifest = CodexWireTrace.JSON.createObjectNode();
     manifest
         .put("schema_version", 3)
@@ -181,8 +237,18 @@ class CodexWireTraceTest {
   private static void writeShard(Path path, String response) throws IOException {
     try (var out = new DataOutputStream(new ZstdOutputStream(Files.newOutputStream(path)))) {
       writeRecord(out, 1, WIRE);
-      writeRecord(
-          out, 2, CodexWireTrace.JSON.createObjectNode().put("response_id", response).toString());
+      var body = CodexWireTrace.JSON.createObjectNode().put("response_id", response);
+      body.putArray("output_items")
+          .addObject()
+          .put("type", "message")
+          .put("role", "assistant")
+          .putArray("content")
+          .addObject()
+          .put("type", "output_text")
+          .put(
+              "text",
+              "Synthetic wire answer password=fake-password Bearer fake-bearer /synthetic/private/work");
+      writeRecord(out, 2, body.toString());
       writeRecord(
           out, 3, CodexWireTrace.JSON.createArrayNode().add(PREPARED).add(PREPARED_END).toString());
       writeRecord(out, 4, PREPARED_PART);

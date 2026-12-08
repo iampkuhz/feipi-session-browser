@@ -10,20 +10,14 @@ import jakarta.validation.constraints.PositiveOrZero;
 /**
  * 单次归一化调用的 token 用量。
  *
- * <p>建模一次 LLM 调用的五字段 token 用量，语义构建器和制品验证器为每次调用创建这些不可变值对象。 分量计数必须非负，且 {@code total} 必须等于各分量之和。
- *
- * <p>不变量：
- *
- * <ul>
- *   <li>所有 token 计数必须非负。
- *   <li>{@code total} 必须等于 {@code fresh + cacheRead + cacheWrite + output}。
- * </ul>
+ * <p>总量等于四段之和加上服务商只给出总量的部分。
  *
  * @param fresh 归因到该调用的非缓存输入 token 数
  * @param cacheRead 归因到该调用的缓存读取 token 数
  * @param cacheWrite 归因到该调用的缓存写入 token 数
  * @param output 归因到该调用的输出 token 数
- * @param total 所有 token 分量之和
+ * @param total 已知总量
+ * @param unsegmented 服务商未提供分项的用量
  */
 @DomainModel
 public record NormalizedCallUsage(
@@ -39,27 +33,33 @@ public record NormalizedCallUsage(
     /* 归因到该调用的输出 token 数。 */
     @PositiveOrZero @CoreField long output,
 
-    /* 所有 token 分量之和。 */
-    @PositiveOrZero @CoreField long total) {
+    /* 已知总量。 */
+    @PositiveOrZero @CoreField long total,
 
-  /**
-   * 紧凑构造器，校验跨字段不变量。
-   *
-   * @throws IllegalArgumentException 当 {@code total} 不等于分量之和时
-   */
+    /* 服务商未提供分项的用量。 */
+    @PositiveOrZero long unsegmented) {
+
+  /** 校验非负计数与已知总量。 */
   public NormalizedCallUsage {
     try {
       ValidationSupport.validateCanonicalConstructor(
-          NormalizedCallUsage.class, fresh, cacheRead, cacheWrite, output, total);
+          NormalizedCallUsage.class, fresh, cacheRead, cacheWrite, output, total, unsegmented);
     } catch (ConstraintViolationException e) {
       translateValidation(e);
     }
-    // 跨字段规则：total 必须等于各分量之和
-    long expectedTotal = fresh + cacheRead + cacheWrite + output;
-    if (total != expectedTotal) {
+    long expected = fresh + cacheRead + cacheWrite + output + unsegmented;
+    if (total != expected) {
       throw new IllegalArgumentException(
-          "usage.total must equal component sum; expected=" + expectedTotal + ", got=" + total);
+          "usage.total must equal component sum plus unsegmented usage; expected="
+              + expected
+              + ", got="
+              + total);
     }
+  }
+
+  /** 构造所有已知用量均有分项的计量。 */
+  public NormalizedCallUsage(long fresh, long cacheRead, long cacheWrite, long output, long total) {
+    this(fresh, cacheRead, cacheWrite, output, total, 0);
   }
 
   /**

@@ -3,6 +3,7 @@ package com.feipi.session.browser.normalization;
 import com.feipi.session.browser.domain.normalized.NormalizedCallUsage;
 import com.feipi.session.browser.domain.source.SourceRecord;
 import com.feipi.session.browser.domain.source.SourceRecordUsage;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -48,7 +49,25 @@ public final class TokenAccountant {
         usage.cacheReadInputTokens(),
         usage.cacheCreationInputTokens(),
         usage.outputTokens(),
-        usage.total());
+        usage.total(),
+        usage.unsegmented());
+  }
+
+  static Map<String, String> usageProvenance(SourceRecordUsage usage) {
+    if (usage.reportedTotal() == null) return usage.provenance();
+    var source = new LinkedHashMap<>(usage.provenance());
+    source.put("providerTotalTokens", usage.reportedTotal().toString());
+    if (usage.reportedTotal().longValue() == usage.total()) {
+      source.put("totalTokenPrecision", "provider_reported");
+    }
+    return Map.copyOf(source);
+  }
+
+  static boolean hasUnmeteredUsage(NormalizedCallUsage usage, Map<String, ?> source) {
+    return usage.total() == 0
+        && !source.containsValue("provider_reported")
+        && !source.containsValue("estimated")
+        && !source.containsValue("unavailable");
   }
 
   /**
@@ -65,13 +84,16 @@ public final class TokenAccountant {
     long cacheRead = 0;
     long cacheWrite = 0;
     long output = 0;
+    long total = 0;
+    long unsegmented = 0;
     for (NormalizedCallUsage u : usages) {
       fresh += u.fresh();
       cacheRead += u.cacheRead();
       cacheWrite += u.cacheWrite();
       output += u.output();
+      total += u.total();
+      unsegmented += u.unsegmented();
     }
-    long total = fresh + cacheRead + cacheWrite + output;
-    return new NormalizedCallUsage(fresh, cacheRead, cacheWrite, output, total);
+    return new NormalizedCallUsage(fresh, cacheRead, cacheWrite, output, total, unsegmented);
   }
 }

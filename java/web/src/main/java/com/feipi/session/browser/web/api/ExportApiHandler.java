@@ -144,11 +144,12 @@ public final class ExportApiHandler {
             loaded.sessionId(),
             row.sessionKey(),
             loaded.visibilityValue(),
-            TokenSegments.of(
+            new TokenSegments(
                 row.freshInputTokens(),
                 row.cacheReadTokens(),
                 row.cacheWriteTokens(),
                 row.outputTokens(),
+                row.totalTokens(),
                 row.tokenProvenance()),
             rounds.size(),
             payloads.size(),
@@ -182,11 +183,12 @@ public final class ExportApiHandler {
                   json.writeStringField("visibility", loaded.visibilityValue());
                   json.writeObjectField(
                       "tokens",
-                      TokenSegments.of(
+                      new TokenSegments(
                           detail.sessionRow().freshInputTokens(),
                           detail.sessionRow().cacheReadTokens(),
                           detail.sessionRow().cacheWriteTokens(),
                           detail.sessionRow().outputTokens(),
+                          detail.sessionRow().totalTokens(),
                           detail.sessionRow().tokenProvenance()));
                   json.writeNumberField("roundCount", detail.roundCount());
                   json.writeNumberField("payloadCount", detail.payloadSourceCount());

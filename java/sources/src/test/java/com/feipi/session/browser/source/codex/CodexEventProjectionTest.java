@@ -133,7 +133,7 @@ class CodexEventProjectionTest {
     assertThat(snapshot.has("replacement_history")).isFalse();
     assertThat(snapshot.toString())
         .doesNotContain(
-            "synthetic compacted summary", "synthetic reasoning excluded", "not a textual result");
+            "qrstuvwx", "synthetic reasoning excluded", "not a textual result", "efghijkl");
     assertThat(
             projection
                 .events()
@@ -160,13 +160,54 @@ class CodexEventProjectionTest {
                           new SourceReadingEvidence("compaction_user", "1:27:7"),
                           new SourceReadingEvidence("compaction_assistant", "1:8:2"),
                           new SourceReadingEvidence("compaction_tool_input", "1:8:2"),
-                          new SourceReadingEvidence("compaction_tool_result", "2:12:3")));
+                          new SourceReadingEvidence("compaction_tool_result", "2:12:3"),
+                          new SourceReadingEvidence(
+                              "compaction_excerpt_user", "synthetic compacted summary"),
+                          new SourceReadingEvidence("compaction_excerpt_assistant", "12345678")));
       assertThat(records)
           .filteredOn(record -> record.eventIndex() != 3)
           .flatExtracting(SourceRecord::readingEvidence)
           .noneMatch(evidence -> evidence.kind().startsWith("compaction_"));
     }
     assertThat(Files.readString(file)).isEqualTo(content);
+  }
+
+  @Test
+  void replacementProjectionCapsExcerptsAndWithholdsInjectedUserText() throws Exception {
+    var mapper = new ObjectMapper();
+    var event =
+        mapper.readTree(
+            """
+        {"type":"compacted","payload":{"replacement_history":[
+        {"type":"message","role":"user","content":"PRIVATE PROJECT RULE",
+        "internal_chat_message_metadata_passthrough":{"content_item_kinds":["agents_md.instructions"]}},
+        {"type":"message","role":"user","content":"FUTURE CONTEXT LABEL",
+        "internal_chat_message_metadata_passthrough":{"content_item_kinds":["future_kind"]}},
+        {"type":"message","role":"user","content":[{"type":"input_text","text":"Known user message"}],
+        "internal_chat_message_metadata_passthrough":{"content_item_kinds":["user.text"]}}]}}
+        """);
+    var items =
+        (com.fasterxml.jackson.databind.node.ArrayNode)
+            event.path("payload").path("replacement_history");
+    items
+        .addObject()
+        .put("type", "message")
+        .put("role", "assistant")
+        .put("content", "oversized".repeat(600));
+    for (int i = 0; i < 10; i++) {
+      items
+          .addObject()
+          .put("type", "message")
+          .put("role", "assistant")
+          .put("content", "synthetic " + i);
+    }
+    var payload = new CodexEventProjection().apply(event).path("payload");
+    var excerpts = payload.path(CodexEventProjection.PROJECTED_HISTORY_EXCERPTS);
+    assertThat(excerpts).hasSize(8);
+    assertThat(excerpts.path(0).path("text").asText()).isEqualTo("Known user message");
+    assertThat(excerpts.path(7).path("text").asText()).isEqualTo("synthetic 6");
+    assertThat(payload.toString())
+        .doesNotContain("PRIVATE PROJECT RULE", "FUTURE CONTEXT LABEL", "oversized");
   }
 
   @Test

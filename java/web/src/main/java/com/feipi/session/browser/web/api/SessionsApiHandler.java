@@ -152,11 +152,12 @@ public final class SessionsApiHandler {
         row.agent(),
         row.model(),
         row.gitBranch(),
-        TokenSegments.of(
+        new TokenSegments(
             row.freshInputTokens(),
             row.cacheReadTokens(),
             row.cacheWriteTokens(),
             row.outputTokens(),
+            row.totalTokens(),
             row.tokenProvenance()),
         row.roundCount(),
         row.modelCallCount(),

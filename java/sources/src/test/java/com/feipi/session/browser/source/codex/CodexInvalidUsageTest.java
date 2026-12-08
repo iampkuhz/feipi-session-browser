@@ -134,6 +134,15 @@ class CodexInvalidUsageTest {
     }
   }
 
+  @Test
+  void completeComponentsTakePrecedenceOverConflictingReportedTotal() throws Exception {
+    try (var result = parse(modern("conflict", validUsage() + ",\"total_tokens\":99"))) {
+      var usage = response(result, "conflict").usage();
+      assertThat(usage.reportedTotal()).isEqualTo(99);
+      assertThat(usage.total()).isEqualTo(17);
+    }
+  }
+
   private SourceResult.Success parse(String contents) throws Exception {
     Path file = directory.resolve("synthetic.jsonl");
     Files.writeString(file, contents);

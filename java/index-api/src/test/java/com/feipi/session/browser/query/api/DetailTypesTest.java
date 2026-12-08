@@ -33,18 +33,22 @@ class DetailTypesTest {
     }
 
     @Test
-    @DisplayName("usage 字段必须非负且合计一致")
+    @DisplayName("usage 字段必须非负并保留独立总量")
     void usageFieldsValidated() {
       CallRound round =
           new CallRound(1, java.util.List.of("c1"), java.util.List.of(), null, 10, 20, 5, 15, 50);
       assertThat(round.freshInputTokens()).isEqualTo(10);
       assertThat(round.totalTokens()).isEqualTo(50);
       assertThat(round.failedToolCallIds()).isEmpty();
+      assertThat(
+              new CallRound(1, java.util.List.of("c1"), java.util.List.of(), null, 0, 0, 0, 0, 55)
+                  .totalTokens())
+          .isEqualTo(55);
 
       assertThatThrownBy(
               () ->
                   new CallRound(
-                      1, java.util.List.of("c1"), java.util.List.of(), null, 1, 0, 0, 0, 2))
+                      1, java.util.List.of("c1"), java.util.List.of(), null, 1, 0, 0, 0, -2))
           .isInstanceOf(IllegalArgumentException.class);
     }
 

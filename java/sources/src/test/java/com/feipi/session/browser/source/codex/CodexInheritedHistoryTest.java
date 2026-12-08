@@ -74,7 +74,7 @@ class CodexInheritedHistoryTest {
   }
 
   @Test
-  void childOnlyReceivesCompactionMeasurementFromItsOwnActiveEvents() throws Exception {
+  void childOnlyReceivesCompactionEvidenceFromItsOwnActiveEvents() throws Exception {
     var child = paginated();
     String inherited =
         """
@@ -94,7 +94,9 @@ class CodexInheritedHistoryTest {
     assertThat(records)
         .flatExtracting(SourceRecord::readingEvidence)
         .filteredOn(evidence -> evidence.kind().startsWith("compaction_"))
-        .containsExactly(new SourceReadingEvidence("compaction_user", "1:8:2"));
+        .containsExactly(
+            new SourceReadingEvidence("compaction_user", "1:8:2"),
+            new SourceReadingEvidence("compaction_excerpt_user", "abcdefgh"));
     assertThat(records.stream().mapToLong(record -> record.usage().total()).sum()).isZero();
   }
 

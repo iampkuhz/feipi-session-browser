@@ -374,6 +374,48 @@ class CodexCallReadingContractTest {
                 assertThat(json.path("content").asText()).doesNotContain("Initial user question");
               }
             }
+            String base = "/api/sessions/codex/" + ID;
+            String callId = calls.get(1).callId();
+            String attribution = base + "/attribution/call/" + callId;
+            var request = client.get(attribution + "/request");
+            assertThat(request.code()).isEqualTo(200);
+            var requestData = JSON.readTree(request.body().string()).path("data");
+            assertThat(requestData.path("evidencePayloadId").asText()).isEqualTo(id);
+            assertThat(requestData.path("totalTokens").asLong()).isEqualTo(10);
+            var response = client.get(attribution + "/response");
+            assertThat(response.code()).isEqualTo(200);
+            var responseData = JSON.readTree(response.body().string()).path("data");
+            assertThat(responseData.path("evidencePayloadId").asText())
+                .isEqualTo("main:resp:" + callId);
+            assertThat(responseData.path("evidence"))
+                .noneSatisfy(
+                    block -> assertThat(block.path("kind").asText()).isEqualTo("tool_result"));
+            var resultBlock =
+                java.util.stream.StreamSupport.stream(
+                        requestData.path("evidence").spliterator(), false)
+                    .filter(block -> "tool_result".equals(block.path("kind").asText()))
+                    .findFirst()
+                    .orElseThrow();
+            String key = resultBlock.path("bucketKey").asText();
+            int exactRound = roundIndex.roundIndexForCall(callId).orElseThrow();
+            String locator = "/" + key + "?kind=request&call_id=" + callId;
+            var bucket = client.get(base + "/bucket-detail/" + exactRound + locator);
+            assertThat(bucket.code()).isEqualTo(200);
+            assertThat(bucket.headers().get("Cache-Control")).containsExactly("no-store");
+            var source = JSON.readTree(bucket.body().string());
+            assertThat(source.path("kind").asText()).isEqualTo("bucket_detail");
+            assertThat(source.path("text").asText()).isEqualTo("alpha result");
+            assertThat(source.path("tokens").asInt())
+                .isEqualTo(resultBlock.path("estimatedTokens").asInt());
+            var wrongRound = client.get(base + "/bucket-detail/" + (exactRound + 1) + locator);
+            assertThat(wrongRound.code()).isEqualTo(404);
+            var wrongDirection =
+                client.get(
+                    base
+                        + "/bucket-detail/"
+                        + exactRound
+                        + locator.replace("kind=request", "kind=response"));
+            assertThat(wrongDirection.code()).isEqualTo(404);
           });
     }
   }

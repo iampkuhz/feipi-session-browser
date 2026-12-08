@@ -17,6 +17,7 @@ import java.util.Map;
  * @param cacheReadInputTokens 缓存读取输入 token 数，单位 token；未提供时为 0
  * @param cacheCreationInputTokens 缓存创建输入 token 数，单位 token；未提供时为 0
  * @param outputTokens 输出 token 数，单位 token；未提供时为 0
+ * @param reportedTotal 服务商独立上报的总量，未上报时为 null
  * @param provenance 本记录各 token 分量的来源精度；空 map 表示 unknown，不从数值推断
  */
 @DomainModel
@@ -33,6 +34,9 @@ public record SourceRecordUsage(
     /* 输出 token 数，单位 token；未提供时为 0。 */
     @PositiveOrZero long outputTokens,
 
+    /* 服务商独立上报的总量，未上报时为 null。 */
+    @PositiveOrZero Long reportedTotal,
+
     /* 本记录用量来源精度；空 map 表示未知。 */
     @NotNull Map<String, String> provenance) {
 
@@ -46,10 +50,27 @@ public record SourceRecordUsage(
           cacheReadInputTokens,
           cacheCreationInputTokens,
           outputTokens,
+          reportedTotal,
           provenance);
     } catch (ConstraintViolationException e) {
       translateValidation(e);
     }
+  }
+
+  /** 构造只有分量及其来源精度的用量。 */
+  public SourceRecordUsage(
+      long inputTokens,
+      long cacheReadInputTokens,
+      long cacheCreationInputTokens,
+      long outputTokens,
+      Map<String, String> provenance) {
+    this(
+        inputTokens,
+        cacheReadInputTokens,
+        cacheCreationInputTokens,
+        outputTokens,
+        null,
+        provenance);
   }
 
   /**
@@ -79,7 +100,8 @@ public record SourceRecordUsage(
 
   /** 显式上报零也有计量；旧记录的非零分量可用但没有精度证据。 */
   public boolean hasMeasurement() {
-    return inputTokens > 0
+    return reportedTotal != null
+        || inputTokens > 0
         || cacheReadInputTokens > 0
         || cacheCreationInputTokens > 0
         || outputTokens > 0
@@ -90,10 +112,27 @@ public record SourceRecordUsage(
   /**
    * 返回总 token 数。
    *
-   * @return 各 token 分量之和
+   * @return 已知分量之和及未细分的独立计量
    */
   public long total() {
-    return inputTokens + cacheReadInputTokens + cacheCreationInputTokens + outputTokens;
+    return inputTokens
+        + cacheReadInputTokens
+        + cacheCreationInputTokens
+        + outputTokens
+        + unsegmented();
+  }
+
+  /** 只有未上报分量的用量保留为独立总量。 */
+  public long unsegmented() {
+    return reportedTotal != null
+            && inputTokens == 0
+            && cacheReadInputTokens == 0
+            && cacheCreationInputTokens == 0
+            && outputTokens == 0
+            && !provenance.containsValue("provider_reported")
+            && !provenance.containsValue("estimated")
+        ? reportedTotal
+        : 0;
   }
 
   /**

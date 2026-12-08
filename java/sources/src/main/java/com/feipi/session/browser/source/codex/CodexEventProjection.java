@@ -23,6 +23,7 @@ import java.util.function.UnaryOperator;
 final class CodexEventProjection implements UnaryOperator<JsonNode> {
   static final String PROJECTED_HISTORY_FIELD = "_feipi_replacement_history_present";
   static final String PROJECTED_HISTORY_MEASUREMENTS = "_feipi_replacement_history_measurements";
+  static final String PROJECTED_HISTORY_EXCERPTS = "_feipi_replacement_history_excerpts";
   private static final int MAX_REPLACEMENT_BYTES = 4 * 1024 * 1024;
   private static final Set<String> IMAGE_TYPES =
       Set.of("input_image", "output_image", "image", "image_url");
@@ -56,8 +57,7 @@ final class CodexEventProjection implements UnaryOperator<JsonNode> {
                 + projection.removedImages
                 + " non-text image fields and "
                 + projection.removedStructures
-                + " opaque or historical snapshot fields remain available only in the unchanged raw"
-                + " source",
+                + " opaque or complete historical snapshot fields remain available only in the unchanged raw source",
             1,
             Optional.empty(),
             "CODEX_NON_TEXT_PAYLOAD_PROJECTED",
@@ -118,12 +118,12 @@ final class CodexEventProjection implements UnaryOperator<JsonNode> {
     if ("compacted".equals(type)) {
       payload.remove(PROJECTED_HISTORY_FIELD);
       payload.remove(PROJECTED_HISTORY_MEASUREMENTS);
+      payload.remove(PROJECTED_HISTORY_EXCERPTS);
       JsonNode snapshot = payload.remove("replacement_history");
       if (snapshot != null) {
         removedStructures++;
         payload.put(PROJECTED_HISTORY_FIELD, true);
-        var measurements = CodexCompactionEvidence.measure(snapshot, ownHeader);
-        if (!measurements.isEmpty()) payload.set(PROJECTED_HISTORY_MEASUREMENTS, measurements);
+        CodexCompactionEvidence.project(snapshot, ownHeader, payload);
       }
     } else if ("event_msg".equals(type) && "item_completed".equals(subtype)) {
       removeStructure(payload, "item");

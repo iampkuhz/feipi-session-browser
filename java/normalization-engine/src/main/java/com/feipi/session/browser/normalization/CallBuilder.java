@@ -152,7 +152,7 @@ public final class CallBuilder {
         List.of(),
         sourceUnits,
         TokenAccountant.modelCallEvidence(record.callId().orElse("")),
-        new LinkedHashMap<String, Object>(record.usage().provenance()),
+        new LinkedHashMap<String, Object>(TokenAccountant.usageProvenance(record.usage())),
         frame.subagentId(),
         frame.parentToolName());
   }

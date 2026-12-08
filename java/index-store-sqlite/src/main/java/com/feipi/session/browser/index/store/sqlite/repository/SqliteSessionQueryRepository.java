@@ -368,6 +368,7 @@ public final class SqliteSessionQueryRepository implements SessionQueryPort {
             + " COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,"
             + " COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens,"
             + " COALESCE(SUM(output_tokens), 0) AS output_tokens,"
+            + " COALESCE(SUM(total_tokens), 0) AS total_tokens,"
             + " COALESCE(SUM(failed_tool_count), 0) AS failed_tool_count"
             + ", "
             + TokenProvenanceSqlMapper.aggregateColumns()
@@ -390,7 +391,7 @@ public final class SqliteSessionQueryRepository implements SessionQueryPort {
             cacheRead,
             cacheWrite,
             output,
-            fresh + cacheRead + cacheWrite + output,
+            rs.getLong("total_tokens"),
             rs.getLong("failed_tool_count"),
             TokenProvenanceSqlMapper.read(rs));
       }

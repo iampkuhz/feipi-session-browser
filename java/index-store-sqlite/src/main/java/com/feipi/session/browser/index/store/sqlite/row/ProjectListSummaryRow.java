@@ -92,7 +92,7 @@ public record ProjectListSummaryRow(
         failedToolCount,
         tokenProvenance,
         contentSampleCount);
-    TokenChecks.requireTokenSegments(
+    TokenChecks.requireNonNegativeBreakdown(
         freshInputTokens, cacheReadTokens, cacheWriteTokens, outputTokens, totalTokens);
   }
 

@@ -300,6 +300,7 @@ public final class CanonicalJsonWriter {
     map.put("cache_write", call.usage().cacheWrite());
     map.put("output", call.usage().output());
     map.put("total", call.usage().total());
+    if (call.usage().unsegmented() > 0) map.put("unsegmented", call.usage().unsegmented());
     return map;
   }
 

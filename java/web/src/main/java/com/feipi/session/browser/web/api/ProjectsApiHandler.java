@@ -42,11 +42,12 @@ public final class ProjectsApiHandler {
             echo(params),
             summary.projectCount(),
             summary.sessionCount(),
-            TokenSegments.of(
+            new TokenSegments(
                 summary.freshInputTokens(),
                 summary.cacheReadTokens(),
                 summary.cacheWriteTokens(),
                 summary.outputTokens(),
+                summary.totalTokens(),
                 summary.tokenProvenance()),
             summary.toolCallCount(),
             summary.failedToolCount(),
@@ -101,11 +102,12 @@ public final class ProjectsApiHandler {
             .stream()
             .filter(agent -> agent.sessions() > 0)
             .toList(),
-        TokenSegments.of(
+        new TokenSegments(
             row.totalFreshInputTokens(),
             row.totalCacheReadTokens(),
             row.totalCacheWriteTokens(),
             row.totalOutputTokens(),
+            row.totalTokens(),
             row.tokenProvenance()),
         row.totalToolCalls(),
         row.totalFailedTools(),

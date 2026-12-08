@@ -186,11 +186,12 @@ public final class ProjectDetailApiHandler {
       points.add(
           new ProjectTokenTrendPoint(
               point.label(),
-              TokenSegments.of(
+              new TokenSegments(
                   point.fresh(),
                   point.cacheRead(),
                   point.cacheWrite(),
                   point.output(),
+                  point.total(),
                   point.provenance())));
     }
     return points;
@@ -206,6 +207,7 @@ public final class ProjectDetailApiHandler {
       long cacheRead = 0;
       long cacheWrite = 0;
       long output = 0;
+      long tokenTotal = 0;
       long failed = 0;
       TokenProvenance provenance = TokenProvenance.empty();
       for (SessionRecord session : sessions) {
@@ -218,16 +220,16 @@ public final class ProjectDetailApiHandler {
         cacheRead += session.cacheReadTokens();
         cacheWrite += session.cacheWriteTokens();
         output += session.outputTokens();
+        tokenTotal += session.totalTokens();
         failed += session.failedToolCount();
         provenance = provenance.plus(session.tokenProvenance());
       }
-      long tokenTotal = fresh + cacheRead + cacheWrite + output;
       rows.add(
           new ProjectAgentMixRow(
               agent,
               WebDisplayValues.agentDisplay(agent),
               sessionCount,
-              TokenSegments.of(fresh, cacheRead, cacheWrite, output, provenance),
+              new TokenSegments(fresh, cacheRead, cacheWrite, output, tokenTotal, provenance),
               failed,
               WebDisplayValues.share(sessionCount, project.totalSessions()),
               WebDisplayValues.share(tokenTotal, project.totalTokens()),
@@ -239,11 +241,12 @@ public final class ProjectDetailApiHandler {
   }
 
   private static TokenSegments projectTokens(ProjectStats project) {
-    return TokenSegments.of(
+    return new TokenSegments(
         project.totalFreshInputTokens(),
         project.totalCacheReadTokens(),
         project.totalCacheWriteTokens(),
         project.totalOutputTokens(),
+        project.totalTokens(),
         project.tokenProvenance());
   }
 

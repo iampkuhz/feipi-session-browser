@@ -48,6 +48,7 @@ class JsonlScanImportParityTest {
         "qoder_usage_revision",
         "qoder_usage_zero",
         "qoder_multi_model",
+        "qoder_openai_chat",
         "claude_code_pending",
         "codex_pending",
         "qoder_pending"
@@ -57,6 +58,7 @@ class JsonlScanImportParityTest {
     boolean usageRevision = scenario.equals("qoder_usage_revision");
     boolean usageZero = scenario.equals("qoder_usage_zero");
     boolean multiModel = scenario.equals("qoder_multi_model");
+    boolean openAiChat = scenario.equals("qoder_openai_chat");
     String agent =
         scenario.startsWith("codex_")
             ? "codex"
@@ -80,6 +82,9 @@ class JsonlScanImportParityTest {
                 .replace("{\"type\":\"user\"", QODER_UNMETERED_FRAGMENT + "{\"type\":\"user\"");
       }
       transcript = transcript.lines().findFirst().orElseThrow() + "\n" + responses;
+    }
+    if (openAiChat) {
+      transcript = transcript.lines().findFirst().orElseThrow() + "\n" + QODER_OPENAI_CHAT;
     }
     if (agent.equals("qoder") && (pending || scenario.endsWith("_wrapped"))) {
       transcript =
@@ -136,7 +141,7 @@ class JsonlScanImportParityTest {
           assertThat(rows.next()).isTrue();
           assertThat(rows.getLong("user_message_count"))
               .isEqualTo(imported.sessionRow().userMessageCount());
-          assertThat(rows.getLong("user_message_count")).isEqualTo(1);
+          assertThat(rows.getLong("user_message_count")).isEqualTo(openAiChat ? 2 : 1);
           assertThat(rows.getLong("total_tokens")).isEqualTo(imported.sessionRow().totalTokens());
           if (scenario.equals("qoder_wrapped")) {
             assertThat(rows.getLong("total_tokens")).isZero();
@@ -317,6 +322,44 @@ class JsonlScanImportParityTest {
                 var response = client.get(base + "/rounds");
                 assertThat(response.code()).isEqualTo(200);
                 var round = JSON.readTree(response.body().string()).at("/rounds/0");
+                if (openAiChat) {
+                  var first = client.get(base + "/round/1");
+                  var second = client.get(base + "/round/2");
+                  assertThat(first.code()).isEqualTo(200);
+                  assertThat(second.code()).isEqualTo(200);
+                  var firstCalls = JSON.readTree(first.body().string()).at("/round/calls");
+                  var secondCalls = JSON.readTree(second.body().string()).at("/round/calls");
+                  assertThat(firstCalls).hasSize(1);
+                  assertThat(secondCalls).hasSize(1);
+                  var calls = List.of(firstCalls.get(0), secondCalls.get(0));
+                  assertThat(calls)
+                      .extracting(call -> call.at("/usage/total").asLong())
+                      .containsExactly(407L, 265L);
+                  assertThat(calls)
+                      .extracting(
+                          call ->
+                              List.of(
+                                  call.at("/usage/fresh").asLong(),
+                                  call.at("/usage/cacheRead").asLong(),
+                                  call.at("/usage/output").asLong()))
+                      .containsExactly(List.of(325L, 0L, 82L), List.of(138L, 0L, 127L));
+                  for (var call : calls) {
+                    assertThat(call.at("/usage/provenance/cacheRead").asText())
+                        .isEqualTo("provider_reported");
+                    assertThat(call.at("/usage/provenance/cacheWrite").asText())
+                        .isEqualTo("unavailable");
+                    assertThat(call.path("requestAvailable").asBoolean()).isTrue();
+                    assertThat(call.path("responseAvailable").asBoolean()).isTrue();
+                  }
+                  var metrics = client.get(base + "/metrics");
+                  assertThat(metrics.code()).isEqualTo(200);
+                  var tokens = JSON.readTree(metrics.body().string()).path("tokens");
+                  assertThat(tokens.path("total").asLong()).isEqualTo(672);
+                  assertThat(tokens.at("/provenance/freshInput").asText())
+                      .isEqualTo("provider_reported");
+                  assertThat(tokens.at("/provenance/output").asText())
+                      .isEqualTo("provider_reported");
+                }
                 if (usageRevision || usageZero) {
                   assertThat(round.path("callCount").asInt()).isEqualTo(1);
                   assertThat(round.at("/tokens/provenance/cacheRead").asText())
@@ -372,5 +415,12 @@ class JsonlScanImportParityTest {
   private static final String QODER_UNMETERED_FRAGMENT =
       """
       {"type":"assistant","message":{"id":"response-a","stop_reason":"tool_use","content":"Synthetic fragment without usage"}}
+      """;
+
+  private static final String QODER_OPENAI_CHAT =
+      """
+      {"type":"assistant","message":{"id":"chat-a","model":"synthetic-model","stop_reason":"end_turn","content":"Synthetic first Chat response","usage":{"prompt_tokens":325,"completion_tokens":82,"total_tokens":407,"prompt_tokens_details":{"cached_tokens":0},"completion_tokens_details":{"reasoning_tokens":60}}}}
+      {"type":"user","message":{"content":"Synthetic follow-up"}}
+      {"type":"assistant","message":{"id":"chat-b","model":"synthetic-model","stop_reason":"end_turn","content":"Synthetic second Chat response","usage":{"prompt_tokens":138,"completion_tokens":127,"total_tokens":265,"prompt_tokens_details":{"cached_tokens":0},"completion_tokens_details":{"reasoning_tokens":90}}}}
       """;
 }

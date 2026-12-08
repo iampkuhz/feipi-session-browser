@@ -55,8 +55,8 @@ public final class IncrementalScanEngine {
   /** 每 N 个候选项 flush 一次 index writer。 */
   private static final int FLUSH_INTERVAL = 100;
 
-  /** 当前扫描逻辑版本；同发行版重扫以恢复 Codex 的历史上下文证据。 */
-  public static final int CURRENT_SCAN_LOGIC_VERSION = 25;
+  /** 当前扫描逻辑版本；同发行版重扫以恢复 Codex 的计量与历史上下文证据。 */
+  public static final int CURRENT_SCAN_LOGIC_VERSION = 26;
 
   private final NormalizationEngine normalizationEngine;
   private final NormalizedArtifactWriter artifactWriter;

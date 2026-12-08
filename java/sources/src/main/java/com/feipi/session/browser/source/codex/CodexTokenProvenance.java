@@ -79,6 +79,10 @@ final class CodexTokenProvenance {
     return null;
   }
 
+  static Long reportedTotal(JsonNode usage) {
+    return readUsageLong(usage, List.of("total_tokens", "total_token_usage", "tokens_used"));
+  }
+
   static long component(JsonNode usage, String precision) {
     Long value = readUsageLong(usage, FIELDS.get(precision));
     return value == null ? 0 : value;

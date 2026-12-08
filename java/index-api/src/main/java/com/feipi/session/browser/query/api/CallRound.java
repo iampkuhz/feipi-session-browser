@@ -56,7 +56,7 @@ public record CallRound(
     toolCallIds = List.copyOf(toolCallIds);
     failedToolCallIds = List.copyOf(failedToolCallIds);
     parentCallId = parentCallId == null ? "" : parentCallId;
-    TokenChecks.requireTokenSegments(
+    TokenChecks.requireNonNegativeBreakdown(
         freshInputTokens, cacheReadTokens, cacheWriteTokens, outputTokens, totalTokens);
   }
 

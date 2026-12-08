@@ -105,8 +105,9 @@ class NormalizedValueObjectContractTest {
     }
 
     @Test
-    @DisplayName("负向：total 不等于分量之和抛出异常")
-    void totalMismatch() {
+    @DisplayName("显式未提供分项的用量可独立计入总量")
+    void independentTotal() {
+      assertThat(new NormalizedCallUsage(0, 0, 0, 0, 55, 55).total()).isEqualTo(55);
       assertThatThrownBy(() -> new NormalizedCallUsage(100, 50, 20, 80, 999))
           .isInstanceOf(IllegalArgumentException.class)
           .hasMessageContaining("component sum");

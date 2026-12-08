@@ -46,6 +46,48 @@ class CodexLegacyUsageTruthTest {
   }
 
   @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void decreasingRawCounterInvalidatesOnlyTotalOnlyMeasurements(boolean totalOnly)
+      throws Exception {
+    Path file = directory.resolve("decreasing-raw-total.jsonl");
+    int[] reportedTotals = {55, 3, 8};
+    try (var writer = Files.newBufferedWriter(file)) {
+      for (int i = 0; i < reportedTotals.length; i++) {
+        writer.write(
+            """
+            {"type":"turn_context","payload":{"turn_id":"turn-%d"}}
+            """
+                .formatted(i));
+        writer.write(message("user", "question " + i));
+        writer.write(message("assistant", "answer " + i));
+        String components =
+            totalOnly
+                ? ""
+                : """
+                  "input_tokens":%d,"cached_input_tokens":0,"cache_write_input_tokens":0,"output_tokens":0,
+                  """
+                    .formatted(i + 1)
+                    .strip();
+        writer.write(
+            """
+            {"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{%s"total_tokens":%d}}}}
+            """
+                .formatted(components, reportedTotals[i]));
+      }
+    }
+    try (var result = parse(file)) {
+      assertThat(result.records().stream().mapToLong(record -> record.usage().total()).sum())
+          .isEqualTo(totalOnly ? 55 : 3);
+      var codes = result.diagnostics().stream().map(SourceDiagnostic::code).toList();
+      if (totalOnly) {
+        assertThat(codes).contains("TOKEN_COUNTER_RESET", "TOKEN_USAGE_AMBIGUOUS");
+      } else {
+        assertThat(codes).doesNotContain("TOKEN_COUNTER_RESET", "TOKEN_USAGE_AMBIGUOUS");
+      }
+    }
+  }
+
+  @ParameterizedTest
   @ValueSource(ints = {SourceResult.MAX_DIAGNOSTICS, SourceResult.MAX_DIAGNOSTICS + 100})
   void longRolloutWithAmbiguousCountersKeepsAllRecordsWithinDiagnosticBudget(int ambiguousCount)
       throws Exception {

@@ -132,7 +132,7 @@ public final class ApiResponses {
    * @param skillNames 当时记录的技能清单名称
    * @param toolResult 结果对应的工具发起与执行器观测证据
    * @param responseTools 当前响应中有唯一归属的工具声明及原文可用状态
-   * @param wireTrace 匹配本机 Codex 记录的请求证据；未验证时为空
+   * @param wireTrace 匹配本机 Codex 记录的调用证据；未验证时为空
    */
   public record PayloadResponse(
       String payloadId,
@@ -173,14 +173,31 @@ public final class ApiResponses {
   }
 
   /**
-   * 已确认的本机 Codex 请求字段统计。预备上下文和发送内容分开，不提供原文或定位符。
+   * 已确认的本机 Codex 调用证据。
    *
    * @param wire 传输请求体中的分类统计
    * @param prepared Codex 预备上下文的分类统计
-   * @param continuation 传输请求带有续接身份，可能只发送增量
+   * @param continuation 传输请求带有续接身份
+   * @param requestExcerpts 发送请求中可显示的对话片段
+   * @param preparedExcerpts 客户端准备阶段可显示的对话片段
+   * @param responseExcerpts 同次响应中可显示的助手片段
    */
   public record RequestWireTrace(
-      List<WireTraceCategory> wire, List<WireTraceCategory> prepared, boolean continuation) {}
+      List<WireTraceCategory> wire,
+      List<WireTraceCategory> prepared,
+      boolean continuation,
+      List<WireTraceExcerpt> requestExcerpts,
+      List<WireTraceExcerpt> preparedExcerpts,
+      List<WireTraceExcerpt> responseExcerpts) {}
+
+  /**
+   * 从单一 Trace 来源取得的有限对话证据。
+   *
+   * @param kind 对话角色
+   * @param locator 所属来源内部的字段位置
+   * @param text 默认遮盖、限长的正文
+   */
+  public record WireTraceExcerpt(String kind, String locator, String text) {}
 
   /**
    * 单类实际字段统计，不表示服务商 Token 计量。
@@ -506,6 +523,8 @@ public final class ApiResponses {
    * @param responseToolCallCount 响应侧工具调用数量
    * @param provenance 分量计量依据
    * @param responseTools 响应侧已记录工具指令的轻量链接
+   * @param evidencePayloadId 可追溯的逐调用阅读载荷 ID，缺证时为空
+   * @param evidence 该方向可回查的阅读片段及其本地估算
    */
   public record AttributionData(
       String callId,
@@ -521,7 +540,9 @@ public final class ApiResponses {
       int requestToolResultCount,
       int responseToolCallCount,
       com.feipi.session.browser.domain.normalized.TokenProvenance provenance,
-      List<AttributionTool> responseTools) {
+      List<AttributionTool> responseTools,
+      String evidencePayloadId,
+      List<AttributionEvidence> evidence) {
 
     /**
      * 紧凑构造器，验证不变量。
@@ -535,8 +556,27 @@ public final class ApiResponses {
       Objects.requireNonNull(scope, "scope 不得为 null");
       timestamp = timestamp == null ? "" : timestamp;
       responseTools = List.copyOf(responseTools);
+      evidence = List.copyOf(evidence);
     }
   }
+
+  /**
+   * 指向脱敏后的阅读片段；文本估算独立于服务商计量。
+   *
+   * @param bucketKey 归因桶键，对应阅读载荷中的片段位置
+   * @param kind 片段类别
+   * @param source 证据来源
+   * @param label 阅读区标签
+   * @param characters 脱敏正文的字符数
+   * @param estimatedTokens 脱敏正文的本地 Token 估算
+   */
+  public record AttributionEvidence(
+      String bucketKey,
+      String kind,
+      String source,
+      String label,
+      int characters,
+      int estimatedTokens) {}
 
   /**
    * 单次响应中记录的工具声明；完整参数通过已存在的工具载荷接口读取。
@@ -556,7 +596,8 @@ public final class ApiResponses {
    * @param roundIndex 轮次序号（1-based）
    * @param text bucket 内容文本
    * @param tokens 估算 token 数量
-   * @param unavailableReason 该字段在 API 响应中的业务值。
+   * @param unavailableReason 缺少可读内容的原因
+   * @param truncated 是否只返回限长片段
    */
   public record BucketDetailResponse(
       String kind,
@@ -564,7 +605,8 @@ public final class ApiResponses {
       int roundIndex,
       String text,
       long tokens,
-      String unavailableReason) {
+      String unavailableReason,
+      boolean truncated) {
 
     /**
      * 紧凑构造器，验证不变量。

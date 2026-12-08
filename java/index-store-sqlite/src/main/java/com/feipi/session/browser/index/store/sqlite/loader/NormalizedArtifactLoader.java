@@ -199,7 +199,8 @@ public final class NormalizedArtifactLoader {
     long cacheWrite = asLong(um, "cache_write", 0);
     long output = asLong(um, "output", 0);
     long total = asLong(um, "total", 0);
-    return new NormalizedCallUsage(fresh, cacheRead, cacheWrite, output, total);
+    long unsegmented = asLong(um, "unsegmented", 0);
+    return new NormalizedCallUsage(fresh, cacheRead, cacheWrite, output, total, unsegmented);
   }
 
   /** 解析请求边。 */
