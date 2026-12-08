@@ -66,6 +66,11 @@ test.beforeEach(async ({ page }) => {
 
 async function expandTools(page) {
   await expect(page.locator('body')).toHaveAttribute('data-session-api-hydrated', 'true');
+  const legacy = page.getByRole('link', { name: '查看旧来源记录' });
+  if (await legacy.isVisible()) {
+    await legacy.click();
+    await expect(page.locator('body')).toHaveAttribute('data-session-api-hydrated', 'true');
+  }
   const rows = page.locator('[data-trace-round-row]');
   const all = page.locator('[data-action="toggle-all"]');
   if (await all.getAttribute('data-state') === 'collapse') {

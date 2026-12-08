@@ -431,7 +431,8 @@ final class ToolIdentityPlan {
         record.collaboration().stream()
             .flatMap(fact -> collaboration(ordinal, record, fact).stream())
             .distinct()
-            .toList());
+            .toList(),
+        record.callEvidence());
   }
 
   /** 协作事实使用和声明列表相同的 occurrence 槽位；同帧重复裸 ID 保留冲突而不选一项。 */

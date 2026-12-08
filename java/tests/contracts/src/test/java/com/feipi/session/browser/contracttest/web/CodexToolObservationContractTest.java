@@ -235,6 +235,8 @@ class CodexToolObservationContractTest {
         {"type":"response_item","payload":{"type":"function_call","call_id":"empty","name":"Read","arguments":"{}"}}
         {"type":"response_item","payload":{"type":"function_call_output","call_id":"empty","output":""}}
         {"type":"response_item","payload":{"type":"function_call","call_id":"missing","name":"Read","arguments":"{}"}}
+        {"type":"response_item","payload":{"type":"function_call_output","call_id":"missing"}}
+        {"type":"response_item","payload":{"type":"function_call_output","call_id":"missing","output":null}}
         """
             + end("missing", "{\"secs\":0,\"nanos\":0}", 0, "completed");
     Files.writeString(file, source);

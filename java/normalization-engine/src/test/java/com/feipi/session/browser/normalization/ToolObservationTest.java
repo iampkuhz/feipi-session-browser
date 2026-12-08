@@ -146,34 +146,13 @@ class ToolObservationTest {
   }
 
   private static SourceRecord inScope(SourceRecord value, String scope) {
-    return new SourceRecord(
-        value.locator(),
-        value.eventIndex(),
-        value.eventType(),
-        value.callId(),
-        value.model(),
-        value.timestamp(),
-        value.turnId(),
-        value.usage(),
-        value.toolCalls(),
-        value.toolUseId(),
-        value.toolName(),
-        value.toolError(),
+    return value.withRelation(
         new SourceRecordRelation(
             Optional.of(scope),
             Optional.empty(),
             Optional.empty(),
             Optional.empty(),
-            Optional.empty()),
-        value.content(),
-        value.responseMessageId(),
-        value.responseStopReason(),
-        value.timing(),
-        value.metaContext(),
-        value.messageRole(),
-        value.toolObservation(),
-        value.readingEvidence(),
-        value.collaboration());
+            Optional.empty()));
   }
 
   private static NormalizedSessionArtifact compare(List<SourceRecord> records) throws Exception {

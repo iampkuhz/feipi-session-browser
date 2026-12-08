@@ -1453,7 +1453,8 @@ class CodexSourceSpecificContractTest {
         .extracting(r -> r.callId().orElseThrow())
         .containsExactly("token_usage_record:1", "token_usage_ordinal:1", "token_usage_record:42");
     assertThat(calls.stream().map(SourceRecord::locator).distinct()).hasSize(3);
-    assertThat(calls).extracting(r -> r.usage().inputTokens()).containsExactly(11L, 13L, 17L);
+    assertThat(calls).extracting(r -> r.usage().inputTokens()).containsExactly(11L, 13L, 0L);
+    assertThat(calls.getLast().usage().hasMeasurement()).isFalse();
   }
 
   @Test

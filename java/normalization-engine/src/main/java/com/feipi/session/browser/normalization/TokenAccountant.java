@@ -1,5 +1,6 @@
 package com.feipi.session.browser.normalization;
 
+import com.feipi.session.browser.domain.normalized.CallEvidenceCodec;
 import com.feipi.session.browser.domain.normalized.NormalizedCallUsage;
 import com.feipi.session.browser.domain.source.SourceRecord;
 import com.feipi.session.browser.domain.source.SourceRecordUsage;
@@ -23,7 +24,12 @@ public final class TokenAccountant {
   }
 
   /** 子调用改用展示身份后，仍保留原始记录的边界证据。 */
-  static Map<String, Object> modelCallEvidence(String sourceCallId) {
+  static Map<String, Object> callEvidence(SourceRecord record) {
+    return CallEvidenceCodec.encode(
+        modelCallEvidence(record.callId().orElse("")), record.callEvidence());
+  }
+
+  private static Map<String, Object> modelCallEvidence(String sourceCallId) {
     if (sourceCallId.startsWith("token_usage_record:")) {
       return Map.of("modelCallEvidence", "response_usage");
     }

@@ -357,6 +357,19 @@ for (const topology of ['siblings', 'nested']) test(`normal raw Codex ${topology
     const selected = await (await request.get(api + '/execution?agent_context=subagent%3Aworker-same-prefix-002')).json();
     expect(selected.items.every(item => item.group.subagentId === 'worker-same-prefix-002')).toBe(true);
     expect(selected.diagnostics.totalTools).toBe(0);
+    const callsPage = await (await request.get(api + '/calls')).json();
+    expect(callsPage.callCount).toBe(28);
+    const childCall = callsPage.calls.find(call => call.responseId === 'b-response');
+    expect(childCall.scope).toBe('subagent');
+    const scopedCall = page.waitForRequest(req => req.url().startsWith(api + '/calls?')
+      && new URL(req.url()).searchParams.get('target') === childCall.identity);
+    await page.goto(base + '/sessions/codex/' + rootId + '?call=' + encodeURIComponent(childCall.identity));
+    const generation = await page.locator('body').getAttribute('data-index-generation');
+    expect(generation).not.toBeNull();
+    expect((await (await scopedCall).allHeaders())['x-session-index-generation']).toBe(generation);
+    const childCallRow = page.getByRole('table', { name: '模型调用清单' }).getByRole('row').filter({ hasText: 'b-response' });
+    await expect(childCallRow).toBeFocused();
+    await expect(childCallRow).toContainText('子 Agent');
     for (const width of [1440, 1024]) {
       await page.setViewportSize({ width, height: 1100 });
       await page.goto(base + '/sessions/codex/' + rootId);
@@ -607,7 +620,7 @@ test('collaboration attention Retry preserves source and 409 requires refresh', 
 test('collaboration attention later interaction and epoch cancel stale focus not valid data', async ({ page, request, baseURL }) => {
   const fixture = followupSource(), imported = await upload(request, baseURL, 'codex', fixture.root), api = '/api/imports/' + imported.import_id;
   try {
-    await page.goto(imported.detail_url); await expect(page.locator('[data-collaboration-attention-open]')).toBeVisible();
+    await page.goto(imported.detail_url + '?records=legacy'); await expect(page.locator('[data-collaboration-attention-open]')).toBeVisible();
     let release, entered; const gate = new Promise(resolve => { release = resolve; }), started = new Promise(resolve => { entered = resolve; });
     await page.route('**' + api + '/collaboration?**', async route => {
       if (!new URL(route.request().url()).searchParams.has('evidence_window')) return route.continue();
@@ -778,7 +791,7 @@ test('identical raw tool IDs stay scoped per import; recorded empty does not cre
       const api = '/api/imports/' + imported.import_id;
       const ownText = i ? 'Synthetic right import only' : 'Synthetic left import only';
       const otherText = i ? 'Synthetic left import only' : 'Synthetic right import only';
-      await page.goto(imported.detail_url);
+      await page.goto(imported.detail_url + '?records=legacy');
       await expect(page.locator('body')).toHaveAttribute('data-session-api-hydrated', 'true');
       await page.getByRole('button', { name: 'Expand all', exact: true }).click();
       const trace = page.locator('[data-trace-panel]');

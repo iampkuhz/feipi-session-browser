@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.feipi.session.browser.domain.enums.CallScope;
+import com.feipi.session.browser.domain.normalized.CallEvidenceCodec;
 import com.feipi.session.browser.domain.normalized.NormalizedAgent;
 import com.feipi.session.browser.domain.normalized.NormalizedCall;
 import com.feipi.session.browser.domain.normalized.NormalizedCallRequest;
@@ -13,6 +14,7 @@ import com.feipi.session.browser.domain.normalized.NormalizedConstants;
 import com.feipi.session.browser.domain.normalized.NormalizedSessionArtifact;
 import com.feipi.session.browser.domain.normalized.NormalizedSessionContent;
 import com.feipi.session.browser.domain.normalized.NormalizedToolExecution;
+import com.feipi.session.browser.domain.source.SourceCallEvidence;
 import com.feipi.session.browser.index.store.sqlite.row.SessionArtifactRow;
 import com.feipi.session.browser.index.store.sqlite.row.SessionRow;
 import java.util.HashMap;
@@ -129,7 +131,17 @@ class ArtifactRowMapperTest {
             NormalizedCallResponse.empty(),
             List.of(),
             List.of(),
-            Map.of(),
+            CallEvidenceCodec.encode(
+                Map.of(),
+                Optional.of(
+                    new SourceCallEvidence(
+                        "codex_responses",
+                        "synthetic",
+                        SourceCallEvidence.Actor.MAIN,
+                        "synthetic-a",
+                        1,
+                        1,
+                        SourceCallEvidence.Measurement.MISSING))),
             Map.of());
     var child =
         new NormalizedCall(

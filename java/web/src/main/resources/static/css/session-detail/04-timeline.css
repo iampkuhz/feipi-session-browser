@@ -45,6 +45,37 @@
   gap: 8px;
 }
 
+.sd-call-head {
+  min-height: 46px;
+  height: auto;
+  padding-block: 8px;
+}
+.sd-call-heading {
+  margin: 0;
+  font-size: 15px;
+}
+.sd-trace-actions > [data-record-view][hidden] {
+  display: none;
+}
+.sd-call-table td {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--sd-line-soft);
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+.sd-call-table .sd-attribution-actions {
+  display: flex;
+  flex-wrap: wrap;
+}
+.sd-call-table .is-jump-target {
+  background: var(--sd-panel);
+  outline: 2px solid var(--sd-brand);
+  outline-offset: -2px;
+}
+.sd-call-pagination > [data-content-pagination] {
+  padding: 6px 12px;
+}
+
 .sd-seg {
   display: flex;
   gap: 3px;
@@ -1068,7 +1099,8 @@
   font: 12px/1.45 var(--sd-mono);
 }
 /* 中文说明：维护当前前端样式或交互约束，原注释作为代码上下文保留：`── Trace table (T089 HIFI migration) ──` */
-.trace-table {
+.trace-table,
+.sd-call-table {
   width: 100%;
   border-collapse: collapse;
   table-layout: fixed;
@@ -1112,7 +1144,8 @@
   flex: none;
   max-width: 44%;
 }
-.trace-table thead th {
+.trace-table thead th,
+.sd-call-table thead th {
   height: var(--sd-h-round);
   white-space: nowrap;
   padding: 0 var(--sd-card-inset);
@@ -1459,7 +1492,8 @@
   .trace-table col.col-time,
   .trace-table col.col-duration { width: 60px; }
   .tokenbar-wrap { width: 16px; }
-  .trace-table :is(th, .round-row td, .round-row td:first-child) { padding-inline: 6px; }
+  .trace-table :is(th, .round-row td, .round-row td:first-child),
+  .sd-call-table th { padding-inline: 6px; }
   .trace-table .round-row td:is(.metrics-col, .time-col, .duration-col) { padding-inline: 2px; }
   .trace-table .round-row td.attribution-col { padding-inline: 1px 6px; }
   .sd-attribution-actions--row .sd-btn { padding-inline: 2px; }

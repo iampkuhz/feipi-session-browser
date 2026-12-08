@@ -281,6 +281,17 @@
   font-size: inherit;
   font-weight: 400;
 }
+.sd-trace-excerpts {
+  display: grid;
+  gap: 6px;
+  margin-block-start: 8px;
+}
+.sd-trace-excerpt pre {
+  margin: 2px 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: 12px/1.5 var(--sd-mono);
+}
 .sd-payload-modal .sd-payload-reported .sd-attribution-summary-grid {
   display: flex;
   flex-direction: column;

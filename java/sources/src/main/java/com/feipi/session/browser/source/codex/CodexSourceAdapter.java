@@ -2,6 +2,7 @@ package com.feipi.session.browser.source.codex;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.feipi.session.browser.domain.source.SourceCallEvidence;
 import com.feipi.session.browser.domain.source.SourceReadingEvidence;
 import com.feipi.session.browser.domain.source.SourceRecord;
 import com.feipi.session.browser.domain.source.SourceRecordRelation;
@@ -102,6 +103,7 @@ public final class CodexSourceAdapter implements SourceAdapter {
 
   @Override
   public RecordKind classifyRecord(String type, String role, String messageRole) {
+    if ("compacted".equals(type)) return RecordKind.AUXILIARY;
     return JsonRecordTypes.classify(sourceId(), type, role, messageRole);
   }
 
@@ -390,14 +392,12 @@ public final class CodexSourceAdapter implements SourceAdapter {
 
   private static void appendTokenProvenance(
       Path path, CodexActivityRange range, CodexTokenProvenance provenance) {
-    List<JsonNode> events = range.events();
     CodexUsageSelection selection = new CodexUsageSelection(range, path, null);
     selection.usageIndices.forEach(
         index ->
             provenance.addProvenance(
-                hasResponseUsage(events.get(index))
-                    ? CodexTokenProvenance.forUsage(
-                        events.get(index).path("payload").path("usage"), true)
+                selection.modernEvents.containsKey(index)
+                    ? selection.responseAnchors.get(index).usage().provenance()
                     : selection.legacyDeltas.get(index).provenance()));
     if (!selection.ambiguousEvents.isEmpty() || selection.usageIndices.isEmpty()) {
       provenance.addUnknown();
@@ -424,7 +424,8 @@ public final class CodexSourceAdapter implements SourceAdapter {
 
   /** 在原始事件身份和完整线程累计锚点上选择 usage，不把数值残差猜成现代响应。 */
   private static final class CodexUsageSelection {
-    private final Map<Integer, TokenTotals> modernEvents = new LinkedHashMap<>();
+    private final Map<Integer, CodexResponseAnchors.Anchor> responseAnchors;
+    private final NavigableMap<Integer, TokenTotals> modernEvents = new TreeMap<>();
     private final Map<Integer, SourceRecordUsage> legacyDeltas = new LinkedHashMap<>();
     private final Set<Integer> usageIndices = new java.util.LinkedHashSet<>();
     private final Set<Integer> ambiguousEvents = new java.util.LinkedHashSet<>();
@@ -445,35 +446,48 @@ public final class CodexSourceAdapter implements SourceAdapter {
     private CodexUsageSelection(
         CodexActivityRange range, Path path, CancellationSignal cancellation) {
       List<JsonNode> events = range.events();
-      Set<String> responseIds = new HashSet<>();
-      for (int index = range.start(); index < events.size(); index++) {
-        JsonNode event = events.get(index);
-        if (hasResponseUsage(event)) {
-          String responseId = text(event.path("payload"), "response_id");
-          if (responseId.isBlank() || responseIds.add(responseId)) {
-            modernEvents.put(index, usageTotals(event.path("payload").path("usage"), true));
-            String turn = text(event.path("payload"), "turn_id");
-            modernTurns.add(turn);
-            usageIndices.add(index);
-            TokenTotals total = threadTotals(event);
-            if (total != null) {
-              anchors.put(index, total);
-              mirrorTurns.computeIfAbsent(total.components(), ignored -> new HashSet<>()).add(turn);
-            }
+      responseAnchors = CodexResponseAnchors.collect(range);
+      int legacyEnd = events.size();
+      for (var response : responseAnchors.values()) {
+        if (response.conflict()) {
+          ambiguousEvents.add(response.eventIndex());
+          legacyEnd = Math.min(legacyEnd, response.eventIndex());
+        } else if (response.usage().hasMeasurement()) {
+          int index = response.eventIndex();
+          JsonNode event = events.get(index);
+          var measured = response.usage();
+          modernEvents.put(
+              index,
+              new TokenTotals(
+                  measured.inputTokens(),
+                  measured.cacheReadInputTokens(),
+                  measured.cacheCreationInputTokens(),
+                  measured.outputTokens(),
+                  measured.reportedTotal()));
+          String turn = text(event.path("payload"), "turn_id");
+          modernTurns.add(turn);
+          usageIndices.add(index);
+          TokenTotals total = threadTotals(event);
+          if (total != null) {
+            anchors.put(index, total);
+            mirrorTurns.computeIfAbsent(total.components(), ignored -> new HashSet<>()).add(turn);
           }
-        } else if (range.inheritedUsage()
-            && isTokenCount(event)
-            && (hasCumulativeUsage(event) || hasLastTokenUsage(event))) {
+        }
+      }
+      // 继承区或冲突响应之后，累计计数器的差额无法分配给一次调用。
+      if (range.inheritedUsage()) legacyEnd = range.start();
+      for (int index = legacyEnd; index < events.size(); index++) {
+        JsonNode event = events.get(index);
+        if (isTokenCount(event) && (hasCumulativeUsage(event) || hasLastTokenUsage(event))) {
           ambiguousEvents.add(index);
         }
       }
-      // 继承区有计量证据时，不知道新旧累计计数器是否相接；只保留新活动的显式响应 usage。
       if (range.inheritedUsage()) return;
-      if (!modernEvents.isEmpty()) {
+      if (!modernEvents.headMap(legacyEnd, false).isEmpty()) {
         seedForkCounters(range, path, cancellation);
-        selectLegacyEvents(events);
+        selectLegacyEvents(events, legacyEnd);
       } else {
-        selectLegacyOnly(events);
+        selectLegacyOnly(events, legacyEnd);
       }
     }
 
@@ -502,11 +516,11 @@ public final class CodexSourceAdapter implements SourceAdapter {
       forkCountersVerified = true;
     }
 
-    private void selectLegacyOnly(List<JsonNode> events) {
+    private void selectLegacyOnly(List<JsonNode> events, int end) {
       TokenTotals previous = TokenTotals.zero();
       JsonNode previousUsage = null;
       boolean ambiguous = false;
-      for (int index = 0; index < events.size(); index++) {
+      for (int index = 0; index < end; index++) {
         JsonNode event = events.get(index);
         if (!isTokenCount(event)) continue;
         JsonNode usage = cumulativeUsageNode(event);
@@ -544,9 +558,9 @@ public final class CodexSourceAdapter implements SourceAdapter {
       }
     }
 
-    private void selectLegacyEvents(List<JsonNode> events) {
+    private void selectLegacyEvents(List<JsonNode> events, int end) {
       String turn = "";
-      for (int index = 0; index < events.size(); index++) {
+      for (int index = 0; index < end; index++) {
         JsonNode event = events.get(index);
         if ("turn_context".equals(extractEventType(event))
             || ("event_msg".equals(extractEventType(event))
@@ -1185,7 +1199,6 @@ public final class CodexSourceAdapter implements SourceAdapter {
       boolean hasResponseUsage = !selection.modernEvents.isEmpty();
       boolean hasTokenUsage =
           hasResponseUsage || events.stream().anyMatch(CodexSourceAdapter::hasCumulativeUsage);
-      Set<String> responseIds = new HashSet<>();
       TokenTotals previousTotals = TokenTotals.zero();
       for (int eventIndex = range.start(); eventIndex < events.size(); eventIndex++) {
         if (cancellation != null && cancellation.isCancelled()) throw new CancelledMapping();
@@ -1196,10 +1209,16 @@ public final class CodexSourceAdapter implements SourceAdapter {
         updateCurrentModel(state, event);
 
         CodexRecordMapping mapped;
-        if (hasResponseUsage(event)) {
+        if ("token_usage_record".equals(rawEventType)) {
+          var anchor = selection.responseAnchors.get(eventIndex);
+          var folderRole =
+              defaultRelation.hasSubagentEvidence()
+                  ? SourceCallEvidence.Actor.SUBAGENT
+                  : SourceCallEvidence.Actor.MAIN;
           mapped =
               new CodexRecordMapping(
-                  mapResponseUsage(event, eventIndex, locator, state.currentModel, responseIds),
+                  mapResponseUsage(
+                      event, eventIndex, locator, state.currentModel, anchor, folderRole),
                   previousTotals);
         } else if (isTokenCount(event)) {
           SourceRecordUsage legacy = selection.legacyDeltas.get(eventIndex);
@@ -1492,7 +1511,8 @@ public final class CodexSourceAdapter implements SourceAdapter {
         record.messageRole(),
         record.toolObservation(),
         record.readingEvidence(),
-        record.collaboration());
+        record.collaboration(),
+        record.callEvidence());
   }
 
   /** 仅把连续完整、且源身份精确相同的问答表示视为镜像。 */
@@ -1686,37 +1706,68 @@ public final class CodexSourceAdapter implements SourceAdapter {
         : responseText(payload.get("content"));
   }
 
-  private static boolean hasResponseUsage(JsonNode event) {
-    return "token_usage_record".equals(extractEventType(event))
-        && event.path("payload").path("usage").isObject();
-  }
-
   private static SourceRecord mapResponseUsage(
-      JsonNode event, int eventIndex, String locator, String model, Set<String> responseIds) {
+      JsonNode event,
+      int eventIndex,
+      String locator,
+      String model,
+      CodexResponseAnchors.Anchor anchor,
+      SourceCallEvidence.Actor actor) {
     JsonNode payload = event.path("payload");
-    String responseId = text(payload, "response_id");
     String recordLocator = locator + "#event[" + eventIndex + "]";
-    if (!responseId.isBlank() && !responseIds.add(responseId)) {
+    if (anchor == null
+        || (anchor.evidence(actor).isEmpty()
+            && !anchor.usage().hasMeasurement()
+            && !payload.path("usage").isObject())) {
       return basicRecord(recordLocator, eventIndex, "token_usage_record", extractTimestamp(event));
     }
+    String callId =
+        anchor.responseId().isEmpty()
+            ? "token_usage_ordinal:" + eventIndex
+            : "token_usage_record:" + anchor.responseId();
     return new SourceRecord(
         recordLocator,
         eventIndex,
         "assistant",
-        Optional.of(
-            responseId.isBlank()
-                ? "token_usage_ordinal:" + eventIndex
-                : "token_usage_record:" + responseId),
+        Optional.of(callId),
         optionalText(model),
         optionalText(extractTimestamp(event)),
         optionalText(text(payload, "turn_id")),
-        withUsageProvenance(
-            usageTotals(payload.path("usage"), true).deltaSince(TokenTotals.zero()),
-            CodexTokenProvenance.forUsage(payload.path("usage"), true)),
+        anchor.usage(),
         List.of(),
         Optional.empty(),
         Optional.empty(),
-        Optional.empty());
+        Optional.empty(),
+        SourceRecordRelation.empty(),
+        "",
+        Optional.empty(),
+        Optional.empty(),
+        SourceTiming.empty(),
+        false,
+        Optional.empty(),
+        Optional.empty(),
+        List.of(),
+        List.of(),
+        anchor.evidence(actor));
+  }
+
+  static SourceRecordUsage responseMeasurement(JsonNode event) {
+    JsonNode usage = event.path("payload").path("usage");
+    var amount = usageTotals(usage, true).deltaSince(TokenTotals.zero());
+    var provenance = new LinkedHashMap<>(CodexTokenProvenance.forUsage(usage, true));
+    Long input = CodexTokenProvenance.reportedInput(usage);
+    if (input != null) {
+      if (amount.cacheReadInputTokens() > input
+          || amount.cacheCreationInputTokens() > input - amount.cacheReadInputTokens()) {
+        provenance.put("cacheReadTokenPrecision", "unavailable");
+        provenance.put("cacheWriteTokenPrecision", "unavailable");
+        return new SourceRecordUsage(
+            0, 0, 0, amount.outputTokens(), amount.reportedTotal(), provenance);
+      }
+      provenance.put("inputTokenPrecision", "provider_reported");
+      provenance.put("providerInputTokens", input.toString());
+    }
+    return withUsageProvenance(amount, provenance);
   }
 
   private static SourceRecordUsage withUsageProvenance(
@@ -1753,29 +1804,7 @@ public final class CodexSourceAdapter implements SourceAdapter {
   }
 
   private static SourceRecord withRelation(SourceRecord record, SourceRecordRelation relation) {
-    return new SourceRecord(
-        record.locator(),
-        record.eventIndex(),
-        record.eventType(),
-        record.callId(),
-        record.model(),
-        record.timestamp(),
-        record.turnId(),
-        record.usage(),
-        record.toolCalls(),
-        record.toolUseId(),
-        record.toolName(),
-        record.toolError(),
-        relation == null ? SourceRecordRelation.empty() : relation,
-        record.content(),
-        record.responseMessageId(),
-        record.responseStopReason(),
-        record.timing(),
-        record.metaContext(),
-        record.messageRole(),
-        record.toolObservation(),
-        record.readingEvidence(),
-        record.collaboration());
+    return record.withRelation(relation == null ? SourceRecordRelation.empty() : relation);
   }
 
   private static SourceRecordRelation relationForEvent(
@@ -2226,6 +2255,9 @@ public final class CodexSourceAdapter implements SourceAdapter {
     }
     if ("function_call_output".equals(payloadType)
         || "custom_tool_call_output".equals(payloadType)) {
+      if (!payload.hasNonNull("output")) {
+        return basicRecord(recordLocator, eventIndex, "tool_result_without_output", timestamp);
+      }
       return new SourceRecord(
               recordLocator,
               eventIndex,
@@ -2329,7 +2361,8 @@ public final class CodexSourceAdapter implements SourceAdapter {
         Optional.of("user"),
         Optional.empty(),
         evidence,
-        List.of());
+        List.of(),
+        Optional.empty());
   }
 
   private static String toolInput(JsonNode payload, String payloadType) {

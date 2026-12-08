@@ -156,6 +156,21 @@ public final class SessionApiHandler {
                     ERROR_NOT_FOUND, "payload " + payloadId + " not found", sample));
             return;
           }
+          String identity = ctx.queryParam("call_identity");
+          if (identity != null) {
+            var call =
+                reader == null
+                    ? sessionCtx.findCall(entryOpt.get().callId())
+                    : reader.findCall(entryOpt.get().callId());
+            if (!matchesObservedCall(call, identity)) {
+              ApiSessionDetails.sendError(
+                  ctx,
+                  HttpStatus.NOT_FOUND,
+                  ERROR_NOT_FOUND,
+                  "payload does not match observed call");
+              return;
+            }
+          }
 
           var response =
               encodePayload(
@@ -685,7 +700,11 @@ public final class SessionApiHandler {
                               value.scope() == CallScope.SUBAGENT
                                   && matchesSubagent(value, request.subagentId()))
                       .isPresent();
-          if (call.isEmpty() || !roundMatches || !childMatches || actualRound < 1) {
+          if (call.isEmpty()
+              || !roundMatches
+              || !childMatches
+              || actualRound < 1
+              || !matchesObservedCall(call, ctx.queryParam("call_identity"))) {
             ApiSessionDetails.sendError(
                 ctx, HttpStatus.NOT_FOUND, ERROR_NOT_FOUND, "call not found in requested scope");
             return;
@@ -702,6 +721,16 @@ public final class SessionApiHandler {
                   call.get(),
                   session));
         });
+  }
+
+  private static boolean matchesObservedCall(Optional<NormalizedCall> call, String identity) {
+    return identity == null
+        || call.flatMap(
+                value ->
+                    com.feipi.session.browser.domain.normalized.CallEvidenceCodec.decode(
+                        value.attributionCandidates()))
+            .filter(value -> value.identity().equals(identity))
+            .isPresent();
   }
 
   /**

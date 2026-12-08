@@ -92,7 +92,7 @@ final class ManagedSessionContent implements NormalizedSessionContent {
         new NormalizedCallResponse(frame.declaredTools),
         List.of(),
         units,
-        TokenAccountant.modelCallEvidence(frame.fact.callId().orElse("")),
+        frame.callEvidence,
         new LinkedHashMap<String, Object>(frame.provenance),
         frame.subagent,
         frame.parentToolName);

@@ -22,6 +22,9 @@
       rounds: applySessionRounds,
       execution: applyExecutionSummary
     };
+    var callRecords = createCallRecords(base, new URLSearchParams(location.search));
+    sessionDetailState.callRecords = callRecords;
+    if (callRecords.useCalls) resources.calls = callRecords.apply;
     Object.keys(resources).forEach(function (name) {
       document.body.setAttribute('data-session-api-' + name + '-state', 'loading');
     });
@@ -42,13 +45,16 @@
           || document.body.getAttribute('data-session-api-rounds-state') !== 'true'
           || !document.body.hasAttribute('data-index-generation')
           || document.querySelector('[data-snapshot-batch-error]')) return;
-      return runReadingNavigation(function (current) {
+      return runReadingNavigation(async function (current) {
         var call = pending.params.get('call');
         if (recovery?.kind === 'tool-result') {
           return locateExecution(recovery.tool, current, call);
         }
         var execution = pending.params.get('execution');
+        if (call && !execution && callRecords.useCalls && await callRecords.locate(call, current)) return;
+        if (!current()) return;
         if (execution || call) {
+          callRecords.showLegacy();
           return locateExecution(execution, current, call);
         }
         return jumpRound(pending.root, pending.params.get('round'), {
@@ -95,7 +101,7 @@
     hydrateSessionDetailApis.ready = snapshot.load(Object.keys(resources).map(function (name) {
       return {
         key: name,
-        url: base + '/' + name + (name === 'execution' ? '?summary=1' : ''),
+        url: name === 'calls' ? callRecords.initialUrl : base + '/' + name + (name === 'execution' ? '?summary=1' : ''),
         apply: function (part) {
           var error = document.querySelector('[data-resource-error="' + name + '"]');
           if (error) error.remove();
@@ -327,7 +333,8 @@
       diagnostics: '[data-token-composition]'
     };
     if (selectors[name]) qsa(document, selectors[name]).forEach(function (node) { node.textContent = 'Unavailable'; });
-    var target = name === 'rounds' ? qs(document, '.trace-table[data-trace-list] tbody')
+    var target = name === 'calls' ? qs(document, '#session-records')
+      : name === 'rounds' ? qs(document, '.trace-table[data-trace-list] tbody')
       : name === 'diagnostics' ? qs(document, '[data-session-diagnostics]')
       : name === 'execution' ? qs(document, '[data-execution-judgment]')
       : qs(document, '[data-session-hero]') || document.body;

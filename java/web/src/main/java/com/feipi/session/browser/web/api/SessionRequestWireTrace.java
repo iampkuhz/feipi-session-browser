@@ -2,7 +2,9 @@ package com.feipi.session.browser.web.api;
 
 import com.feipi.session.browser.application.sessiondetail.PayloadLookup;
 import com.feipi.session.browser.domain.enums.CallScope;
+import com.feipi.session.browser.domain.normalized.CallEvidenceCodec;
 import com.feipi.session.browser.domain.normalized.NormalizedAgent;
+import com.feipi.session.browser.domain.source.SourceCallEvidence;
 import com.feipi.session.browser.index.api.query.ContentRoundIndex;
 import com.feipi.session.browser.query.api.PayloadSourceKind;
 import com.feipi.session.browser.web.api.SessionApiService.SessionApiContext;
@@ -37,15 +39,34 @@ final class SessionRequestWireTrace {
     String thread = session.sessionRow().sessionId();
     if (!("codex:" + thread).equals(session.sessionRow().sessionKey())) return null;
     try {
-      return traceCallId(session, entry, roundIndex, request ? "req" : "resp")
-          .filter(id -> id.startsWith(RESPONSE_CALL_PREFIX + "resp_"))
-          .flatMap(
-              id -> lookup.orElseThrow().find(thread, id.substring(RESPONSE_CALL_PREFIX.length())))
+      var callId = traceCallId(session, entry, roundIndex, request ? "req" : "resp");
+      if (callId.isEmpty()) return null;
+      return responseId(session, thread, callId.orElseThrow())
+          .flatMap(responseId -> lookup.orElseThrow().find(thread, responseId))
           .map(value -> request ? request(value) : response(value))
           .orElse(null);
     } catch (IOException | SecurityException unavailable) {
       return null;
     }
+  }
+
+  private static Optional<String> responseId(SessionApiContext session, String thread, String id)
+      throws IOException {
+    var evidence =
+        session
+            .contentReader()
+            .findCall(id)
+            .flatMap(call -> CallEvidenceCodec.decode(call.attributionCandidates()));
+    if (evidence.isPresent()) {
+      return evidence
+          .filter(
+              fact ->
+                  fact.actor() == SourceCallEvidence.Actor.MAIN && fact.threadId().equals(thread))
+          .map(SourceCallEvidence::responseId);
+    }
+    return id.startsWith(RESPONSE_CALL_PREFIX + "resp_")
+        ? Optional.of(id.substring(RESPONSE_CALL_PREFIX.length()))
+        : Optional.empty();
   }
 
   private static Optional<String> traceCallId(

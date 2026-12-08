@@ -122,16 +122,13 @@ public record SourceRecordUsage(
         + unsegmented();
   }
 
-  /** 只有未上报分量的用量保留为独立总量。 */
+  /** 分项缺测时，保留与已知分项不冲突的独立上报总量，不重复相加。 */
   public long unsegmented() {
-    return reportedTotal != null
-            && inputTokens == 0
-            && cacheReadInputTokens == 0
-            && cacheCreationInputTokens == 0
-            && outputTokens == 0
-            && !provenance.containsValue("provider_reported")
-            && !provenance.containsValue("estimated")
-        ? reportedTotal
+    if (reportedTotal == null || provenance.containsValue("estimated")) return 0;
+    long components = inputTokens + cacheReadInputTokens + cacheCreationInputTokens + outputTokens;
+    boolean undivided = components == 0 && !provenance.containsValue("provider_reported");
+    return undivided || provenance.containsValue("unavailable")
+        ? Math.max(0, reportedTotal - components)
         : 0;
   }
 
