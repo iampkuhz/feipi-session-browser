@@ -1065,7 +1065,16 @@ test('[UI-SD-046] Trace 长命令安全转义且可打开完整正文', async ({
   expect(await page.evaluate(() => window.traceInjected)).toBeUndefined();
 });
 
-test('real Codex import keeps R1/R2 summaries, times and same-name tool payloads bound to source identities', async ({ page, request, baseURL }) => {
+const utcTest = test.extend({ timezoneId: 'UTC', locale: 'en-GB' });
+
+utcTest('task start takes priority over the round call timestamp', async ({ page }) => {
+  const row = await installTraceFixture(page, { parity: {
+    taskStartedAt: '2026-01-01T01:02:01Z', roundTimestamp: '2026-01-01T01:02:08Z', time: '09:02:01',
+  } });
+  await expect(row.locator('.time-col .sd-time-point')).toHaveText('01:02:01');
+});
+
+utcTest('real Codex import keeps R1/R2 summaries, times and same-name tool payloads bound to source identities', async ({ page, request, baseURL }) => {
   const event = (payload, timestamp) => ({ type: 'response_item', timestamp, payload });
   const user = text => ({ type: 'message', role: 'user', content: [{ type: 'input_text', text }] });
   const tool = id => ({ type: 'function_call', call_id: id, name: 'exec', arguments: JSON.stringify({ command: `printf synthetic-${id}` }) });
@@ -1079,7 +1088,7 @@ test('real Codex import keeps R1/R2 summaries, times and same-name tool payloads
     event(tool('parallel'), '2026-01-01T01:02:05Z'),
     event(result('parallel'), '2026-01-01T01:02:06Z'),
     event(result('alpha'), '2026-01-01T01:02:07Z'),
-    event(assistant('合成 alpha 完成'), '2026-01-01T01:02:08Z'),
+    event(assistant('合成 alpha 完成'), '2026-01-01T01:02:08.123456789Z'),
     event(user('检查合成 beta'), '2026-01-01T01:03:04Z'),
     event(tool('beta'), '2026-01-01T01:03:05Z'),
     event(result('beta'), '2026-01-01T01:03:06Z'),
@@ -1096,6 +1105,7 @@ test('real Codex import keeps R1/R2 summaries, times and same-name tool payloads
   try {
     let bodyReads = 0;
     page.on('request', req => { if (req.url().includes(`${api}/payload/`)) bodyReads++; });
+    const roundsResponse = page.waitForResponse(r => new URL(r.url()).pathname === `${api}/rounds`);
     await page.goto(`/imports/${importId}`);
     await expect(page.locator('body')).toHaveAttribute('data-session-api-hydrated', 'true');
     await expect(page.getByRole('button', { name: '查看首问', exact: true })).toHaveAttribute('data-payload-id', /^main:req:/);
@@ -1105,7 +1115,7 @@ test('real Codex import keeps R1/R2 summaries, times and same-name tool payloads
       const row = rows.nth(index);
       await expect(row.locator('.summary-col')).toContainText(`检查合成 ${marker}`);
       await expect(row.locator('.summary-col')).not.toContainText(index ? 'alpha' : 'beta');
-      await expect(row.locator('.time-col .sd-time-point')).toHaveText(index ? '09:03:08' : '09:02:08');
+      await expect(row.locator('.time-col .sd-time-point')).toHaveText(index ? '01:03:08' : '01:02:08');
       await expect(row.locator('.duration-col .sd-time-duration')).toHaveText('—');
       await row.locator('[data-action="toggle-round"]').click();
       const detail = page.locator(`#round-${index + 1}-detail`);
@@ -1185,6 +1195,10 @@ test('real Codex import keeps R1/R2 summaries, times and same-name tool payloads
         }
       }
     }
+    const { rounds } = await (await roundsResponse).json();
+    expect(rounds.map(round => round.parity.roundTimestamp)).toEqual([
+      '2026-01-01T01:02:08.123456789Z', '2026-01-01T01:03:08Z',
+    ]);
     await captureDiagnosticScreenshot(page.locator('#round-1-detail'), { path: path.join(runPlaywrightRoot, 'task56-real-trace-desktop.png') });
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
   } finally {
