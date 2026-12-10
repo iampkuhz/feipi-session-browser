@@ -134,6 +134,22 @@ public final class SessionContentReader {
     return Optional.empty();
   }
 
+  /** 只返回冻结制品中拥有者匹配且全局未重复的工具声明。 */
+  public Optional<com.feipi.session.browser.domain.normalized.NormalizedToolExecution> findTool(
+      String owner, String id) throws IOException {
+    com.feipi.session.browser.domain.normalized.NormalizedToolExecution found = null;
+    try (var units = content.openCursor()) {
+      while (units.hasNext()) {
+        for (var candidate : units.next().toolExecutions()) {
+          if (!id.equals(candidate.toolCallId())) continue;
+          if (found != null || !owner.equals(candidate.declaredByCallId())) return Optional.empty();
+          found = candidate;
+        }
+      }
+    }
+    return Optional.ofNullable(found);
+  }
+
   /** 在完整会话内容中解析单个载荷，并应用所选的隐私策略。 */
   public Optional<PayloadLookup.PayloadEntry> payload(
       String payloadId, PayloadVisibility visibility) throws IOException {

@@ -168,15 +168,21 @@ public final class JsonSourceRecordMapper {
     if (!List.of("task_started", "task_complete", "turn_aborted", "turn_duration").contains(kind)) {
       return SourceTiming.empty();
     }
+    var start = explicitTime(fields.get("started_at"));
+    var end = explicitTime(fields.get("completed_at"));
+    boolean invalid =
+        fields.hasNonNull("started_at") && start.isEmpty()
+            || fields.hasNonNull("completed_at") && end.isEmpty();
     return new SourceTiming(
         kind,
         fields.path("turn_id").asText(""),
-        explicitTime(fields.get("started_at")),
-        explicitTime(fields.get("completed_at")),
+        start,
+        end,
         nonNegativeLong(fields.get("turn_duration".equals(kind) ? "durationMs" : "duration_ms")),
         OptionalLong.empty(),
         OptionalLong.empty(),
-        firstText(event, "uuid", "id").orElse(""));
+        firstText(event, "uuid", "id").orElse(""),
+        invalid);
   }
 
   private static Optional<String> explicitTime(JsonNode value) {

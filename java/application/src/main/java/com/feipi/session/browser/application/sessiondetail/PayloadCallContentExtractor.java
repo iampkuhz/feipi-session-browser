@@ -144,6 +144,12 @@ public final class PayloadCallContentExtractor {
     return reading.orElse(readingInline(call, request, codexRequest));
   }
 
+  /** 仅估算当前归一化可见对话，按四个 Unicode 字符一 Token 向上取整。 */
+  public static Long inlineTextEstimate(NormalizedCall call, boolean request, boolean codex) {
+    String text = readingInline(call, request, request && codex).text();
+    return text.isBlank() ? null : Math.ceilDiv((long) text.codePointCount(0, text.length()), 4);
+  }
+
   static ReadingText readingInline(NormalizedCall call, boolean request, boolean codexRequest) {
     String role = request ? ROLE_USER : ROLE_ASSISTANT;
     var reading = new ReadingText(codexRequest);

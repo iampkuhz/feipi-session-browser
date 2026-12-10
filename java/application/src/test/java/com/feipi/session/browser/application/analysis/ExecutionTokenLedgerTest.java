@@ -116,7 +116,19 @@ class ExecutionTokenLedgerTest {
     var sum = ExecutionTokenLedger.summarize(calls, direction, null);
     assertThat(sum)
         .isEqualTo(
-            new ExecutionTokenLedger.Distribution(complete, size, total, 0, total, 0.0, partial));
+            new ExecutionTokenLedger.Distribution(
+                complete,
+                size,
+                total,
+                0,
+                total,
+                0.0,
+                partial,
+                null,
+                0,
+                size - complete,
+                (double) (size - complete) / size,
+                1.0));
   }
 
   private static long ownerKnown(List<CallUsage> calls, String owner) {

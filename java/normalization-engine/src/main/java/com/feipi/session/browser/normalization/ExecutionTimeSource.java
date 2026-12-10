@@ -55,7 +55,9 @@ final class ExecutionTimeSource {
             "start",
             timing.startedAt().orElse(""),
             "end",
-            timing.completedAt().orElse("")),
+            timing.completedAt().orElse(""),
+            "invalidBoundary",
+            timing.invalidBoundary()),
         Optional.empty(),
         Optional.empty(),
         List.of());

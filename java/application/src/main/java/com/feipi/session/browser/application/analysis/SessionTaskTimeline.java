@@ -27,31 +27,106 @@ public final class SessionTaskTimeline {
   public static View read(
       NormalizedSessionContent content, String revision, String ownerScope, long fromMs, long toMs)
       throws IOException {
-    if (!"main".equals(ownerScope)
-        && !(ownerScope.startsWith("subagent:") && ownerScope.length() > 9))
-      throw new IllegalArgumentException("unknown time scope");
+    return read(content, revision, ownerScope, ownerScope, fromMs, toMs);
+  }
+
+  /** 同一扫描解析两端，第二个作用域只供比较，不计入主作用域统计。 */
+  public static View read(
+      NormalizedSessionContent content,
+      String revision,
+      String ownerScope,
+      String compareScope,
+      long fromMs,
+      long toMs)
+      throws IOException {
+    validateScope(ownerScope);
+    validateScope(compareScope);
     Window window = new Window(UTC, fromMs, toMs);
     String origin = content.header().agent().getValue();
-    int level = "main".equals(ownerScope) ? 0 : 1;
-    var facts = load(content, ownerScope);
+    int level = level(ownerScope);
+    var facts = load(content, ownerScope, compareScope);
     var sources = new ArrayList<Source>();
     var claims = new ArrayList<Claim>();
     facts
         .tasks()
-        .values()
-        .forEach(parts -> bind(parts, origin, ownerScope, level, sources, claims));
+        .forEach(
+            (key, parts) -> bind(parts, origin, key.scope(), level(key.scope()), sources, claims));
     var evidence = new TimeEvidence(revision, sources);
-    var results = claims.stream().map(claim -> evidence.verifyTime(claim, window)).toList();
+    var compared = claims.stream().map(claim -> evidence.verifyTime(claim, window)).toList();
+    var results =
+        compared.stream()
+            .filter(result -> ownerScope.equals(result.activity().ownerScope()))
+            .toList();
     var cohort = new ExecutionTime.Cohort(revision, window, origin, ownerScope, level);
     return new View(
         ExecutionTime.summarize(cohort, results),
         ExecutionTime.distribution(cohort, KIND, results),
         results,
+        compared,
         facts.unclassified(),
         facts.limited());
   }
 
-  private static Snapshot load(NormalizedSessionContent content, String scope) throws IOException {
+  /** 回读唯一任务端点；只返回脱离本机路径的冻结源坐标，不重新扫描原文件。 */
+  public static SourcePosition source(NormalizedSessionContent content, String scope, String ref)
+      throws IOException {
+    validateScope(scope);
+    if (!ref.matches("execution-time:[0-9]+"))
+      throw new IllegalArgumentException("invalid source reference");
+    SourcePosition found = null;
+    int examined = 0;
+    try (var cursor = content.openCursor()) {
+      while (cursor.hasNext()) {
+        for (var entry : cursor.next().sourceUnitCatalog().values()) {
+          if (!"execution_task_time".equals(entry.candidate())) continue;
+          if (++examined > MAX_SOURCE_RECORDS)
+            throw new IllegalArgumentException("source window incomplete");
+          if (!ref.equals(entry.unitKey())) continue;
+          if (found != null
+              || !(entry.payload() instanceof Map<?, ?> values)
+              || !scope.equals(string(values, "scope")))
+            throw new IllegalArgumentException("ambiguous source reference");
+          var part = NativePart.read(entry, values);
+          found =
+              new SourcePosition(
+                  ref,
+                  scope,
+                  entry.eventOrder(),
+                  string(values, "phase"),
+                  part.start(),
+                  part.end());
+        }
+      }
+    }
+    if (found == null) throw new IllegalArgumentException("unknown source reference");
+    return found;
+  }
+
+  /**
+   * 冻结日志中的任务端点；不包含本机路径或正文。
+   *
+   * @param sourceRef 当前快照内的源标识
+   * @param scope 该端点经核实的拥有作用域
+   * @param eventIndex 原始日志中记录的位置
+   * @param phase 原生任务事件类型
+   * @param startMs 源明确给出的有效开始值，缺测时为空
+   * @param endMs 源明确给出的有效结束值，缺测时为空
+   */
+  public record SourcePosition(
+      String sourceRef, String scope, int eventIndex, String phase, Long startMs, Long endMs) {}
+
+  private static void validateScope(String scope) {
+    if (!"main".equals(scope)
+        && !(scope.startsWith("subagent:") && scope.length() > 9 && scope.length() <= 512))
+      throw new IllegalArgumentException("unknown time scope");
+  }
+
+  private static int level(String scope) {
+    return "main".equals(scope) ? 0 : 1;
+  }
+
+  private static Snapshot load(NormalizedSessionContent content, String scope, String compareScope)
+      throws IOException {
     var tasks = new LinkedHashMap<TaskKey, List<NativePart>>();
     int unclassified = 0;
     int observed = 0;
@@ -69,14 +144,15 @@ public final class SessionTaskTimeline {
             unclassified++;
             continue;
           }
-          if (!owner.equals(scope)) continue;
+          if (!owner.equals(scope) && !owner.equals(compareScope)) continue;
           String turn = string(values, "turn");
           if (turn.isBlank()) {
             unclassified++;
             continue;
           }
           tasks
-              .computeIfAbsent(new TaskKey(source.originPath(), turn), key -> new ArrayList<>())
+              .computeIfAbsent(
+                  new TaskKey(owner, source.originPath(), turn), key -> new ArrayList<>())
               .add(NativePart.read(source, values));
         }
       }
@@ -110,8 +186,8 @@ public final class SessionTaskTimeline {
     Long end = ends.size() == 1 ? ends.getFirst().end() : null;
     String ref =
         ambiguous ? head.ref() : String.join("+", parts.stream().map(NativePart::ref).toList());
-    String clock = ambiguous ? null : UTC;
-    if (!ambiguous) sources.add(new Source(ref, activity, UTC, start, end));
+    String clock = parts.stream().anyMatch(NativePart::unverifiedClock) ? null : UTC;
+    if (!ambiguous) sources.add(new Source(ref, activity, clock, start, end));
     claims.add(new Claim(ref, activity, clock, start, end));
   }
 
@@ -134,7 +210,8 @@ public final class SessionTaskTimeline {
    *
    * @param summary 同一修订和窗口的活动覆盖及样本摘要
    * @param distribution 用全窗口样本计算的时长分布
-   * @param activities 整个查询窗口的核验结果
+   * @param activities 当前主作用域的核验结果
+   * @param comparisonActivities 两个指定作用域的独立核验结果
    * @param unclassifiedRecords 无法形成独立活动身份的来源记录数
    * @param budgetLimited 是否达到来源记录预算
    */
@@ -142,16 +219,18 @@ public final class SessionTaskTimeline {
       ExecutionTime.Summary summary,
       ExecutionTime.Distribution distribution,
       List<Result> activities,
+      List<Result> comparisonActivities,
       int unclassifiedRecords,
       boolean budgetLimited) {}
 
   /**
    * 只有同一物理来源内明确的任务标识可以合并起止。
    *
+   * @param scope 端点共同的执行上下文
    * @param stream 来自同一个物理日志流的身份
    * @param turn 源记录明示的任务周转标识
    */
-  private record TaskKey(String stream, String turn) {}
+  private record TaskKey(String scope, String stream, String turn) {}
 
   /**
    * 当前范围的有界源事实，未覆盖与窗口无命中分开。
@@ -171,8 +250,15 @@ public final class SessionTaskTimeline {
    * @param start 原始开始时间经精度校验后的毫秒值
    * @param end 原始结束时间经精度校验后的毫秒值
    * @param invalid 此来源的角色或时间端点是否存在格式冲突
+   * @param unverifiedClock 端点存在但不能证明属于可比较的时钟
    */
-  private record NativePart(String ref, boolean startsTask, Long start, Long end, boolean invalid) {
+  private record NativePart(
+      String ref,
+      boolean startsTask,
+      Long start,
+      Long end,
+      boolean invalid,
+      boolean unverifiedClock) {
     private static NativePart read(SourceUnitCatalogEntry source, Map<?, ?> values) {
       String phase = string(values, "phase");
       String rawStart = string(values, "start");
@@ -186,7 +272,13 @@ public final class SessionTaskTimeline {
               || !rawStart.isEmpty() && start == null
               || !rawEnd.isEmpty() && end == null
               || startPhase && !rawEnd.isEmpty();
-      return new NativePart(source.unitKey(), startPhase, start, end, invalid);
+      return new NativePart(
+          source.unitKey(),
+          startPhase,
+          start,
+          end,
+          invalid,
+          Boolean.TRUE.equals(values.get("invalidBoundary")));
     }
   }
 }

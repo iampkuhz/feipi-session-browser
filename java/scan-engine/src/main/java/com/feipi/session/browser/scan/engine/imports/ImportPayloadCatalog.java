@@ -89,10 +89,7 @@ final class ImportPayloadCatalog {
     recorded.forEach(
         (tool, raw) -> {
           var results = anchored.get(tool);
-          if (tool.isEmpty()
-              || raw.size() < 2
-              || results == null
-              || !sameResultSequence(raw, results)) return;
+          if (tool.isEmpty() || results == null || !sameResultSequence(raw, results)) return;
           raw.forEach(entry -> catalog.remove(entry.unitKey()));
           results.forEach(entry -> catalog.put(entry.unitKey(), entry));
         });
@@ -105,10 +102,17 @@ final class ImportPayloadCatalog {
     for (int i = 0; i < raw.size(); i++) {
       var original = raw.get(i);
       var result = anchored.get(i);
-      if (original.eventOrder() != result.eventOrder() || !original.text().equals(result.text()))
-        return false;
+      if (original.eventOrder() != result.eventOrder()
+          || rawResultPart(original.canonicalSourceLocator()) != result.partIndex()
+          || !original.text().equals(result.text())) return false;
     }
     return true;
+  }
+
+  private static int rawResultPart(String locator) {
+    var part = java.util.regex.Pattern.compile("/(?:content|parts)/(\\d+)$").matcher(locator);
+    if (part.find()) return Integer.parseInt(part.group(1));
+    return locator.endsWith("/result") || locator.endsWith("/result/payload") ? 0 : -1;
   }
 
   /** Codex 原事件仍可读；只有适配器签发的同源结果才进入工具结果目录。 */

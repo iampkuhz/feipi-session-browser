@@ -154,6 +154,211 @@ class CodexCall2OccurrenceContractTest {
   }
 
   @Test
+  void crossScopeNativeTasksKeepTheirOwnStatisticsAndExactEndpoints() throws Exception {
+    long zero = java.time.Instant.parse("2026-12-01T10:00:00Z").toEpochMilli();
+    String childA = "5b070001-1111-4111-8111-111111111111";
+    String childB = "5b070002-1111-4111-8111-111111111111";
+    String scopeA = "subagent:" + childA;
+    String scopeB = "subagent:" + childB;
+    String suffix = "/evidence/timeline?fromMs=" + (zero + 200) + "&toMs=" + (zero + 800);
+    exercise(
+        spawnForTimeline("spawn-a", childA)
+            + spawnForTimeline("spawn-b", childB)
+            + waitEvidence(childA, childB)
+            + meter(11, 3),
+        java.util.Map.of(
+            childA,
+            nativeTask("same-turn", "2026-12-01T10:00:00Z", "2026-12-01T10:00:00.600Z"),
+            childB,
+            nativeTask("same-turn", "2026-12-01T10:00:00.350Z", "2026-12-01T10:00:01Z")
+                + nativeTask("local-clock", "2026-12-01T10:00:00", "2026-12-01T10:00:01")
+                + nativeTask("point", "2026-12-01T10:00:00.400Z", "")),
+        (http, uploaded, other) -> {
+          var relationships = http.get(SCANNED + "/collaboration?view=exchanges").path("items");
+          var joins = new ArrayList<JsonNode>();
+          relationships.forEach(
+              row -> {
+                if (row.has("joinObservation")) joins.add(row);
+              });
+          assertThat(joins)
+              .singleElement()
+              .satisfies(
+                  join -> {
+                    assertThat(join.path("target").asText()).isEqualTo(scopeA);
+                    assertThat(join.path("sourceLocator").asText()).isNotBlank();
+                  });
+          assertThat(relationships)
+              .anyMatch(
+                  row ->
+                      "delegate".equals(row.path("kind").asText())
+                          && scopeB.equals(row.path("target").asText()));
+          var left = http.get(SCANNED + suffix + "&scope=" + scopeA);
+          var right = http.get(SCANNED + suffix + "&scope=" + scopeB);
+          String first = left.at("/activities/0/activity/activityId").asText();
+          String second = right.at("/activities/0/activity/activityId").asText();
+          String query = suffix + "&scope=" + scopeA + "&first=" + first + "&secondScope=" + scopeB;
+          var both = http.get(SCANNED + query + "&second=" + second);
+          assertThat(both.at("/comparison/overlapMs").asLong()).isEqualTo(250);
+          assertThat(both.at("/comparison/coverageMs").asLong()).isEqualTo(600);
+          assertThat(both.at("/summary/totals/activitySumMs").asLong()).isEqualTo(400);
+          assertThat(both.at("/comparisonEvidence/second/activity/ownerScope").asText())
+              .isEqualTo(scopeB);
+          assertThat(both.at("/comparisonEvidence/second/sourceRef").asText()).isNotBlank();
+          String source = both.at("/comparisonEvidence/second/sourcePaths/0").asText();
+          assertThat(http.get(source).path("scope").asText()).isEqualTo(scopeB);
+          assertThat(http.get(source).path("startMs").asLong()).isEqualTo(zero + 350);
+          assertThat(http.request(source.replace(childB, childA), 400).path("error").asText())
+              .isEqualTo("invalid_evidence_window");
+          for (int index : List.of(1, 2)) {
+            String id = right.at("/activities/" + index + "/activity/activityId").asText();
+            var partial = http.get(SCANNED + query + "&second=" + id);
+            assertThat(partial.path("comparison").isNull()).isTrue();
+            assertThat(partial.at("/comparisonEvidence/first/status").asText())
+                .isEqualTo("INTERVAL");
+            assertThat(partial.at("/comparisonEvidence/second/status").asText())
+                .isEqualTo(index == 1 ? "EXCLUDED" : "POINT");
+            if (index == 1)
+              assertThat(partial.at("/comparisonEvidence/second/reason").asText())
+                  .isEqualTo("CLOCK_UNVERIFIED");
+          }
+          assertThat(
+                  http.request(
+                          SCANNED
+                              + suffix
+                              + "&scope="
+                              + scopeA
+                              + "&first="
+                              + first
+                              + "&second="
+                              + second,
+                          400)
+                      .path("error")
+                      .asText())
+              .isEqualTo("invalid_evidence_window");
+          assertThat(
+                  http.request(uploaded + query + "&second=" + second, 400).path("error").asText())
+              .isEqualTo("invalid_evidence_window");
+        });
+  }
+
+  @Test
+  void sourceLinksSeparateSameNamesAndResultsWithoutInferringMcpServerExecution() throws Exception {
+    String resources =
+        skill("/synthetic/one/SKILL.md")
+            + skill("/synthetic/two/SKILL.md")
+            + markdown("/synthetic/one")
+            + markdown("/synthetic/two");
+    String tools =
+        """
+        {"type":"response_item","payload":{"type":"additional_tools","role":"developer","tools":[{"type":"function","name":"mcp__catalog__find"}]}}
+        {"type":"response_item","payload":{"type":"function_call","name":"mcp__alpha__find","call_id":"alpha","arguments":{"value":"same"}}}
+        {"type":"response_item","payload":{"type":"function_call","name":"mcp__beta__find","call_id":"beta","arguments":{"value":"same"}}}
+        {"type":"response_item","payload":{"type":"function_call_output","call_id":"alpha","output":"same"}}
+        """;
+    exercise(
+        resources + tools + meter(12, 4) + meter(22, 5),
+        (http, uploaded, other) -> {
+          for (String base : List.of(SCANNED, uploaded)) {
+            var ledger = http.get(base + "/evidence/ledger?fromCall=1&toCall=3");
+            assertThat(ledger.path("request").path("estimatedTokens").asLong()).isPositive();
+            assertThat(ledger.path("request").path("unlocatedRatio").isNull()).isTrue();
+            assertThat(ledger.path("request").path("missingRecordRatio").asDouble()).isEqualTo(1.0);
+            var evidence = new ArrayList<JsonNode>();
+            for (var link : ledger.path("sourceLinks")) {
+              var path = link.path("sourcePath").asText();
+              evidence.add(http.get(path));
+              assertThat(http.request(path.replace(base, other), 400).path("error").asText())
+                  .isEqualTo("invalid_evidence_window");
+            }
+            for (String category : List.of("skill", "markdown")) {
+              assertThat(
+                      evidence.stream()
+                          .filter(item -> category.equals(item.at("/source/kind").asText())))
+                  .extracting(item -> item.at("/source/resourceKey").asText())
+                  .hasSize(2)
+                  .doesNotHaveDuplicates();
+            }
+            assertThat(evidence)
+                .anyMatch(
+                    item ->
+                        "advertised_definition".equals(item.at("/source/observation").asText())
+                            && item.at("/toolObservation").isNull());
+            var alpha =
+                evidence.stream()
+                    .filter(item -> "alpha".equals(item.at("/source/toolId").asText()))
+                    .findFirst()
+                    .orElseThrow();
+            var beta =
+                evidence.stream()
+                    .filter(item -> "beta".equals(item.at("/source/toolId").asText()))
+                    .findFirst()
+                    .orElseThrow();
+            assertThat(alpha.at("/toolObservation/serverExecution").asText())
+                .isEqualTo("missing_server_evidence");
+            assertThat(alpha.at("/toolObservation/outcome").asText())
+                .isEqualTo("client_result_observed");
+            assertThat(alpha.at("/toolObservation/occurrences")).hasSize(1);
+            assertThat(
+                    http.get(alpha.at("/toolObservation/occurrences/0").asText()).has("relations"))
+                .isTrue();
+            assertThat(beta.at("/toolObservation/outcome").asText()).isEqualTo("not_confirmed");
+            assertThat(beta.at("/toolObservation/occurrences")).isEmpty();
+          }
+        });
+  }
+
+  private static String skill(String path) throws Exception {
+    return nativeMessage(
+        "developer",
+        "<skill>\n<name>same</name>\n<path>" + path + "</path>\nInstructions\n</skill>");
+  }
+
+  private static String markdown(String path) throws Exception {
+    return nativeMessage(
+        "user",
+        "# AGENTS.md instructions for " + path + "\n<INSTRUCTIONS>\nSame content\n</INSTRUCTIONS>");
+  }
+
+  private static String nativeMessage(String role, String content) throws Exception {
+    return JSON.writeValueAsString(
+            java.util.Map.of(
+                "type",
+                "response_item",
+                "payload",
+                java.util.Map.of("type", "message", "role", role, "content", content)))
+        + "\n";
+  }
+
+  private static String waitEvidence(String a, String b) {
+    return """
+        {"type":"response_item","payload":{"type":"function_call","call_id":"wait","name":"wait_agent","arguments":{"targets":["%s","%s"]}}}
+        {"type":"response_item","payload":{"type":"function_call_output","call_id":"wait","output":{"status":{"%s":{"completed":"same body"},"%s":{"running":"same body"}}}}}
+        """
+        .formatted(a, b, a, b);
+  }
+
+  private static String spawnForTimeline(String id, String child) {
+    return """
+        {"type":"response_item","payload":{"type":"function_call","call_id":"%s","name":"spawn_agent","arguments":{"message":"synthetic task"}}}
+        {"type":"response_item","payload":{"type":"function_call_output","call_id":"%s","output":{"agent_id":"%s","nickname":"same name"}}}
+        """
+        .formatted(id, id, child);
+  }
+
+  private static String nativeTask(String turn, String start, String end) {
+    return """
+        {"type":"event_msg","payload":{"type":"task_started","turn_id":"%s","started_at":"%s"}}
+        """
+            .formatted(turn, start)
+        + (end.isEmpty()
+            ? ""
+            : """
+        {"type":"event_msg","payload":{"type":"task_complete","turn_id":"%s","completed_at":"%s"}}
+        """
+                .formatted(turn, end));
+  }
+
+  @Test
   void repeatedRawDeclarationIdInTheSameScopeCannotSelectAnOwner() throws Exception {
     exercise(
         declare("duplicate", "candidate-one")
@@ -493,6 +698,11 @@ class CodexCall2OccurrenceContractTest {
   }
 
   private void exercise(String events, Contract assertions) throws Exception {
+    exercise(events, java.util.Map.of(), assertions);
+  }
+
+  private void exercise(String events, java.util.Map<String, String> children, Contract assertions)
+      throws Exception {
     Path root = directory.resolve("source");
     Path transcript =
         root.resolve("sessions/2026/12/01/rollout-2026-12-01T10-00-00-" + SESSION_ID + ".jsonl");
@@ -509,6 +719,16 @@ class CodexCall2OccurrenceContractTest {
         """
                 .formatted(SESSION_ID)
             + events);
+    for (var child : children.entrySet()) {
+      Files.writeString(
+          transcript.resolveSibling("rollout-" + child.getKey() + ".jsonl"),
+          """
+          {"type":"session_meta","payload":{"id":"%s","source":{"subagent":{"thread_spawn":{"parent_thread_id":"%s","agent_nickname":"same name"}}}}}
+          """
+                  .formatted(child.getKey(), SESSION_ID)
+              + child.getValue()
+              + meter(8, 2));
+    }
     var adapter = new CodexSourceAdapter();
     String jdbc = "jdbc:sqlite:" + directory.resolve("index.db");
     try (var writer = DriverManager.getConnection(jdbc)) {
@@ -555,6 +775,10 @@ class CodexCall2OccurrenceContractTest {
   private record Loopback(HttpClient client, String origin) {
     JsonNode get(String path) throws Exception {
       return send(HttpRequest.newBuilder(uri(path)).build(), 200);
+    }
+
+    JsonNode request(String path, int expected) throws Exception {
+      return send(HttpRequest.newBuilder(uri(path)).build(), expected);
     }
 
     JsonNode search(String base, JsonNode body, int expected) throws Exception {

@@ -20,11 +20,22 @@ final class SessionExecutionEvidenceApi {
     var content = content(ctx, loaded);
     if (content == null) return;
     try {
-      ctx.json(
-          SessionEvidenceLedger.read(
-              content,
-              Integer.parseInt(ctx.queryParam("fromCall")),
-              Integer.parseInt(ctx.queryParam("toCall"))));
+      var activity =
+          new SessionActivitySourceApi(
+              loaded, content, ctx.attribute(IndexSnapshotGuard.PAGE_GENERATION));
+      String source = ctx.queryParam("source");
+      if (source != null) {
+        ctx.json(activity.source(source));
+      } else {
+        var ledger =
+            SessionEvidenceLedger.read(
+                content,
+                Integer.parseInt(ctx.queryParam("fromCall")),
+                Integer.parseInt(ctx.queryParam("toCall")));
+        ctx.json(activity.links(ledger));
+      }
+    } catch (SessionContentCursor.StaleHandleException stale) {
+      ctx.status(409).json(new ApiErrorResponse("evidence_source_stale", "索引已更新，请重新定位来源"));
     } catch (IllegalArgumentException | ArithmeticException invalid) {
       invalid(ctx);
     } catch (IOException unavailable) {
@@ -38,9 +49,21 @@ final class SessionExecutionEvidenceApi {
     String revision = ctx.attribute(IndexSnapshotGuard.PAGE_GENERATION);
     if (revision == null) revision = loaded.annotated().detail().cacheKey();
     try {
+      String owner = ctx.queryParam("scope") == null ? "main" : ctx.queryParam("scope");
+      String source = ctx.queryParam("source");
+      if (source != null) {
+        var ref = SessionContentCursor.open(source, sourceScope(loaded.apiBase(), owner), revision);
+        if (ref.size() != 1) throw new IllegalArgumentException("invalid source handle");
+        ctx.json(SessionTaskTimeline.source(content, owner, ref.getFirst()));
+        return;
+      }
       long from = Long.parseLong(ctx.queryParam("fromMs"));
       long to = Long.parseLong(ctx.queryParam("toMs"));
-      String owner = ctx.queryParam("scope") == null ? "main" : ctx.queryParam("scope");
+      String secondScope =
+          ctx.queryParam("secondScope") == null ? owner : ctx.queryParam("secondScope");
+      var endpoints = new Endpoints(ctx.queryParam("first"), secondScope, ctx.queryParam("second"));
+      if (!secondScope.equals(owner) && (endpoints.first() == null || endpoints.second() == null))
+        throw new IllegalArgumentException("comparison scope requires both activity anchors");
       String scope =
           List.of(loaded.apiBase(), owner, Long.toString(from), Long.toString(to)).toString();
       String cursor = ctx.queryParam("cursor");
@@ -48,9 +71,8 @@ final class SessionExecutionEvidenceApi {
           cursor == null
               ? 0
               : Integer.parseInt(SessionContentCursor.open(cursor, scope, revision).getFirst());
-      var view = SessionTaskTimeline.read(content, revision, owner, from, to);
-      ctx.json(
-          page(view, offset, scope, revision, ctx.queryParam("first"), ctx.queryParam("second")));
+      var view = SessionTaskTimeline.read(content, revision, owner, secondScope, from, to);
+      ctx.json(page(view, offset, scope, revision, endpoints, loaded.apiBase()));
     } catch (SessionContentCursor.StaleHandleException stale) {
       ctx.status(409).json(new ApiErrorResponse("time_window_stale", "索引已更新，请重新取窗口"));
     } catch (IllegalArgumentException | ArithmeticException invalid) {
@@ -65,8 +87,8 @@ final class SessionExecutionEvidenceApi {
       int offset,
       String scope,
       String revision,
-      String first,
-      String second) {
+      Endpoints endpoints,
+      String base) {
     var active =
         view.activities().stream()
             .filter(item -> item.reason() != TimeEvidence.Reason.OUTSIDE_WINDOW)
@@ -81,8 +103,9 @@ final class SessionExecutionEvidenceApi {
     var distribution = view.distribution();
     var items =
         active.subList(offset, end).stream()
-            .map(result -> activity(result, summary.totals().orElse(null)))
+            .map(result -> activity(result, summary.totals().orElse(null), base))
             .toList();
+    var compared = pair(view.comparisonActivities(), summary.cohort().ownerScope(), endpoints);
     return new TimePage(
         new SummaryView(
             summary.cohort(),
@@ -108,11 +131,32 @@ final class SessionExecutionEvidenceApi {
         next,
         view.unclassifiedRecords(),
         view.budgetLimited(),
-        pair(active, first, second));
+        compared == null ? null : compared.pair().orElse(null),
+        compared == null
+            ? null
+            : new ComparisonEvidence(
+                compared.commonWindow(),
+                activity(compared.first(), null, base),
+                activity(compared.second(), null, base)));
   }
 
-  private static ActivityView activity(TimeEvidence.Result result, ExecutionTime.Totals totals) {
+  private static ActivityView activity(
+      TimeEvidence.Result result, ExecutionTime.Totals totals, String base) {
     String id = result.activity().activityId();
+    String owner = result.activity().ownerScope();
+    var links =
+        java.util.Arrays.stream(result.sourceRef().split("\\+"))
+            .filter(ref -> ref.matches("execution-time:[0-9]+"))
+            .map(
+                ref ->
+                    base
+                        + "/evidence/timeline?scope="
+                        + ApiQueryParams.url(owner)
+                        + "&source="
+                        + ApiQueryParams.url(
+                            SessionContentCursor.seal(
+                                sourceScope(base, owner), result.revision(), List.of(ref))))
+            .toList();
     return new ActivityView(
         result.activity(),
         result.sourceRef(),
@@ -121,24 +165,46 @@ final class SessionExecutionEvidenceApi {
         result.startMs(),
         result.endMs(),
         number(result.durationMs()),
-        totals == null ? null : totals.exclusiveMs().get(id));
+        totals == null ? null : totals.exclusiveMs().get(id),
+        links);
+  }
+
+  private static String sourceScope(String base, String owner) {
+    return base + "|task-source|" + owner;
   }
 
   private static Long number(java.util.OptionalLong amount) {
     return amount.isPresent() ? amount.getAsLong() : null;
   }
 
-  private static ExecutionTime.Pair pair(
-      List<TimeEvidence.Result> results, String first, String second) {
+  /**
+   * 供同一窗口核验的两个活动锚点，不改变当前分页或主作用域。
+   *
+   * @param first 主作用域活动标识
+   * @param secondScope 第二端的拥有作用域
+   * @param second 第二端活动标识
+   */
+  private record Endpoints(String first, String secondScope, String second) {}
+
+  private static ExecutionTime.Comparison pair(
+      List<TimeEvidence.Result> results, String owner, Endpoints endpoints) {
+    String first = endpoints.first();
+    String second = endpoints.second();
     if (first == null && second == null) return null;
     if (first == null || second == null || first.equals(second))
       throw new IllegalArgumentException("choose two distinct activities");
-    return ExecutionTime.compare(find(results, first), find(results, second)).pair().orElse(null);
+    return ExecutionTime.compare(
+        find(results, owner, first), find(results, endpoints.secondScope(), second));
   }
 
-  private static TimeEvidence.Result find(List<TimeEvidence.Result> results, String id) {
+  private static TimeEvidence.Result find(
+      List<TimeEvidence.Result> results, String scope, String id) {
     return results.stream()
-        .filter(item -> id.equals(item.activity().activityId()))
+        .filter(
+            item ->
+                scope.equals(item.activity().ownerScope())
+                    && id.equals(item.activity().activityId()))
+        .filter(item -> item.reason() != TimeEvidence.Reason.OUTSIDE_WINDOW)
         .findFirst()
         .orElseThrow(() -> new IllegalArgumentException("unknown activity in this window"));
   }
@@ -202,6 +268,7 @@ final class SessionExecutionEvidenceApi {
    * @param endMs 窗口内结束坐标，非区间时为空
    * @param durationMs 有效活动的毫秒长度，时间点和缺测为空
    * @param exclusiveMs 该项扣除同层其他活动覆盖后的毫秒数
+   * @param sourcePaths 每个明示端点的同快照证据导航
    */
   record ActivityView(
       TimeEvidence.Activity activity,
@@ -211,7 +278,17 @@ final class SessionExecutionEvidenceApi {
       Long startMs,
       Long endMs,
       Long durationMs,
-      Long exclusiveMs) {}
+      Long exclusiveMs,
+      List<String> sourcePaths) {}
+
+  /**
+   * 两端独立核验状态，不因缺测丢掉另一端的证据。
+   *
+   * @param commonWindow 是否已在同一快照中使用同一比较窗口
+   * @param first 第一端点及来源
+   * @param second 第二端点及来源
+   */
+  record ComparisonEvidence(boolean commonWindow, ActivityView first, ActivityView second) {}
 
   /**
    * 时长分布与统计覆盖整个窗口；活动详情可分页。
@@ -224,6 +301,7 @@ final class SessionExecutionEvidenceApi {
    * @param unclassifiedRecords 无法形成独立活动身份的来源记录数
    * @param budgetLimited 是否达到来源记录预算
    * @param comparison 两项区间均有效时的成对统计
+   * @param comparisonEvidence 两端的核验状态和精确位置，未选端点时为空
    */
   record TimePage(
       SummaryView summary,
@@ -233,5 +311,6 @@ final class SessionExecutionEvidenceApi {
       String nextCursor,
       int unclassifiedRecords,
       boolean budgetLimited,
-      ExecutionTime.Pair comparison) {}
+      ExecutionTime.Pair comparison,
+      ComparisonEvidence comparisonEvidence) {}
 }

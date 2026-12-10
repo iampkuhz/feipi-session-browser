@@ -104,6 +104,9 @@ class JsonlScanImportParityTest {
       transcript =
           "{\"type\":\"runtime-config\",\"content\":\"synthetic ignored config\"}\n" + transcript;
     }
+    if ("claude_code".equals(scenario)) {
+      transcript = transcript.replace("synthetic.txt", "/synthetic/fixtures/shared.md");
+    }
     Files.writeString(sourceFile, transcript);
     if (usageRevision) {
       try (var parsed =
@@ -330,6 +333,16 @@ class JsonlScanImportParityTest {
                   assertThat(ledgerResponse.code()).isEqualTo(200);
                   var ledger = JSON.readTree(ledgerResponse.body().string());
                   assertThat(ledger.path("records")).hasSize(1);
+                  if ("claude_code".equals(scenario)) {
+                    String sourcePath = ledger.at("/sourceLinks/0/sourcePath").asText();
+                    var resourceResponse = client.get(sourcePath);
+                    assertThat(resourceResponse.code()).isEqualTo(200);
+                    var observed = JSON.readTree(resourceResponse.body().string());
+                    assertThat(observed.at("/toolObservation/markdownObservation").asText())
+                        .as("%s", observed)
+                        .isEqualTo("read_result_observed");
+                    assertThat(observed.toString()).doesNotContain("/synthetic/fixtures/shared.md");
+                  }
                   if (!"codex".equals(agent)) {
                     assertThat(ledger.path("confirmedResponses").isNull()).isTrue();
                     assertThat(ledger.path("logicalRecords").asInt()).isEqualTo(1);

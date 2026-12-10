@@ -87,6 +87,7 @@ final class CodexRecordCodec {
     w.optionalLong(timing.modelDurationMs());
     w.optionalLong(timing.toolDurationMs());
     w.string(timing.eventId());
+    out.writeBoolean(timing.invalidBoundary());
     out.writeBoolean(r.metaContext());
     w.optional(r.messageRole());
     out.writeBoolean(r.toolObservation().isPresent());
@@ -282,7 +283,8 @@ final class CodexRecordCodec {
               optionalLong(),
               optionalLong(),
               optionalLong(),
-              string());
+              string(),
+              flag());
       boolean meta = flag();
       var role = optional();
       var observation = observation();

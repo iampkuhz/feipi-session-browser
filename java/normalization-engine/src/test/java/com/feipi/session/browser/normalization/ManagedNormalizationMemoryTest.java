@@ -79,7 +79,9 @@ class ManagedNormalizationMemoryTest {
                     "name",
                     "synthetic-tool",
                     "input",
-                    "{}"),
+                    "{}",
+                    "source_event_index",
+                    5),
                 Map.of(
                     "type",
                     "response_item",

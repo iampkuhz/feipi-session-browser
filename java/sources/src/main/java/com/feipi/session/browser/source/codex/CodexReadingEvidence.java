@@ -178,6 +178,17 @@ final class CodexReadingEvidence {
       JsonNode tools, List<SourceReadingEvidence> evidence, String kind) {
     if ((tools.isArray() || tools.isObject()) && !tools.isEmpty()) {
       add(evidence, kind, tools.toPrettyString());
+      // 这是客户端记录的工具清单，不证明实际执行或服务端的 tools/list。
+      if (tools.isArray()) {
+        int count = 0;
+        for (var tool : tools) {
+          if (++count > 100) break;
+          var name = tool.path("name").asText("");
+          if (name.matches("mcp__[A-Za-z0-9_.-]{1,100}__[A-Za-z0-9_.-]{1,120}")) {
+            add(evidence, "mcp_tool_catalog", name);
+          }
+        }
+      }
     }
   }
 

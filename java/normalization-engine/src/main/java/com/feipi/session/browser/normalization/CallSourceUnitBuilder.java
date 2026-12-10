@@ -158,6 +158,7 @@ final class CallSourceUnitBuilder {
     unit.put("id", tool.toolCallId());
     unit.put("name", tool.name());
     unit.put("input", tool.input());
+    unit.put("source_event_index", record.eventIndex());
     record
         .timestamp()
         .filter(value -> !value.isBlank())
@@ -176,14 +177,14 @@ final class CallSourceUnitBuilder {
 
   static void addReadingEvidence(List<Map<String, Object>> units, SourceRecord record) {
     for (var evidence : record.readingEvidence()) {
-      units.add(
-          Map.of(
-              "type",
-              "codex_context_" + evidence.kind(),
-              "role",
-              "context",
-              "text",
-              evidence.text()));
+      var unit = new LinkedHashMap<String, Object>();
+      unit.put("type", "codex_context_" + evidence.kind());
+      unit.put("role", "context");
+      unit.put("text", evidence.text());
+      // 只对当前原生记录提取的结构化线索投影事件位置，继承和重建数据没有该锚点。
+      if (List.of("base", "session", "developer", "system", "mcp_tool_catalog")
+          .contains(evidence.kind())) unit.put("source_event_index", record.eventIndex());
+      units.add(Map.copyOf(unit));
     }
   }
 

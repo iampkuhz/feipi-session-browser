@@ -196,6 +196,15 @@ final class SessionCollaborationProjection {
                           : action.reason());
                   row.put("actorIdentityReason", action.actorIdentityReason());
                   row.put("reportedStatus", action.reportedStatus().orElse(""));
+                  // 仅明确的本地等待结果可报告完成确认；不推断等待时段或实际模型消费。
+                  if ("wait".equals(action.kind())
+                      && "result_report".equals(action.phase())
+                      && "explicit_report".equals(action.reason())
+                      && action.reportedStatus().filter("completed"::equals).isPresent()
+                      && included
+                      && !actor.equals(target)) {
+                    row.put("joinObservation", "reported_target_completed");
+                  }
                   row.put("consumer", tool.resultConsumedByCallId().orElse(""));
                   row.put("childIncluded", included);
                   row.put(

@@ -4,6 +4,7 @@ import com.feipi.session.browser.application.analysis.ExecutionTokenLedger.CallU
 import com.feipi.session.browser.application.analysis.ExecutionTokenLedger.Direction;
 import com.feipi.session.browser.application.analysis.ExecutionTokenLedger.Distribution;
 import com.feipi.session.browser.application.sessiondetail.CallReadingEvidence;
+import com.feipi.session.browser.application.sessiondetail.CallReadingEvidence.ActivitySource;
 import com.feipi.session.browser.application.sessiondetail.CallReadingEvidence.ResourceSignal;
 import com.feipi.session.browser.domain.normalized.NormalizedSessionContent;
 import java.io.IOException;
@@ -25,9 +26,15 @@ public final class SessionEvidenceLedger {
    * @param type 确证响应或本地逻辑记录的类别
    * @param usage 按方向和拥有作用域保留的 Token 计量
    * @param resources 定位到本调用片段的资源线索
+   * @param activitySources 带原生事件位置的工具与资源观测
    */
   public record Record(
-      String callId, int callIndex, String type, CallUsage usage, List<ResourceSignal> resources) {}
+      String callId,
+      int callIndex,
+      String type,
+      CallUsage usage,
+      List<ResourceSignal> resources,
+      List<ActivitySource> activitySources) {}
 
   /**
    * 无已核实响应时确证数未知，本地记录数和 Agent scope 另外给出。
@@ -38,6 +45,7 @@ public final class SessionEvidenceLedger {
    * @param request 请求方向的计量
    * @param response 响应方向的计量
    * @param records 选定范围内按各自身份计量的记录
+   * @param estimateBasis 本地估算的口径，不等价于完整方向或实际发送
    */
   public record View(
       Integer confirmedResponses,
@@ -45,7 +53,8 @@ public final class SessionEvidenceLedger {
       List<String> executionScopes,
       Distribution request,
       Distribution response,
-      List<Record> records) {}
+      List<Record> records,
+      String estimateBasis) {}
 
   /** 从同一冻结内容、最多一百个调用位置构建账本。 */
   public static View read(NormalizedSessionContent content, int from, int to) throws IOException {
@@ -74,7 +83,8 @@ public final class SessionEvidenceLedger {
                   call.callIndex(),
                   observed.isPresent() ? "confirmed_response" : "local_record",
                   measured,
-                  CallReadingEvidence.resourceSignals(agent, call)));
+                  CallReadingEvidence.resourceSignals(agent, call),
+                  CallReadingEvidence.activitySources(agent, call)));
         }
       }
     }
@@ -85,6 +95,7 @@ public final class SessionEvidenceLedger {
         List.copyOf(scopes),
         ExecutionTokenLedger.summarize(ledger, Direction.REQUEST, null),
         ExecutionTokenLedger.summarize(ledger, Direction.RESPONSE, null),
-        List.copyOf(records));
+        List.copyOf(records),
+        "visible_inline_text_codepoints_div_4_ceiling");
   }
 }

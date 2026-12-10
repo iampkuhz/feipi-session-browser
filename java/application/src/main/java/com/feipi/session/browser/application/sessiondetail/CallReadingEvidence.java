@@ -32,12 +32,12 @@ public final class CallReadingEvidence {
 
   private static final Pattern REGISTRATION =
       Pattern.compile(
-          "(?m)^- ([A-Za-z0-9][A-Za-z0-9_-]*(?::[A-Za-z0-9][A-Za-z0-9_-]*)*): [^\\r\\n]* \\(file: [^\\r\\n]+\\)[ \\t]*$");
+          "(?m)^- ([A-Za-z0-9][A-Za-z0-9_-]*(?::[A-Za-z0-9][A-Za-z0-9_-]*)*): [^\\r\\n]* \\(file: ([^\\r\\n]+)\\)[ \\t]*$");
 
   private static final Pattern LOADED_SKILL =
       Pattern.compile(
           "\\A<skill>\\R<name>([A-Za-z0-9][A-Za-z0-9_-]*(?::[A-Za-z0-9][A-Za-z0-9_-]*)*)</name>\\R"
-              + "<path>[^<>\\r\\n]+</path>\\R([\\s\\S]+)\\R</skill>\\z");
+              + "<path>([^<>\\r\\n]+)</path>\\R([\\s\\S]+)\\R</skill>\\z");
 
   private CallReadingEvidence() {}
 
@@ -87,10 +87,161 @@ public final class CallReadingEvidence {
     return Optional.empty();
   }
 
+  /** 返回结构化来源位置，不把名称、路径、指令包装或参数提升成执行/依赖。 摘要只暴露不透明资源标识，原文沿既有载荷入口按权限回读。 */
+  public static List<ActivitySource> activitySources(NormalizedAgent agent, NormalizedCall call) {
+    var sources = new ArrayList<ActivitySource>();
+    var declarations = Set.copyOf(call.response().toolCallIds());
+    var units = call.sourceUnits();
+    String scope = call.subagentId().map(id -> "subagent:" + id).orElse(call.scope().getValue());
+    String prefix =
+        call.scope() == com.feipi.session.browser.domain.enums.CallScope.SUBAGENT ? "sa:" : "main:";
+    for (int index = 0; index < Math.min(units.size(), 4096) && sources.size() < 100; index++) {
+      var unit = units.get(index);
+      if (!(unit.get("source_event_index") instanceof Integer event) || event < 0) continue;
+      Object type = unit.get("type");
+      String request = prefix + "req:" + call.callId();
+      if ("tool_use".equals(type)
+          && unit.get("id") instanceof String id
+          && declarations.contains(id)) {
+        String name = String.valueOf(unit.get("name"));
+        String kind = name.startsWith("mcp__") ? "mcp" : "tool";
+        sources.add(
+            new ActivitySource(
+                kind,
+                "declared_name_only",
+                scope,
+                event,
+                index,
+                0,
+                identity(kind, name),
+                "tool:input:" + id,
+                id));
+      } else if (agent == NormalizedAgent.CODEX) {
+        addContextSources(sources, unit, scope, event, index, request);
+      }
+    }
+    return List.copyOf(sources);
+  }
+
+  private static void addContextSources(
+      List<ActivitySource> sources,
+      Map<String, Object> unit,
+      String scope,
+      int event,
+      int part,
+      String payload) {
+    String text = PayloadCallContentExtractor.extractTextValue(unit);
+    if (text.isBlank() || text.length() > 1_000_000) return;
+    if ((PREFIX + "mcp_tool_catalog").equals(unit.get("type"))) {
+      sources.add(
+          new ActivitySource(
+              "mcp",
+              "advertised_definition",
+              scope,
+              event,
+              part,
+              0,
+              identity("mcp", text),
+              payload,
+              null));
+      return;
+    }
+    var signal = resourceContext(unit, part);
+    if (signal.isEmpty()) return;
+    switch (signal.get().observation()) {
+      case "catalog_in_context" -> {
+        var matches = REGISTRATION.matcher(text);
+        for (int item = 0; sources.size() < 100 && matches.find(); item++) {
+          sources.add(
+              new ActivitySource(
+                  "skill",
+                  "catalog_in_context",
+                  scope,
+                  event,
+                  part,
+                  item,
+                  identity("skill", matches.group(2)),
+                  payload,
+                  null));
+        }
+      }
+      case "definition_in_context" -> {
+        var skill = LOADED_SKILL.matcher(text.strip());
+        if (isLoadedSkill(skill)) {
+          sources.add(
+              new ActivitySource(
+                  "skill",
+                  "definition_in_context",
+                  scope,
+                  event,
+                  part,
+                  0,
+                  identity("skill", skill.group(2)),
+                  payload,
+                  null));
+        }
+      }
+      case "instruction_envelope_only" -> {
+        String envelope = PayloadCallContentExtractor.projectInstructions(text);
+        String heading = envelope.lines().findFirst().orElse("");
+        if (heading.startsWith("# AGENTS.md instructions for ")) {
+          sources.add(
+              new ActivitySource(
+                  "markdown",
+                  "instruction_envelope_only",
+                  scope,
+                  event,
+                  part,
+                  0,
+                  identity("markdown", heading),
+                  payload,
+                  null));
+        }
+      }
+      default -> {}
+    }
+  }
+
+  private static String identity(String kind, String reference) {
+    try {
+      var digest = java.security.MessageDigest.getInstance("SHA-256");
+      return java.util.HexFormat.of()
+          .formatHex(
+              digest.digest(
+                  (kind + "\n" + reference).getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+    } catch (java.security.NoSuchAlgorithmException impossible) {
+      throw new IllegalStateException(impossible);
+    }
+  }
+
+  /**
+   * 调用拥有的可回读来源片段；资源身份不等同一次执行。
+   *
+   * @param kind 活动或资源类别
+   * @param observation 原生事件实际支持的观测层级
+   * @param scope 拥有记录的执行作用域
+   * @param eventIndex 原始日志的事件位置
+   * @param part 当前调用的来源单元位置
+   * @param fragment 同一来源单元内的目录条目位置
+   * @param resourceKey 不暴露原路径或名称的资源标识
+   * @param payloadId 既有的阅读入口标识
+   * @param toolId 工具声明身份，非工具来源为空
+   */
+  public record ActivitySource(
+      String kind,
+      String observation,
+      String scope,
+      int eventIndex,
+      int part,
+      int fragment,
+      String resourceKey,
+      String payloadId,
+      String toolId) {}
+
   private static boolean isLoadedSkill(java.util.regex.Matcher envelope) {
     return envelope.matches()
-        && !envelope.group(2).contains("<skill>")
-        && !envelope.group(2).contains("</skill>");
+        && !envelope.group(3).contains("<skill>")
+        && !envelope.group(3).contains("</skill>");
   }
 
   /**
@@ -504,7 +655,7 @@ public final class CallReadingEvidence {
       if (sessionInstructions.contains(text.strip())) return;
       var envelope = LOADED_SKILL.matcher(text.strip());
       if (isLoadedSkill(envelope)) {
-        add("loaded_skill", envelope.group(1), source, envelope.group(2));
+        add("loaded_skill", envelope.group(1), source, envelope.group(3));
       } else {
         instructions("Developer instructions", text, source, false);
       }

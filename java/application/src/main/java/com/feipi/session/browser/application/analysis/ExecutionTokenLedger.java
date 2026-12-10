@@ -1,5 +1,6 @@
 package com.feipi.session.browser.application.analysis;
 
+import com.feipi.session.browser.application.sessiondetail.PayloadCallContentExtractor;
 import com.feipi.session.browser.domain.normalized.NormalizedAgent;
 import com.feipi.session.browser.domain.normalized.NormalizedCall;
 import java.util.LinkedHashMap;
@@ -30,6 +31,7 @@ public final class ExecutionTokenLedger {
    * @param cacheRead 来源单列的缓存读取用量，未上报为空
    * @param cacheWrite 来源单列的缓存写入用量，未上报为空
    * @param reasoning 已上报且未超出输出总量的推理用量
+   * @param estimatedTokens 当前可见对话的本地估算，缺正文为空，不参与归因
    */
   public record Measurement(
       Long total,
@@ -37,7 +39,8 @@ public final class ExecutionTokenLedger {
       Long fresh,
       Long cacheRead,
       Long cacheWrite,
-      Long reasoning) {
+      Long reasoning,
+      Long estimatedTokens) {
     /** 无完整分母时不提供数值残差。 */
     public Long residual() {
       return total;
@@ -65,6 +68,11 @@ public final class ExecutionTokenLedger {
    * @param residual 完整分母扣减精确片段归因后的残差
    * @param coverage 精确归因占完整分母的比例，分母为空或零时为空
    * @param partialKnown 不完整方向的部分实报下限之和
+   * @param estimatedTokens 可见对话估算之和，没有估算时为空
+   * @param estimatedRecords 有可见对话估算的记录数
+   * @param missingRecords 缺完整方向分母的记录数
+   * @param missingRecordRatio 按记录数计算的分母缺测比例，空窗口时为空
+   * @param unlocatedRatio 未定位用量占已知非零分母的比例
    */
   public record Distribution(
       int completeRecords,
@@ -73,7 +81,12 @@ public final class ExecutionTokenLedger {
       long located,
       Long residual,
       Double coverage,
-      Long partialKnown) {}
+      Long partialKnown,
+      Long estimatedTokens,
+      int estimatedRecords,
+      int missingRecords,
+      Double missingRecordRatio,
+      Double unlocatedRatio) {}
 
   /** 以归一化调用的拥有作用域构造账目，父引用不参与计量。 */
   public static CallUsage measure(NormalizedAgent agent, NormalizedCall call) {
@@ -101,11 +114,26 @@ public final class ExecutionTokenLedger {
         };
     if (output == null || reasoning == null || reasoning > output) reasoning = null;
     String scope = call.subagentId().map(id -> "subagent:" + id).orElse(call.scope().getValue());
+    boolean codex = agent == NormalizedAgent.CODEX;
     return new CallUsage(
         call.callId(),
         scope,
-        new Measurement(input, input == null ? known : input, fresh, read, write, null),
-        new Measurement(output, output, null, null, null, reasoning));
+        new Measurement(
+            input,
+            input == null ? known : input,
+            fresh,
+            read,
+            write,
+            null,
+            PayloadCallContentExtractor.inlineTextEstimate(call, true, codex)),
+        new Measurement(
+            output,
+            output,
+            null,
+            null,
+            null,
+            reasoning,
+            PayloadCallContentExtractor.inlineTextEstimate(call, false, codex)));
   }
 
   /** 返回现有阅读 API 使用的方向总量和已确证的推理子项。 */
@@ -136,10 +164,16 @@ public final class ExecutionTokenLedger {
     int complete = 0;
     long total = 0;
     Long partial = null;
+    Long estimated = null;
+    int estimatedRecords = 0;
     for (var call : unique.values()) {
       if (ownerScope != null && !ownerScope.equals(call.ownerScope())) continue;
       records++;
       var measure = direction == Direction.REQUEST ? call.request() : call.response();
+      if (measure.estimatedTokens() != null) {
+        estimated = sum(estimated, measure.estimatedTokens());
+        estimatedRecords++;
+      }
       if (measure.total() != null) {
         complete++;
         total = Math.addExact(total, measure.total());
@@ -149,7 +183,18 @@ public final class ExecutionTokenLedger {
     }
     Long denominator = complete == 0 ? null : total;
     return new Distribution(
-        complete, records, denominator, 0, denominator, total > 0 ? 0.0 : null, partial);
+        complete,
+        records,
+        denominator,
+        0,
+        denominator,
+        total > 0 ? 0.0 : null,
+        partial,
+        estimated,
+        estimatedRecords,
+        records - complete,
+        records == 0 ? null : (double) (records - complete) / records,
+        total > 0 ? 1.0 : null);
   }
 
   private static Long sum(Long... counts) {
