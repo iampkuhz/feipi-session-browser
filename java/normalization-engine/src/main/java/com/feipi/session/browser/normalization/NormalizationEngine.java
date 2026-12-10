@@ -135,7 +135,7 @@ public final class NormalizationEngine {
       records = ClaudeResponseRecords.merge(records);
     }
 
-    var identities = new ToolIdentityPlan(sourceFiles);
+    var identities = new ToolIdentityPlan(sourceFiles, agent == NormalizedAgent.CODEX);
     for (int i = 0; i < records.size(); i++) identities.accept(i, records.get(i));
     identities.finish();
     var projected = new ArrayList<SourceRecord>(records.size());
@@ -148,12 +148,14 @@ public final class NormalizationEngine {
 
     // 2. 构建调用列表
     var independent = new ArrayList<CallSourceUnitBuilder.Occurrence>();
+    var unboundResults = identities.unboundResults();
     List<NormalizedCall> calls =
-        CallBuilder.buildCalls(records, classified, originalRecords, bindings, independent);
+        CallBuilder.buildCalls(
+            records, classified, originalRecords, bindings, independent, unboundResults);
 
     // 3. 构建工具执行边列表
     List<NormalizedToolExecution> toolExecutions =
-        CallBuilder.buildToolExecutions(records, classified, calls);
+        CallBuilder.buildToolExecutions(records, classified, calls, unboundResults);
 
     // 4. 合并诊断：输入诊断 + 未知事件产生的诊断
     List<Map<String, Object>> allDiagnostics = new ArrayList<>();

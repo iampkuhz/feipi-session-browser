@@ -1,0 +1,505 @@
+package com.feipi.session.browser.contracttest.web;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertAll;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.feipi.session.browser.application.imports.ImportedSessionUseCase;
+import com.feipi.session.browser.contracttest.support.ContractTestComposition;
+import com.feipi.session.browser.index.store.sqlite.connection.IndexConnection;
+import com.feipi.session.browser.index.store.sqlite.connection.PragmaConfig;
+import com.feipi.session.browser.index.store.sqlite.schema.SchemaVersion;
+import com.feipi.session.browser.scan.engine.FullScanEngine;
+import com.feipi.session.browser.scan.engine.ScanConfig;
+import com.feipi.session.browser.scan.engine.imports.IsolatedSessionImportService;
+import com.feipi.session.browser.source.codex.CodexSourceAdapter;
+import com.feipi.session.browser.testsupport.sqlite.SqliteTestHelper;
+import com.feipi.session.browser.web.WebCompositionRoot;
+import com.feipi.session.browser.web.WebConfig;
+import java.net.ProxySelector;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.sql.DriverManager;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.stream.StreamSupport;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+class CodexCall2OccurrenceContractTest {
+  private static final ObjectMapper JSON = new ObjectMapper();
+  private static final String SESSION_ID = "00000000-0000-4000-8000-000000000029";
+  private static final String SCANNED = "/api/sessions/codex/" + SESSION_ID;
+  private static final String VIEW = "?view=local_results";
+  private static final String SAME = "Synthetic equal output";
+  private static final String RUNNING = "Synthetic process still running";
+
+  @TempDir Path directory;
+
+  @Test
+  void earlyAndRepeatedResultsRoundTripThroughExactLaterRequests() throws Exception {
+    exercise(
+        declare("first", "first-declaration")
+            + declare("second", "second-declaration")
+            + result("first", "first-result", SAME)
+            + meter(11, 3)
+            + result("second", "running-result", RUNNING)
+            + meter(28, 7)
+            + result("second", "final-result", SAME)
+            + meter(51, 12)
+            + result("second", "tail-result", SAME)
+            + result("second", "empty-result", ""),
+        (http, uploaded, otherUpload) ->
+            assertAll(
+                () -> assertCallSequence(http, SCANNED),
+                () -> assertCallSequence(http, uploaded),
+                () -> assertOutsideScopeRejected(http, SCANNED, uploaded),
+                () -> assertOutsideScopeRejected(http, uploaded, SCANNED),
+                () -> assertOutsideScopeRejected(http, uploaded, otherUpload)));
+  }
+
+  @Test
+  void repeatedRawDeclarationIdInTheSameScopeCannotSelectAnOwner() throws Exception {
+    exercise(
+        declare("duplicate", "candidate-one")
+            + declare("duplicate", "candidate-two")
+            + meter(11, 3)
+            + result("duplicate", "unresolved", SAME)
+            + meter(28, 7),
+        (http, uploaded, otherUpload) ->
+            assertAll(() -> assertAmbiguous(http, SCANNED), () -> assertAmbiguous(http, uploaded)));
+  }
+
+  @Test
+  void aResultCannotAttachToALaterDeclarationWithTheSameId() throws Exception {
+    exercise(
+        result("later", "unresolved", SAME) + declare("later", "later-declaration") + meter(11, 3),
+        (http, uploaded, otherUpload) ->
+            assertAll(
+                () -> assertLaterDeclaration(http, SCANNED),
+                () -> assertLaterDeclaration(http, uploaded)));
+  }
+
+  @Test
+  void aLaterRepeatedDeclarationDoesNotEraseTheEarlierUniqueCustomOutput() throws Exception {
+    exercise(
+        """
+        {"type":"response_item","payload":{"type":"custom_tool_call","call_id":"reuse","name":"Read","input":"Synthetic input"}}
+        """
+            + meter(11, 3)
+            + """
+              {"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"reuse","output":"Synthetic equal output"}}
+              """
+            + meter(28, 7)
+            + declare("reuse", "later-declaration")
+            + meter(51, 12),
+        (http, uploaded, otherUpload) ->
+            assertAll(
+                () -> assertUniqueEarlierResult(http, SCANNED),
+                () -> assertUniqueEarlierResult(http, uploaded)));
+  }
+
+  @Test
+  void anOutputFieldThatIsAbsentIsNotAnEmptyResult() throws Exception {
+    exercise(
+        declare("empty", "empty-declaration")
+            + declare("missing", "missing-declaration")
+            + meter(11, 3)
+            + result("empty", "empty-result", "")
+            + """
+              {"type":"response_item","payload":{"type":"function_call_output","call_id":"missing"}}
+              {"type":"response_item","payload":{"type":"function_call_output","call_id":"missing","output":null}}
+              {"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"tool_result","tool_use_id":"missing","text":"Synthetic non-Codex block"}]}}
+              """,
+        (http, uploaded, otherUpload) ->
+            assertAll(
+                () -> assertEmptyAndMissing(http, SCANNED),
+                () -> assertEmptyAndMissing(http, uploaded)));
+  }
+
+  private static void assertCallSequence(Loopback http, String base) throws Exception {
+    var rounds = rounds(http, base);
+    var calls = roundItems(rounds, "calls");
+    assertThat(calls).as(base).hasSize(3);
+    assertThat(calls)
+        .extracting(call -> call.path("callId").asText())
+        .doesNotHaveDuplicates()
+        .doesNotContain("");
+    assertThat(calls).extracting(call -> call.path("scope").asText()).containsOnly("main");
+    assertThat(calls)
+        .extracting(call -> call.at("/usage/fresh").asLong())
+        .containsExactly(11L, 17L, 23L);
+    assertThat(calls)
+        .extracting(call -> call.at("/usage/output").asLong())
+        .containsExactly(3L, 4L, 5L);
+    assertThat(calls)
+        .extracting(call -> call.at("/usage/total").asLong())
+        .containsExactly(14L, 21L, 28L);
+    assertThat(calls)
+        .extracting(call -> call.at("/usage/provenance/freshInput").asText())
+        .containsOnly("provider_reported");
+    assertThat(http.get(base + "/metrics").at("/tokens/total").asLong()).isEqualTo(63);
+
+    String a = calls.get(0).path("callId").asText();
+    String b = calls.get(1).path("callId").asText();
+    String c = calls.get(2).path("callId").asText();
+    assertThat(calls.get(0).path("responseToolCallIds"))
+        .extracting(JsonNode::asText)
+        .containsExactlyInAnyOrder("first", "second");
+    assertThat(calls.get(1).path("responseToolCallIds")).isEmpty();
+    assertThat(calls.get(2).path("responseToolCallIds")).isEmpty();
+    var tools = roundItems(rounds, "tools");
+    assertThat(tools)
+        .extracting(tool -> tool.path("toolCallId").asText())
+        .containsExactlyInAnyOrder("first", "second");
+    assertThat(tools).extracting(tool -> tool.path("declaredByCallId").asText()).containsOnly(a);
+    assertThat(http.get(request(base, a) + VIEW).at("/localResults/items")).isEmpty();
+
+    String first = tool(base, "first");
+    JsonNode firstOccurrences = http.get(first + VIEW).at("/localResults/items");
+    String second = tool(base, "second");
+    JsonNode secondOccurrences = http.get(second + VIEW).at("/localResults/items");
+    assertThat(firstOccurrences)
+        .extracting(item -> item.at("/content/text").asText())
+        .containsExactly(SAME);
+    assertThat(secondOccurrences)
+        .extracting(item -> item.at("/content/text").asText())
+        .containsExactly(RUNNING, SAME, SAME, "");
+    assertThat(secondOccurrences)
+        .extracting(item -> item.path("occurrence").asText())
+        .doesNotHaveDuplicates()
+        .doesNotContain("");
+    assertThat(secondOccurrences)
+        .extracting(item -> item.path("position").asLong())
+        .isSorted()
+        .doesNotHaveDuplicates();
+    assertThat(http.get(request(base, b) + VIEW).at("/localResults/items"))
+        .extracting(item -> item.path("toolId").asText())
+        .containsExactly("first", "second");
+    assertThat(http.get(request(base, c) + VIEW).at("/localResults/items"))
+        .extracting(item -> item.path("toolId").asText())
+        .containsExactly("second");
+    assertAll(
+        () -> assertExactLink(http, base, first, firstOccurrences.get(0), b, 2),
+        () -> assertExactLink(http, base, second, secondOccurrences.get(0), b, 2),
+        () -> assertExactLink(http, base, second, secondOccurrences.get(1), c, 3),
+        () -> assertKnownNoRequest(http, second, secondOccurrences.get(2)),
+        () -> assertKnownNoRequest(http, second, secondOccurrences.get(3)));
+  }
+
+  private static void assertExactLink(
+      Loopback http, String base, String tool, JsonNode occurrence, String callId, int index)
+      throws Exception {
+    assertThat(occurrence.path("identity").asText()).as(tool).isEqualTo("confirmed");
+    JsonNode relations = http.get(relation(tool, occurrence)).path("relations");
+    assertThat(relations.path("coverage").asText()).isEqualTo("complete");
+    assertThat(relations.path("targets")).as(tool).hasSize(1);
+    JsonNode target = relations.at("/targets/0");
+    String request = request(base, callId);
+    assertThat(target.path("callId").asText()).isEqualTo(callId);
+    assertThat(target.path("requestPayloadId").asText()).isEqualTo("main:req:" + callId);
+    assertThat(target.path("scope").asText()).isEqualTo("main");
+    assertThat(target.path("recordIndex").asInt()).isEqualTo(index);
+    assertThat(URI.create(target.path("attributionPath").asText()).getPath())
+        .isEqualTo("/attribution/call/" + callId + "/request");
+    String apiUrl = target.path("apiUrl").asText();
+    assertThat(URI.create(apiUrl).getPath()).isEqualTo(request);
+    String referenceId = target.path("referenceId").asText();
+    assertThat(referenceId).isNotBlank();
+
+    String targetHandle = target.path("target").asText();
+    assertThat(targetHandle).isNotBlank();
+    JsonNode exact = http.get(apiUrl + VIEW + "&target=" + targetHandle);
+    assertThat(exact.at("/payload/payloadId").asText()).isEqualTo("main:req:" + callId);
+    assertThat(exact.at("/localResults/targetReferenceId").asText()).isEqualTo(referenceId);
+    JsonNode reference = reference(http.get(request + VIEW), referenceId);
+    assertThat(reference(exact, referenceId)).isEqualTo(reference);
+    assertThat(reference.path("content")).isEqualTo(occurrence.path("content"));
+    assertThat(reference.path("identity").asText()).isEqualTo("confirmed");
+    assertThat(reference.path("occurrence").asText()).isNotBlank();
+    assertThat(http.get(relation(request, reference)).at("/relations/targets"))
+        .hasSize(1)
+        .containsExactly(target);
+
+    String response = base + "/payload/main:resp:" + callId;
+    http.reject(response + VIEW + "&target=" + targetHandle);
+    http.reject(response + VIEW + "&occurrence=" + reference.path("occurrence").asText());
+    http.reject(base + "/payload/sa:req:" + callId + VIEW + "&target=" + targetHandle);
+    http.reject(tool + VIEW + "&target=" + targetHandle);
+    http.reject(request + VIEW + "&occurrence=" + occurrence.path("occurrence").asText());
+  }
+
+  private static JsonNode reference(JsonNode page, String referenceId) {
+    var references =
+        StreamSupport.stream(page.at("/localResults/items").spliterator(), false)
+            .filter(item -> item.path("referenceId").asText().equals(referenceId))
+            .toList();
+    assertThat(references).as("exact reference %s", referenceId).hasSize(1);
+    return references.getFirst();
+  }
+
+  private static void assertKnownNoRequest(Loopback http, String tool, JsonNode item)
+      throws Exception {
+    assertThat(item.at("/content/state").asText()).isEqualTo("available");
+    JsonNode relations = http.get(relation(tool, item)).path("relations");
+    assertThat(relations.path("targets")).isEmpty();
+    assertThat(relations.path("coverage").asText()).isEqualTo("complete");
+    assertThat(relations.path("identity").asText()).isEqualTo("confirmed");
+  }
+
+  private static void assertOutsideScopeRejected(Loopback http, String from, String other)
+      throws Exception {
+    var running = http.get(tool(from, "second") + VIEW).at("/localResults/items/0");
+    http.reject(relation(tool(other, "second"), running));
+    var target = http.get(relation(tool(from, "second"), running)).at("/relations/targets/0");
+    assertThat(target.path("target").asText()).isNotBlank();
+    String otherRequest = target.path("apiUrl").asText().replace(from + "/", other + "/");
+    http.reject(otherRequest + VIEW + "&target=" + target.path("target").asText());
+  }
+
+  private static void assertAmbiguous(Loopback http, String base) throws Exception {
+    var rounds = rounds(http, base);
+    var calls = roundItems(rounds, "calls");
+    assertThat(calls).as(base).hasSize(2);
+    String first = calls.get(0).path("callId").asText();
+    String second = calls.get(1).path("callId").asText();
+    var tools = roundItems(rounds, "tools");
+    assertThat(tools).hasSize(2);
+    assertThat(tools)
+        .extracting(tool -> tool.path("declaredByCallId").asText())
+        .containsOnly(first);
+    assertAll(
+        () -> assertThat(calls.get(1).path("requestToolResultIds")).as(base).isEmpty(),
+        () ->
+            assertThat(http.get(request(base, second) + VIEW).at("/localResults/items"))
+                .as(base)
+                .allSatisfy(
+                    item -> {
+                      assertThat(item.path("occurrence").asText()).isEmpty();
+                      assertThat(item.path("identity").asText()).isNotEqualTo("confirmed");
+                    }),
+        () -> {
+          for (var execution : tools) {
+            String payload = tool(base, execution.path("toolCallId").asText());
+            assertThat(execution.path("resultObserved").asBoolean()).as(payload).isFalse();
+            assertThat(http.get(payload + VIEW).at("/localResults/items")).as(payload).isEmpty();
+          }
+        },
+        () -> assertUnboundResult(http, base, "duplicate"));
+  }
+
+  private static void assertUniqueEarlierResult(Loopback http, String base) throws Exception {
+    var rounds = rounds(http, base);
+    var calls = roundItems(rounds, "calls");
+    assertThat(calls).hasSize(3);
+    var tools = roundItems(rounds, "tools");
+    assertThat(tools).hasSize(2);
+    assertThat(tools)
+        .extracting(item -> item.path("resultObserved").asBoolean())
+        .containsExactly(true, false);
+    String earlier = tool(base, tools.getFirst().path("toolCallId").asText());
+    var items = http.get(earlier + VIEW).at("/localResults/items");
+    assertThat(items).hasSize(1);
+    assertThat(items.get(0).at("/content/text").asText()).isEqualTo(SAME);
+    assertExactLink(http, base, earlier, items.get(0), calls.get(1).path("callId").asText(), 2);
+  }
+
+  private static void assertLaterDeclaration(Loopback http, String base) throws Exception {
+    var tools = roundItems(rounds(http, base), "tools");
+    assertThat(tools).hasSize(1);
+    var execution = tools.getFirst();
+    assertThat(execution.path("resultObserved").asBoolean()).isFalse();
+    assertThat(
+            http.get(tool(base, execution.path("toolCallId").asText()) + VIEW)
+                .at("/localResults/items"))
+        .isEmpty();
+    assertUnboundResult(http, base, "later");
+  }
+
+  private static void assertUnboundResult(Loopback http, String base, String rawId)
+      throws Exception {
+    String payload = tool(base, rawId);
+    var items = http.get(payload + VIEW).at("/localResults/items");
+    assertThat(items).as(payload).hasSize(1);
+    JsonNode item = items.get(0);
+    assertThat(item.at("/content/state").asText()).isEqualTo("available");
+    assertThat(item.at("/content/text").asText()).isEqualTo(SAME);
+    assertThat(item.path("identity").asText()).isEqualTo("unconfirmed");
+    JsonNode relations = http.get(relation(payload, item)).path("relations");
+    assertThat(relations.path("coverage").asText()).isEqualTo("unknown");
+    assertThat(relations.path("targets")).isEmpty();
+  }
+
+  private static void assertEmptyAndMissing(Loopback http, String base) throws Exception {
+    String empty = tool(base, "empty");
+    String missing = tool(base, "missing");
+    JsonNode emptyResult = http.get(empty + VIEW);
+    JsonNode missingResult = http.get(missing + VIEW);
+    assertAll(
+        () -> {
+          assertThat(http.get(empty).path("status").asText()).as(empty).isEqualTo("available");
+          assertThat(emptyResult.at("/localResults/items")).as(empty).hasSize(1);
+          JsonNode item = emptyResult.at("/localResults/items/0");
+          assertThat(item.at("/content/text").asText()).isEmpty();
+          assertKnownNoRequest(http, empty, item);
+        },
+        () -> {
+          assertThat(http.get(missing).path("status").asText()).as(missing).isEqualTo("missing");
+          assertThat(missingResult.at("/payload/status").asText()).as(missing).isEqualTo("missing");
+          assertThat(missingResult.at("/localResults/items")).as(missing).isEmpty();
+        });
+  }
+
+  private static List<JsonNode> rounds(Loopback http, String base) throws Exception {
+    var rounds = new ArrayList<JsonNode>();
+    for (var item : http.get(base + "/rounds").path("rounds")) {
+      rounds.add(http.get(base + "/round/" + item.path("roundIndex").asInt()).path("round"));
+    }
+    return rounds;
+  }
+
+  private static List<JsonNode> roundItems(List<JsonNode> rounds, String field) {
+    return rounds.stream()
+        .flatMap(round -> StreamSupport.stream(round.path(field).spliterator(), false))
+        .toList();
+  }
+
+  private static String tool(String base, String id) {
+    return base + "/payload/tool:result:" + id;
+  }
+
+  private static String request(String base, String id) {
+    return base + "/payload/main:req:" + id;
+  }
+
+  private static String relation(String payload, JsonNode occurrence) {
+    return payload + VIEW + "&occurrence=" + occurrence.path("occurrence").asText();
+  }
+
+  private static String declare(String tool, String id) {
+    return """
+        {"type":"response_item","payload":{"type":"function_call","call_id":"%s","id":"%s","name":"Read","arguments":"{}"}}
+        """
+        .formatted(tool, id);
+  }
+
+  private static String result(String tool, String id, String text) {
+    return """
+        {"type":"response_item","payload":{"type":"function_call_output","call_id":"%s","id":"%s","output":"%s"}}
+        """
+        .formatted(tool, id, text);
+  }
+
+  private static String meter(int input, int output) {
+    return """
+        {"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":%d,"output_tokens":%d,"total_tokens":%d}}}}
+        """
+        .formatted(input, output, input + output);
+  }
+
+  private void exercise(String events, Contract assertions) throws Exception {
+    Path root = directory.resolve("source");
+    Path transcript =
+        root.resolve("sessions/2026/12/01/rollout-2026-12-01T10-00-00-" + SESSION_ID + ".jsonl");
+    Files.createDirectories(transcript.getParent());
+    Files.writeString(
+        root.resolve("session_index.jsonl"),
+        "{\"id\":\"" + SESSION_ID + "\",\"thread_name\":\"Synthetic CALL-2\"}\n");
+    Files.writeString(
+        transcript,
+        """
+        {"type":"session_meta","timestamp":"2026-12-01T10:00:00Z","payload":{"id":"%s","cwd":"/synthetic"}}
+        {"type":"turn_context","payload":{"model":"synthetic-model"}}
+        {"type":"response_item","payload":{"type":"message","role":"user","content":"Synthetic CALL-2 input"}}
+        """
+                .formatted(SESSION_ID)
+            + events);
+    var adapter = new CodexSourceAdapter();
+    String jdbc = "jdbc:sqlite:" + directory.resolve("index.db");
+    try (var writer = DriverManager.getConnection(jdbc)) {
+      SqliteTestHelper.configureConnection(writer);
+      var scan =
+          new FullScanEngine()
+              .scan(
+                  SqliteTestHelper.createIndexWriter(writer),
+                  ScanConfig.defaults(
+                      List.of(new ScanConfig.SourceEntry(adapter, root)),
+                      directory.resolve("artifacts")));
+      assertThat(scan.errorCount()).as("scan: %s", scan.issues()).isZero();
+      assertThat(scan.successCount()).isEqualTo(1);
+    }
+    try (var index =
+            IndexConnection.create(DriverManager.getConnection(jdbc), PragmaConfig.DEFAULTS, jdbc);
+        var imports = new IsolatedSessionImportService(ignored -> adapter);
+        var client = HttpClient.newBuilder().proxy(ProxySelector.of(null)).build()) {
+      var app =
+          new WebCompositionRoot(
+                  ContractTestComposition.queryRoot(index, new SchemaVersion(1)),
+                  WebConfig.defaults(),
+                  new ImportedSessionUseCase(imports))
+              .app();
+      try {
+        app.start("127.0.0.1", 0);
+        var http = new Loopback(client, "http://127.0.0.1:" + app.port());
+        String source = Files.readString(transcript);
+        String uploaded = http.upload(source);
+        String otherUpload = http.upload(source);
+        assertThat(otherUpload).isNotEqualTo(uploaded);
+        assertions.check(http, uploaded, otherUpload);
+      } finally {
+        app.stop();
+      }
+    }
+  }
+
+  @FunctionalInterface
+  private interface Contract {
+    void check(Loopback http, String imported, String otherImport) throws Exception;
+  }
+
+  private record Loopback(HttpClient client, String origin) {
+    JsonNode get(String path) throws Exception {
+      return send(HttpRequest.newBuilder(uri(path)).build(), 200);
+    }
+
+    void reject(String path) throws Exception {
+      assertThat(send(HttpRequest.newBuilder(uri(path)).build(), 400).path("error").asText())
+          .isEqualTo("bad_request");
+    }
+
+    String upload(String source) throws Exception {
+      var body =
+          "--synthetic-boundary\r\nContent-Disposition: form-data; name=\"source\"\r\n\r\ncodex\r\n"
+              + "--synthetic-boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"synthetic.jsonl\"\r\n"
+              + "Content-Type: application/jsonl\r\n\r\n"
+              + source
+              + "\r\n--synthetic-boundary--\r\n";
+      var request =
+          HttpRequest.newBuilder(uri("/api/imports"))
+              .header("Origin", origin)
+              .header("Content-Type", "multipart/form-data; boundary=synthetic-boundary")
+              .POST(HttpRequest.BodyPublishers.ofString(body))
+              .build();
+      String id = send(request, 201).path("import_id").asText();
+      assertThat(id).isNotBlank();
+      return "/api/imports/" + id;
+    }
+
+    private URI uri(String path) {
+      return URI.create(origin + path);
+    }
+
+    private JsonNode send(HttpRequest request, int expected) throws Exception {
+      var response = client.send(request, HttpResponse.BodyHandlers.ofString());
+      assertThat(response.statusCode())
+          .as("%s %s: %s", request.method(), request.uri().getPath(), response.body())
+          .isEqualTo(expected);
+      return JSON.readTree(response.body());
+    }
+  }
+}

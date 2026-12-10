@@ -6,6 +6,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Function;
 
 /** 按流顺序与作用域分配增量内容，不复制完整历史或回填未来输入。 */
@@ -19,8 +20,16 @@ final class CallSourceUnitBuilder {
 
   static Assigned buildAssigned(
       List<? extends SourceRecord> records, Function<SourceRecord, String> scopeKey) {
+    return buildAssigned(records, scopeKey, Set.of());
+  }
+
+  static Assigned buildAssigned(
+      List<? extends SourceRecord> records,
+      Function<SourceRecord, String> scopeKey,
+      Set<Long> unboundResults) {
     var frameIds = CallBuilder.sourceFrameIds(records);
-    var consumers = CallBuilder.mapToolResultOccurrences(records, frameIds, scopeKey);
+    var consumers =
+        CallBuilder.mapToolResultOccurrences(records, frameIds, scopeKey, unboundResults);
     int frameIndex = 0;
     var resultTargets = new java.util.IdentityHashMap<Map<String, Object>, String>();
     var occurrences = new java.util.IdentityHashMap<Map<String, Object>, Occurrence>();

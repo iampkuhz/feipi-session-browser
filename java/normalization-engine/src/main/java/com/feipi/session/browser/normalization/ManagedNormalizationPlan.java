@@ -42,6 +42,7 @@ final class ManagedNormalizationPlan {
   final List<Long> observedInputs = new ArrayList<>();
   final List<UnitRef> independentInputs = new ArrayList<>();
   final List<Long> resultOrdinals = new ArrayList<>();
+  private Set<Long> unboundResults = Set.of();
   List<NormalizedSourceFile> sourceFiles;
   Map<String, SourceUnitCatalogEntry> catalog;
   List<NormalizedDiagnostic> diagnostics;
@@ -99,7 +100,7 @@ final class ManagedNormalizationPlan {
   private long codexTools;
 
   private void scan(List<SourceDiagnostic> inputDiagnostics) throws IOException {
-    var identities = new ToolIdentityPlan(sourceFiles);
+    var identities = new ToolIdentityPlan(sourceFiles, true);
     Map<Long, SourceToolObservation> pendingObservations = new LinkedHashMap<>();
     Map<Long, List<com.feipi.session.browser.domain.source.SourceCollaborationEvidence>>
         pendingCollaboration = new LinkedHashMap<>();
@@ -156,6 +157,7 @@ final class ManagedNormalizationPlan {
       }
     }
     identities.finish();
+    unboundResults = identities.unboundResults();
     pendingObservations.forEach(
         (ordinal, value) ->
             identities
@@ -229,7 +231,9 @@ final class ManagedNormalizationPlan {
     }
     errors.clear();
     for (Fact fact : facts) {
-      if ("tool_result".equals(fact.type()) && fact.hasError())
+      if ("tool_result".equals(fact.type())
+          && fact.hasError()
+          && !unboundResults.contains(fact.ordinal()))
         fact.toolUseId().ifPresent(id -> errors.put(id, fact.ordinal()));
     }
     var all = new ArrayList<Map<String, Object>>();
@@ -308,7 +312,9 @@ final class ManagedNormalizationPlan {
         next.put(fact.scope(), position + 1);
         latest.put(fact.scope(), frame);
         for (ToolIdentity tool : fact.tools()) declarations.put(tool.id(), frame.id);
-      } else if ("tool_result".equals(fact.type()) && position < scopeFrames.size()) {
+      } else if ("tool_result".equals(fact.type())
+          && position < scopeFrames.size()
+          && !unboundResults.contains(fact.ordinal())) {
         fact.toolUseId()
             .ifPresent(
                 id -> {
@@ -334,7 +340,7 @@ final class ManagedNormalizationPlan {
     }
     var conflicts = new HashSet<String>();
     for (Fact fact : facts) {
-      if ("tool_result".equals(fact.type()))
+      if ("tool_result".equals(fact.type()) && !unboundResults.contains(fact.ordinal()))
         fact.toolUseId()
             .ifPresent(
                 id ->

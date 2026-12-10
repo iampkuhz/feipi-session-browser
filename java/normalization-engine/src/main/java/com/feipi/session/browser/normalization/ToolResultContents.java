@@ -19,6 +19,11 @@ final class ToolResultContents {
     return "tool_result".equals(record.eventType()) && record.toolUseId().isPresent();
   }
 
+  static boolean isCodexOutput(SourceRecord record) {
+    String type = record.turnId().orElse("");
+    return "function_call_output".equals(type) || "custom_tool_call_output".equals(type);
+  }
+
   static String sourceUnitKey(SourceRecord record, long ordinal) {
     return "tool-result:" + ordinal + ":" + record.locator();
   }
