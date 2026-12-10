@@ -2,6 +2,7 @@ package com.feipi.session.browser.source.codex;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.feipi.session.browser.domain.source.CodexToolOutputPresence;
 import com.feipi.session.browser.domain.source.SourceCallEvidence;
 import com.feipi.session.browser.domain.source.SourceReadingEvidence;
 import com.feipi.session.browser.domain.source.SourceRecord;
@@ -2256,7 +2257,23 @@ public final class CodexSourceAdapter implements SourceAdapter {
     if ("function_call_output".equals(payloadType)
         || "custom_tool_call_output".equals(payloadType)) {
       if (!payload.hasNonNull("output")) {
-        return basicRecord(recordLocator, eventIndex, "tool_result_without_output", timestamp);
+        var id = payload.path("call_id");
+        return new SourceRecord(
+            recordLocator,
+            eventIndex,
+            CodexToolOutputPresence.EVENT_TYPE,
+            Optional.empty(),
+            Optional.empty(),
+            optionalText(timestamp),
+            Optional.of(
+                payload.has("output")
+                    ? CodexToolOutputPresence.EXPLICIT_NULL
+                    : CodexToolOutputPresence.OMITTED),
+            SourceRecordUsage.empty(),
+            List.of(),
+            id.isTextual() ? optionalText(id.textValue()) : Optional.empty(),
+            Optional.empty(),
+            Optional.empty());
       }
       return new SourceRecord(
               recordLocator,

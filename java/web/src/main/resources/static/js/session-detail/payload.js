@@ -555,7 +555,8 @@
         section.append(unitemized);
       } else if (!request) {
         confirmedBlank = page.coverage === 'complete' && explicitlyBlankPayload(payload);
-        var notice = confirmedBlank ? '已记录空结果（不是缺失）。' : '工具结果正文未记录。';
+        var notice = confirmedBlank ? '已记录空结果（不是缺失）。'
+          : missingToolOutputLabel(payload.outputPresence, '工具结果正文未记录。');
         section.append(makeEl('p', 'sd-payload-empty', notice));
       }
     }
@@ -908,7 +909,8 @@
         if (tool.preview) result.dataset.toolInputPreview = tool.preview;
         actions.append(result);
       } else {
-        actions.append(makeEl('span', 'sd-reading-usage-note', ownershipUnverified ? '结果归属未确认' : '结果未记录'));
+        actions.append(makeEl('span', 'sd-reading-usage-note', missingToolOutputLabel(tool.outputPresence,
+          ownershipUnverified ? '结果归属未确认' : '结果未记录')));
       }
       if (block) block.append(actions);
       else {
@@ -1638,6 +1640,7 @@
       var empty = title === 'Result' && explicitlyBlankPayload(payload) ? '已记录空结果（不是缺失）。'
         : payload.unconfirmedContext ? "未确认可单列的正文，请查看原始记录。"
         : title === "Request" && raw ? "未单列输入正文；仍有本地记录，请展开“原始记录”查证。" : title + " 正文未记录";
+      if (title === 'Result') empty = missingToolOutputLabel(payload.outputPresence, empty);
       current.append(makeEl("p", "sd-payload-empty", empty));
     }
     if (title === 'Result') main.append(current);

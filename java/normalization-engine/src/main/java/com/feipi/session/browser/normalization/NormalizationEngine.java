@@ -11,6 +11,7 @@ import com.feipi.session.browser.domain.normalized.NormalizedToolExecution;
 import com.feipi.session.browser.domain.normalized.SessionTiming;
 import com.feipi.session.browser.domain.normalized.SourceUnitCatalogEntry;
 import com.feipi.session.browser.domain.normalized.SourceUnitDirection;
+import com.feipi.session.browser.domain.source.CodexToolOutputPresence;
 import com.feipi.session.browser.domain.source.SourceRecord;
 import com.feipi.session.browser.domain.source.SourceRecordUsage;
 import com.feipi.session.browser.source.spi.SourceDiagnostic;
@@ -175,13 +176,17 @@ public final class NormalizationEngine {
             classified,
             calls,
             toolExecutions);
+    var outputPresence = identities.outputPresence();
+    if (!unknownDiagnostics.isEmpty() || !outputPresence.isEmpty())
+      session = new LinkedHashMap<>(session);
+    if (!outputPresence.isEmpty())
+      session.put(CodexToolOutputPresence.METADATA_KEY, outputPresence);
 
     if (!unknownDiagnostics.isEmpty()) {
       long occurrences =
           unknownDiagnostics.stream()
               .mapToLong(diagnostic -> ((Number) diagnostic.get("occurrenceCount")).longValue())
               .sum();
-      session = new LinkedHashMap<>(session);
       session.put(
           "unknownEventDiagnosticCoverage",
           Map.of(

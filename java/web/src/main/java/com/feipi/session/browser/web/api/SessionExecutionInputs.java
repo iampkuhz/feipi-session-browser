@@ -595,7 +595,8 @@ final class SessionExecutionInputs {
         preview,
         tool.executionKind(),
         tool.resultObserved(),
-        tool.observation());
+        tool.observation(),
+        tool.outputPresence());
   }
 
   /**

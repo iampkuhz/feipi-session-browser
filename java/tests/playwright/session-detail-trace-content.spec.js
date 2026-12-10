@@ -13,6 +13,43 @@ const INPUTS = {
 const RESPONSE = '可见 assistant 文本\nRead tool-a\n' + INPUTS['tool-a'] + '\nBash tool-b\n' + INPUTS['tool-b'];
 const REQUEST = '合成 user 输入\ntool_result previous-tool: synthetic previous result';
 
+test('real Claude import opens a response for reported output even when its body was not recorded', async ({ page, request, baseURL }) => {
+  const headers = { Origin: new URL(baseURL).origin };
+  for (const output of [100, 0, undefined]) {
+    const records = [
+      { type: 'user', message: { role: 'user', content: '合成提问' } },
+      { type: 'assistant', message: { role: 'assistant', model: 'synthetic-claude', content: [],
+        usage: { input_tokens: 900, output_tokens: output } } },
+    ];
+    const upload = await request.post('/api/imports', { headers, multipart: {
+      source: 'claude_code', file: { name: 'synthetic-claude-usage.jsonl', mimeType: 'application/x-ndjson',
+        buffer: Buffer.from(records.map(JSON.stringify).join('\n') + '\n') },
+    } });
+    expect(upload.status()).toBe(201);
+    const { import_id: importId, detail_url: detail } = await upload.json();
+    try {
+      await page.goto(detail);
+      const row = page.locator('[data-trace-round-row]').first();
+      await expect(row).toBeVisible();
+      const response = row.getByRole('button', { name: 'Response', exact: true });
+      if (output === undefined) {
+        await expect(row).toContainText('输出未记录');
+        await expect(response).toHaveCount(0);
+      } else {
+        await expect(response).toBeVisible();
+        await response.press('Enter');
+        const modal = page.getByRole('dialog');
+        await expect(modal).toContainText(`来源报告 ${output} tokens`);
+        await expect(modal).toContainText('Response 正文未记录');
+        await page.keyboard.press('Escape');
+        await expect(response).toBeFocused();
+      }
+    } finally {
+      expect((await request.delete(`/api/imports/${importId}`, { headers })).status()).toBe(204);
+    }
+  }
+});
+
 test('first question and identity-bound originals are lazy in the sole execution view', async ({ page }) => {
   const bodyRequests = [];
   const indexRequests = [];

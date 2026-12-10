@@ -6,3 +6,9 @@
     return String(value || "").replace(/["\\]/g, "\\$&");
   }
 
+  function missingToolOutputLabel(presence, fallback) {
+    if (presence === 'explicit_null') return '源记录的 output 为 null';
+    if (presence === 'omitted') return '源记录未提供 output 字段';
+    return fallback;
+  }
+
