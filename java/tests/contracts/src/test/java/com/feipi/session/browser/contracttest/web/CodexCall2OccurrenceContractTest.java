@@ -307,6 +307,63 @@ class CodexCall2OccurrenceContractTest {
         });
   }
 
+  @Test
+  void evidenceLedgerMarksOnlyIncompleteSourcesAtCallAndPageLimits() throws Exception {
+    var events = new StringBuilder();
+    var counts = List.of(100, 100, 100, 100, 100, 12, 1, 101);
+    for (int group = 0; group < counts.size(); group++) {
+      for (int tool = 0; tool < counts.get(group); tool++) {
+        String id = "bulk-" + group + "-" + tool;
+        events.append(declare(id, id + "-declaration"));
+      }
+      events.append(
+          """
+          {"type":"token_usage_record","response_id":"resp_synthetic_bulk_%d","payload":{"usage":{"input_tokens":20,"output_tokens":5,"total_tokens":25}}}
+          """
+              .formatted(group));
+    }
+    exercise(
+        events.toString(),
+        (http, uploaded, other) -> {
+          for (String base : List.of(SCANNED, uploaded)) {
+            var tools = roundItems(rounds(http, base), "tools");
+            assertThat(tools)
+                .filteredOn(tool -> tool.path("toolCallId").asText().startsWith("bulk-0-"))
+                .hasSize(100);
+            assertThat(tools)
+                .filteredOn(tool -> tool.path("toolCallId").asText().startsWith("bulk-7-"))
+                .hasSize(101);
+
+            assertSourceWindow(http, base, 1, 2, 100, false);
+            assertSourceWindow(http, base, 1, 7, 512, false);
+            var overflow = assertSourceWindow(http, base, 1, 8, 512, true);
+            assertThat(overflow.at("/records/6/activitySources")).hasSize(1);
+            assertSourceWindow(http, base, 7, 8, 1, false);
+            assertSourceWindow(http, base, 7, 9, 101, true);
+            var limited = assertSourceWindow(http, base, 8, 9, 100, true);
+            assertThat(limited.at("/records/0/activitySources")).hasSize(100);
+            var expected = limited.at("/records/0/activitySources/99");
+            assertThat(expected.path("toolId").asText()).isEqualTo("bulk-7-99");
+            String source = limited.at("/sourceLinks/99/sourcePath").asText();
+            assertThat(http.get(source).path("source")).isEqualTo(expected);
+            assertThat(http.request(source.replace(base, other), 400).path("error").asText())
+                .isEqualTo("invalid_evidence_window");
+          }
+        });
+  }
+
+  private static JsonNode assertSourceWindow(
+      Loopback http, String base, int from, int to, int links, boolean limited) throws Exception {
+    var ledger = http.get(base + "/evidence/ledger?fromCall=" + from + "&toCall=" + to);
+    assertThat(ledger.path("records")).hasSize(to - from);
+    assertThat(ledger.path("sourceLinks")).hasSize(links);
+    assertThat(ledger.path("sourceLinksLimited").isBoolean()).isTrue();
+    assertThat(ledger.path("sourceLinksLimited").asBoolean())
+        .as("%s [%d,%d), %d links", base, from, to, links)
+        .isEqualTo(limited);
+    return ledger;
+  }
+
   private static String skill(String path) throws Exception {
     return nativeMessage(
         "developer",

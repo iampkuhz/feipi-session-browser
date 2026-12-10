@@ -56,8 +56,17 @@ public final class SessionEvidenceLedger {
       List<Record> records,
       String estimateBasis) {}
 
+  /**
+   * 账本及来源投影的完整性；来源截断不影响账本统计。
+   *
+   * @param view 选定范围的账本
+   * @param activitySourcesLimited 至少一个已纳入账本的调用未能返回完整来源
+   */
+  public record ReadResult(View view, boolean activitySourcesLimited) {}
+
   /** 从同一冻结内容、最多一百个调用位置构建账本。 */
-  public static View read(NormalizedSessionContent content, int from, int to) throws IOException {
+  public static ReadResult read(NormalizedSessionContent content, int from, int to)
+      throws IOException {
     if (from < 1 || to <= from || to - from > 100)
       throw new IllegalArgumentException("invalid ledger window");
     var agent = content.header().agent();
@@ -65,6 +74,7 @@ public final class SessionEvidenceLedger {
     var scopes = new TreeSet<String>();
     Set<List<String>> responses = new HashSet<>();
     int logical = 0;
+    boolean activitySourcesLimited = false;
     try (var cursor = content.openCursor()) {
       while (cursor.hasNext()) {
         for (var call : cursor.next().calls()) {
@@ -77,6 +87,8 @@ public final class SessionEvidenceLedger {
           } else if (!responses.add(List.of(measured.ownerScope(), observed.get().identity()))) {
             continue;
           }
+          var activitySources = CallReadingEvidence.activitySources(agent, call);
+          activitySourcesLimited |= activitySources.limited();
           records.add(
               new Record(
                   call.callId(),
@@ -84,18 +96,20 @@ public final class SessionEvidenceLedger {
                   observed.isPresent() ? "confirmed_response" : "local_record",
                   measured,
                   CallReadingEvidence.resourceSignals(agent, call),
-                  CallReadingEvidence.activitySources(agent, call)));
+                  activitySources.items()));
         }
       }
     }
     var ledger = records.stream().map(Record::usage).toList();
-    return new View(
-        responses.isEmpty() ? null : responses.size(),
-        logical,
-        List.copyOf(scopes),
-        ExecutionTokenLedger.summarize(ledger, Direction.REQUEST, null),
-        ExecutionTokenLedger.summarize(ledger, Direction.RESPONSE, null),
-        List.copyOf(records),
-        "visible_inline_text_codepoints_div_4_ceiling");
+    return new ReadResult(
+        new View(
+            responses.isEmpty() ? null : responses.size(),
+            logical,
+            List.copyOf(scopes),
+            ExecutionTokenLedger.summarize(ledger, Direction.REQUEST, null),
+            ExecutionTokenLedger.summarize(ledger, Direction.RESPONSE, null),
+            List.copyOf(records),
+            "visible_inline_text_codepoints_div_4_ceiling"),
+        activitySourcesLimited);
   }
 }

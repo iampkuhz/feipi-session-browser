@@ -20,6 +20,8 @@ import java.util.regex.Pattern;
 public final class CallReadingEvidence {
   private static final String PREFIX = "codex_context_";
   private static final int MAX_REPLACEMENT_EXCERPTS = 8;
+  private static final int MAX_ACTIVITY_SOURCES = 100;
+  private static final int MAX_ACTIVITY_UNITS = 4096;
   private static final List<String> HISTORY_PARTS =
       List.of("instructions", "user", "assistant", "tool_input", "tool_result", "tool_definitions");
   private static final Pattern HOST_SKILLS =
@@ -88,14 +90,16 @@ public final class CallReadingEvidence {
   }
 
   /** 返回结构化来源位置，不把名称、路径、指令包装或参数提升成执行/依赖。 摘要只暴露不透明资源标识，原文沿既有载荷入口按权限回读。 */
-  public static List<ActivitySource> activitySources(NormalizedAgent agent, NormalizedCall call) {
+  public static ActivitySources activitySources(NormalizedAgent agent, NormalizedCall call) {
     var sources = new ArrayList<ActivitySource>();
     var declarations = Set.copyOf(call.response().toolCallIds());
     var units = call.sourceUnits();
     String scope = call.subagentId().map(id -> "subagent:" + id).orElse(call.scope().getValue());
     String prefix =
         call.scope() == com.feipi.session.browser.domain.enums.CallScope.SUBAGENT ? "sa:" : "main:";
-    for (int index = 0; index < Math.min(units.size(), 4096) && sources.size() < 100; index++) {
+    int scanSize = Math.min(units.size(), MAX_ACTIVITY_UNITS);
+    // 多确认一个符合条件的条目，恰好达到上限不等于截断。
+    for (int index = 0; index < scanSize && sources.size() <= MAX_ACTIVITY_SOURCES; index++) {
       var unit = units.get(index);
       if (!(unit.get("source_event_index") instanceof Integer event) || event < 0) continue;
       Object type = unit.get("type");
@@ -120,7 +124,9 @@ public final class CallReadingEvidence {
         addContextSources(sources, unit, scope, event, index, request);
       }
     }
-    return List.copyOf(sources);
+    boolean limited = sources.size() > MAX_ACTIVITY_SOURCES || scanSize < units.size();
+    return new ActivitySources(
+        List.copyOf(sources.subList(0, Math.min(sources.size(), MAX_ACTIVITY_SOURCES))), limited);
   }
 
   private static void addContextSources(
@@ -151,7 +157,7 @@ public final class CallReadingEvidence {
     switch (signal.get().observation()) {
       case "catalog_in_context" -> {
         var matches = REGISTRATION.matcher(text);
-        for (int item = 0; sources.size() < 100 && matches.find(); item++) {
+        for (int item = 0; sources.size() <= MAX_ACTIVITY_SOURCES && matches.find(); item++) {
           sources.add(
               new ActivitySource(
                   "skill",
@@ -213,6 +219,14 @@ public final class CallReadingEvidence {
       throw new IllegalStateException(impossible);
     }
   }
+
+  /**
+   * 单个调用的有界来源投影。
+   *
+   * @param items 保留原有顺序和位置的条目
+   * @param limited 有未返回的条目，或扫描预算外仍有单元而无法确认完整
+   */
+  public record ActivitySources(List<ActivitySource> items, boolean limited) {}
 
   /**
    * 调用拥有的可回读来源片段；资源身份不等同一次执行。

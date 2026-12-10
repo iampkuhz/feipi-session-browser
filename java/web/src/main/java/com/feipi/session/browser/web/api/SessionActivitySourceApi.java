@@ -36,7 +36,8 @@ final class SessionActivitySourceApi {
     this.generation = generation;
   }
 
-  LedgerPage links(SessionEvidenceLedger.View ledger) {
+  LedgerPage links(SessionEvidenceLedger.ReadResult result) {
+    var ledger = result.view();
     var rows = new ArrayList<SourceLink>();
     for (var call : ledger.records()) {
       for (var source : call.activitySources()) {
@@ -58,7 +59,7 @@ final class SessionActivitySourceApi {
                 base + "/evidence/ledger?source=" + ApiQueryParams.url(handle)));
       }
     }
-    return new LedgerPage(ledger, rows, false);
+    return new LedgerPage(ledger, rows, result.activitySourcesLimited());
   }
 
   SourceDetail source(String handle) throws IOException {
@@ -67,7 +68,8 @@ final class SessionActivitySourceApi {
     int index = Integer.parseInt(key.getFirst());
     int part = Integer.parseInt(key.get(2));
     int fragment = Integer.parseInt(key.get(3));
-    var values = SessionEvidenceLedger.read(content, index, Math.addExact(index, 1)).records();
+    var values =
+        SessionEvidenceLedger.read(content, index, Math.addExact(index, 1)).view().records();
     if (values.size() != 1 || !values.getFirst().callId().equals(key.get(1)))
       throw new IllegalArgumentException("source call no longer available");
     var call = values.getFirst();
@@ -158,7 +160,7 @@ final class SessionActivitySourceApi {
    *
    * @param ledger 已选调用与旧账本统计
    * @param sourceLinks 能回查的原生来源
-   * @param sourceLinksLimited 是否只提供部分导航
+   * @param sourceLinksLimited 单个调用的来源投影或整页导航未能返回全部来源
    */
   record LedgerPage(
       @JsonUnwrapped SessionEvidenceLedger.View ledger,
