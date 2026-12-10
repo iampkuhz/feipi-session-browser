@@ -124,6 +124,18 @@ final class ImportPayloadCatalog {
     }
   }
 
+  /** 只保留共享归一化为本次导入签发的任务时间证据。 */
+  static void addExecutionTime(
+      Map<String, SourceUnitCatalogEntry> catalog,
+      Map<String, SourceUnitCatalogEntry> normalized,
+      String logicalPath)
+      throws IOException {
+    for (var entry : normalized.values()) {
+      if ("execution_task_time".equals(entry.candidate()) && logicalPath.equals(entry.originPath()))
+        put(catalog, entry);
+    }
+  }
+
   static Map<String, SourceUnitCatalogEntry> read(Path file, String logicalPath)
       throws IOException {
     return read(file, logicalPath, false);

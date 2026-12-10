@@ -204,6 +204,10 @@ public final class NormalizationEngine {
         var entry = ToolResultContents.entry(record, i);
         sourceUnitCatalog.put(entry.unitKey(), entry);
       }
+      if (ExecutionTimeSource.supports(record)) {
+        var time = ExecutionTimeSource.entry(record, i);
+        sourceUnitCatalog.put(time.unitKey(), time);
+      }
     }
     for (var occurrence : independent) {
       var entry =

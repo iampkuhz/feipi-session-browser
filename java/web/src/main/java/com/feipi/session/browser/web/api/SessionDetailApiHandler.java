@@ -609,6 +609,23 @@ public final class SessionDetailApiHandler {
             null));
   }
 
+  /** 为当前明确选定的会话提供一个有界检索窗口。 */
+  public void handleEvidenceSearch(Context ctx) {
+    SessionEvidenceSearchApi.handle(ctx, () -> load(ctx));
+  }
+
+  /** 分开返回调用身份与双向计量。 */
+  public void handleEvidenceLedger(Context ctx) {
+    LoadedDetail loaded = load(ctx);
+    if (loaded != null) SessionExecutionEvidenceApi.ledger(ctx, loaded);
+  }
+
+  /** 只从冻结的原生时间证据生成任务窗口。 */
+  public void handleEvidenceTimeline(Context ctx) {
+    LoadedDetail loaded = load(ctx);
+    if (loaded != null) SessionExecutionEvidenceApi.timeline(ctx, loaded);
+  }
+
   private LoadedDetail load(Context ctx) {
     return detailLoader.apply(ctx);
   }

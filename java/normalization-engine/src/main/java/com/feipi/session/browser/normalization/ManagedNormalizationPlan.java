@@ -42,6 +42,7 @@ final class ManagedNormalizationPlan {
   final List<Long> observedInputs = new ArrayList<>();
   final List<UnitRef> independentInputs = new ArrayList<>();
   final List<Long> resultOrdinals = new ArrayList<>();
+  final List<Long> executionTimeOrdinals = new ArrayList<>();
   private Set<Long> unboundResults = Set.of();
   List<NormalizedSourceFile> sourceFiles;
   Map<String, SourceUnitCatalogEntry> catalog;
@@ -137,6 +138,7 @@ final class ManagedNormalizationPlan {
         facts.add(fact);
         if (ToolResultContents.isResult(record)) resultOrdinals.add(fact.ordinal());
         timing.accept(record);
+        if (ExecutionTimeSource.supports(record)) executionTimeOrdinals.add(fact.ordinal());
         observe(record);
         if ("assistant".equals(type)) {
           var subagent = CallBuilder.displaySubagentId(record);
@@ -569,6 +571,7 @@ final class ManagedNormalizationPlan {
                 (long) catalog.size()
                     + observedInputs.size()
                     + resultOrdinals.size()
+                    + executionTimeOrdinals.size()
                     + independentInputs.size(),
                 "sourceUnitSequenceEntries",
                 0L));

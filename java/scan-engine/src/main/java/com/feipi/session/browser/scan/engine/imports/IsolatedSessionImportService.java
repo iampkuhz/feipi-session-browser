@@ -203,6 +203,7 @@ public final class IsolatedSessionImportService implements SessionImportPort {
       boolean codex = source == NormalizedAgent.CODEX;
       var catalog = new LinkedHashMap<>(ImportPayloadCatalog.read(file, logicalPath, codex));
       ImportPayloadCatalog.mergeObserved(catalog, artifact.sourceUnitCatalog(), logicalPath);
+      ImportPayloadCatalog.addExecutionTime(catalog, artifact.sourceUnitCatalog(), logicalPath);
       if (codex) {
         ImportPayloadCatalog.addCodexResults(catalog, artifact.sourceUnitCatalog(), logicalPath);
       } else {

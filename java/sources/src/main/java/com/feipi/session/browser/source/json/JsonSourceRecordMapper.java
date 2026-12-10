@@ -9,6 +9,7 @@ import com.feipi.session.browser.source.common.JsonNodeReaders;
 import com.feipi.session.browser.source.common.ToolFailureClassifier;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -38,6 +39,11 @@ public final class JsonSourceRecordMapper {
    */
   public static List<SourceRecord> toSourceRecords(
       String locator, int eventIndex, JsonNode event, String eventType) {
+    return toSourceRecords(locator, eventIndex, event, eventType, false);
+  }
+
+  static List<SourceRecord> toSourceRecords(
+      String locator, int eventIndex, JsonNode event, String eventType, boolean qoder) {
     String recordLocator = locator + "#event[" + eventIndex + "]";
     String normalizedEventType = normalizeEventType(event, eventType);
 
@@ -60,11 +66,16 @@ public final class JsonSourceRecordMapper {
       }
       return List.copyOf(records);
     }
-    return List.of(createSingleRecord(recordLocator, eventIndex, event, normalizedEventType));
+    return List.of(
+        createSingleRecord(recordLocator, eventIndex, event, normalizedEventType, qoder));
   }
 
   private static SourceRecord createSingleRecord(
-      String recordLocator, int eventIndex, JsonNode event, String normalizedEventType) {
+      String recordLocator,
+      int eventIndex,
+      JsonNode event,
+      String normalizedEventType,
+      boolean qoder) {
     return new SourceRecord(
         recordLocator,
         eventIndex,
@@ -73,7 +84,7 @@ public final class JsonSourceRecordMapper {
         firstTextDeep(event, "model"),
         firstTextDeep(event, "timestamp"),
         extractTurnId(event, normalizedEventType),
-        extractUsage(event),
+        extractUsage(event, qoder && "assistant".equals(normalizedEventType)),
         extractToolCalls(event),
         extractToolUseId(event, normalizedEventType),
         extractToolName(event),
@@ -342,10 +353,16 @@ public final class JsonSourceRecordMapper {
 
   /** 读取源事件的 token 分量与精度。 */
   public static SourceRecordUsage extractUsage(JsonNode event) {
+    return extractUsage(event, false);
+  }
+
+  private static SourceRecordUsage extractUsage(JsonNode event, boolean qoderResponse) {
     if (event == null) {
       return SourceRecordUsage.empty();
     }
-    JsonNode usage = usageNode(event);
+    JsonNode usage = responseUsageNode(event);
+    boolean localResponse = usage != null;
+    if (!localResponse) usage = cumulativeUsageNode(event);
     if (usage == null || !usage.isObject()) {
       return SourceRecordUsage.empty();
     }
@@ -353,7 +370,10 @@ public final class JsonSourceRecordMapper {
     OptionalLong completion = nonNegativeLong(usage.get("completion_tokens"));
     OptionalLong cached = nonNegativeLong(usage.path("prompt_tokens_details").get("cached_tokens"));
     if (prompt.isPresent() || completion.isPresent() || cached.isPresent()) {
-      return openAiChatUsage(prompt, completion, cached);
+      var measurement = openAiChatUsage(prompt, completion, cached);
+      return qoderResponse && localResponse
+          ? qoderOpenAiDetails(usage, measurement, prompt, completion)
+          : measurement;
     }
     long inputTokens = readLong(usage, "input_tokens", "inputTokens");
     long cacheRead =
@@ -389,6 +409,28 @@ public final class JsonSourceRecordMapper {
             "outputTokenPrecision", usagePrecision(usage, "output_tokens", "outputTokens")));
   }
 
+  private static SourceRecordUsage qoderOpenAiDetails(
+      JsonNode usage, SourceRecordUsage measurement, OptionalLong prompt, OptionalLong completion) {
+    var evidence = new LinkedHashMap<>(measurement.provenance());
+    if (prompt.isPresent()) {
+      evidence.put("inputTokenPrecision", "provider_reported");
+      evidence.put("providerInputTokens", Long.toString(prompt.getAsLong()));
+    }
+    OptionalLong reasoning =
+        nonNegativeLong(usage.path("completion_tokens_details").get("reasoning_tokens"));
+    if (completion.isPresent()
+        && reasoning.isPresent()
+        && reasoning.getAsLong() <= completion.getAsLong()) {
+      evidence.put("qoderReasoningOutputTokens", Long.toString(reasoning.getAsLong()));
+    }
+    return new SourceRecordUsage(
+        measurement.inputTokens(),
+        measurement.cacheReadInputTokens(),
+        measurement.cacheCreationInputTokens(),
+        measurement.outputTokens(),
+        evidence);
+  }
+
   private static SourceRecordUsage openAiChatUsage(
       OptionalLong prompt, OptionalLong completion, OptionalLong cached) {
     long input = prompt.orElse(0L);
@@ -420,21 +462,17 @@ public final class JsonSourceRecordMapper {
     return "unavailable";
   }
 
-  private static JsonNode usageNode(JsonNode event) {
+  private static JsonNode responseUsageNode(JsonNode event) {
     JsonNode usage = JsonNodeReaders.objectChild(event, "usage");
-    if (usage != null) {
-      return usage;
-    }
+    if (usage != null) return usage;
     JsonNode messageUsage =
         JsonNodeReaders.objectChild(JsonNodeReaders.objectChild(event, "message"), "usage");
-    if (messageUsage != null) {
-      return messageUsage;
-    }
+    if (messageUsage != null) return messageUsage;
+    return JsonNodeReaders.objectChild(JsonNodeReaders.objectChild(event, "payload"), "usage");
+  }
+
+  private static JsonNode cumulativeUsageNode(JsonNode event) {
     JsonNode payload = JsonNodeReaders.objectChild(event, "payload");
-    JsonNode payloadUsage = JsonNodeReaders.objectChild(payload, "usage");
-    if (payloadUsage != null) {
-      return payloadUsage;
-    }
     JsonNode infoUsage =
         JsonNodeReaders.objectChild(
             JsonNodeReaders.objectChild(payload, "info"), "total_token_usage");

@@ -22,6 +22,11 @@ import com.feipi.session.browser.testsupport.sqlite.SqliteTestHelper;
 import com.feipi.session.browser.web.WebCompositionRoot;
 import com.feipi.session.browser.web.WebConfig;
 import io.javalin.testtools.JavalinTest;
+import java.net.ProxySelector;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.DriverManager;
@@ -319,6 +324,17 @@ class JsonlScanImportParityTest {
                   List.of(
                       "/api/sessions/" + agent + "/" + SESSION,
                       "/api/imports/" + imported.metadata().importId())) {
+                if (List.of("claude_code", "codex", "qoder").contains(scenario)) {
+                  assertEvidenceSearch(app.port(), base);
+                  var ledgerResponse = client.get(base + "/evidence/ledger?fromCall=1&toCall=2");
+                  assertThat(ledgerResponse.code()).isEqualTo(200);
+                  var ledger = JSON.readTree(ledgerResponse.body().string());
+                  assertThat(ledger.path("records")).hasSize(1);
+                  if (!"codex".equals(agent)) {
+                    assertThat(ledger.path("confirmedResponses").isNull()).isTrue();
+                    assertThat(ledger.path("logicalRecords").asInt()).isEqualTo(1);
+                  }
+                }
                 var response = client.get(base + "/rounds");
                 assertThat(response.code()).isEqualTo(200);
                 var round = JSON.readTree(response.body().string()).at("/rounds/0");
@@ -395,6 +411,40 @@ class JsonlScanImportParityTest {
                 }
               }
             });
+      }
+    }
+  }
+
+  private static void assertEvidenceSearch(int port, String base) throws Exception {
+    try (var http = HttpClient.newBuilder().proxy(ProxySelector.of(null)).build()) {
+      for (String field : List.of("REQUEST", "RESPONSE")) {
+        String word =
+            "REQUEST".equals(field) ? "Synthetic scan content" : "Synthetic scan assistant";
+        var payload =
+            JSON.createObjectNode()
+                .put("needle", word)
+                .put("fromCall", 1)
+                .put("toCall", 2)
+                .put("limit", 20);
+        payload.putArray("fields").add(field);
+        var request =
+            HttpRequest.newBuilder(
+                    URI.create("http://127.0.0.1:" + port + base + "/evidence/search"))
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(payload.toString()))
+                .build();
+        var response = http.send(request, HttpResponse.BodyHandlers.ofString());
+        assertThat(response.statusCode()).as("%s", response.body()).isEqualTo(200);
+        assertThat(response.headers().firstValue("Cache-Control")).contains("no-store");
+        assertThat(response.body()).doesNotContain(word);
+        var page = JSON.readTree(response.body());
+        assertThat(page.path("scope").asText()).isEqualTo(base);
+        assertThat(page.path("matched").asInt()).isEqualTo(1);
+        var anchor = page.at("/hits/0/anchor");
+        assertThat(anchor.path("field").asText()).isEqualTo(field);
+        assertThat(anchor.path("sourceRecord").isIntegralNumber()).isTrue();
+        assertThat(anchor.path("callIndex").asInt()).isEqualTo(1);
+        assertThat(anchor.path("callId").asText()).isNotBlank();
       }
     }
   }

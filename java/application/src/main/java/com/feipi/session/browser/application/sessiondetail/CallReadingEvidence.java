@@ -1,5 +1,6 @@
 package com.feipi.session.browser.application.sessiondetail;
 
+import com.feipi.session.browser.application.analysis.ExecutionTokenLedger;
 import com.feipi.session.browser.domain.normalized.NormalizedAgent;
 import com.feipi.session.browser.domain.normalized.NormalizedCall;
 import com.feipi.session.browser.domain.normalized.NormalizedSessionContent;
@@ -40,6 +41,68 @@ public final class CallReadingEvidence {
 
   private CallReadingEvidence() {}
 
+  /** 只返回结构化线索的归一化位置；不解析当前文件或推断实际启用、读取和外发。 */
+  public static List<ResourceSignal> resourceSignals(NormalizedAgent agent, NormalizedCall call) {
+    var signals = new ArrayList<ResourceSignal>();
+    var declarations = Set.copyOf(call.response().toolCallIds());
+    for (int i = 0; i < call.sourceUnits().size() && signals.size() < 100; i++) {
+      var unit = call.sourceUnits().get(i);
+      var type = unit.get("type");
+      if ("tool_use".equals(type)
+          && declarations.contains(java.util.Objects.toString(unit.get("id"), ""))
+          && unit.get("name") instanceof String name
+          && name.startsWith("mcp__")) {
+        signals.add(new ResourceSignal("mcp", "declared_name_only", "response", i));
+      } else if (agent == NormalizedAgent.CODEX) {
+        resourceContext(unit, i).ifPresent(signals::add);
+      }
+    }
+    return List.copyOf(signals);
+  }
+
+  private static Optional<ResourceSignal> resourceContext(Map<String, Object> unit, int part) {
+    String type = String.valueOf(unit.get("type"));
+    String text = PayloadCallContentExtractor.extractTextValue(unit);
+    if (text.isBlank() || text.length() > 1_000_000) return Optional.empty();
+    if ((PREFIX + "developer").equals(type) && isLoadedSkill(LOADED_SKILL.matcher(text.strip()))) {
+      return Optional.of(new ResourceSignal("skill", "definition_in_context", "request", part));
+    }
+    if (List.of(PREFIX + "base", PREFIX + "session", PREFIX + "developer", PREFIX + "system")
+        .contains(type)) {
+      var catalog = HOST_SKILLS.matcher(text);
+      boolean declared =
+          catalog.find() && LIST.matcher(catalog.group()).find()
+              || (PREFIX + "base").equals(type)
+                  && BASE_SKILLS.matcher(text).find()
+                  && LIST.matcher(text).find();
+      if (declared)
+        return Optional.of(new ResourceSignal("skill", "catalog_in_context", "request", part));
+    }
+    if ("user".equals(type)
+        && "user".equals(unit.get("role"))
+        && !PayloadCallContentExtractor.projectInstructions(text).isEmpty()) {
+      return Optional.of(
+          new ResourceSignal("markdown", "instruction_envelope_only", "request", part));
+    }
+    return Optional.empty();
+  }
+
+  private static boolean isLoadedSkill(java.util.regex.Matcher envelope) {
+    return envelope.matches()
+        && !envelope.group(2).contains("<skill>")
+        && !envelope.group(2).contains("</skill>");
+  }
+
+  /**
+   * 来源可定位的三类资源线索，不带正文、文件路径或权限。
+   *
+   * @param kind 资源线索所属类别
+   * @param observation 明确观测类别，不扩大解释为资源执行
+   * @param direction 命中的请求或响应方向
+   * @param part 当前载荷内的归一化片段位置
+   */
+  public record ResourceSignal(String kind, String observation, String direction, int part) {}
+
   /** 判断调用是否具有逐响应计量证据，即使其可见助手正文缺失。 */
   public static boolean hasObservedResponse(NormalizedCall call) {
     return call.sourceUnits().stream()
@@ -67,7 +130,8 @@ public final class CallReadingEvidence {
       PayloadVisibility visibility)
       throws IOException {
     String id = entry.payloadId();
-    if (content.header().agent() != NormalizedAgent.CODEX) return Optional.empty();
+    var agent = content.header().agent();
+    if (agent != NormalizedAgent.CODEX && agent != NormalizedAgent.QODER) return Optional.empty();
     String[] parts = id.split(":", 3);
     if (parts.length != 3 || !List.of("req", "resp").contains(parts[1])) return Optional.empty();
     boolean request = "req".equals(parts[1]);
@@ -78,6 +142,19 @@ public final class CallReadingEvidence {
           default -> null;
         };
     if (selected == null) return Optional.empty();
+    if (agent == NormalizedAgent.QODER) {
+      var direction =
+          request
+              ? ExecutionTokenLedger.Direction.REQUEST
+              : ExecutionTokenLedger.Direction.RESPONSE;
+      var tokens = ExecutionTokenLedger.readingTokens(agent, selected, direction);
+      if (tokens.isEmpty()) return Optional.empty();
+      var blocks =
+          entry.reading().stream()
+              .map(text -> new Block("conversation", text.label(), "current", text.text()))
+              .toList();
+      return Optional.of(new View(blocks, Map.of(), tokens, List.of()));
+    }
     String target = selected.callId();
     var replay = new Replay(request, SensitiveFieldPolicy.fromVisibility(visibility));
     try (var cursor = content.openCursor()) {
@@ -426,9 +503,7 @@ public final class CallReadingEvidence {
     private void developerInstructions(String text, String source) {
       if (sessionInstructions.contains(text.strip())) return;
       var envelope = LOADED_SKILL.matcher(text.strip());
-      if (envelope.matches()
-          && !envelope.group(2).contains("<skill>")
-          && !envelope.group(2).contains("</skill>")) {
+      if (isLoadedSkill(envelope)) {
         add("loaded_skill", envelope.group(1), source, envelope.group(2));
       } else {
         instructions("Developer instructions", text, source, false);

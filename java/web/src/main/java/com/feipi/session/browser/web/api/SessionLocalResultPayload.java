@@ -49,7 +49,7 @@ final class SessionLocalResultPayload {
           new Operation(
               session,
               base,
-              (frozen == null ? "import" : frozen) + "|" + session.detail().cacheKey(),
+              qualifiedGeneration(frozen, session.detail().cacheKey()),
               session.detail().visibility().getValue(),
               limit,
               encode);
@@ -70,6 +70,31 @@ final class SessionLocalResultPayload {
       ApiSessionDetails.sendError(
           ctx, HttpStatus.BAD_REQUEST, "bad_request", "invalid local result query or handle");
     }
+  }
+
+  /** 将检索的已确证结果连回同代载荷，不另造句柄协议。 */
+  static String occurrenceLink(
+      String base, String generation, String cacheKey, String payload, String occurrence) {
+    String scope = signedScope(base, "standard", 20, "occurrence", payload, "");
+    return base
+        + "/payload/"
+        + ApiQueryParams.url(payload)
+        + "?view=local_results&occurrence="
+        + SessionContentCursor.seal(
+            scope, qualifiedGeneration(generation, cacheKey), List.of(occurrence));
+  }
+
+  private static String qualifiedGeneration(String frozen, String cacheKey) {
+    return (frozen == null ? "import" : frozen) + "|" + cacheKey;
+  }
+
+  private static String signedScope(
+      String base, String visibility, int limit, String kind, String payload, String occurrence) {
+    var value = new StringBuilder();
+    for (String part :
+        List.of(base, visibility, Integer.toString(limit), kind, payload, occurrence))
+      value.append(part.length()).append(':').append(part);
+    return value.toString();
   }
 
   private static int limit(String value) {
@@ -96,11 +121,7 @@ final class SessionLocalResultPayload {
       int limit,
       PayloadEncoder encode) {
     private String scope(String kind, String payload, String occurrence) {
-      var value = new StringBuilder();
-      for (String part :
-          List.of(base, visibility, Integer.toString(limit), kind, payload, occurrence))
-        value.append(part.length()).append(':').append(part);
-      return value.toString();
+      return signedScope(base, visibility, limit, kind, payload, occurrence);
     }
 
     private String seal(String kind, String payload, String occurrence, List<String> values) {

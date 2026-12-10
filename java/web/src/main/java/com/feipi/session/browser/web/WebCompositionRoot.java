@@ -222,6 +222,8 @@ public final class WebCompositionRoot {
       javalinConfig.routes.post("/api/imports", importApi::handleCreate);
       javalinConfig.routes.delete("/api/imports/{importId}", importApi::handleDelete);
       javalinConfig.routes.get("/api/imports/{importId}/*", importApi::handleResource);
+      javalinConfig.routes.post(
+          "/api/imports/{importId}/evidence/search", importApi::handleEvidenceSearch);
     }
 
     // JSON API 路由
@@ -350,6 +352,15 @@ public final class WebCompositionRoot {
         SessionApiHandler.forPersonalSessions(apiService, configuredCodexTraceRoot());
     SessionApiRouter apiRouter = new SessionApiRouter(apiHandler);
 
+    javalinConfig.routes.post(
+        "/api/sessions/{agent}/{sessionId}/evidence/search",
+        snapshot.wrap(sessionDetailApiHandler::handleEvidenceSearch));
+    javalinConfig.routes.get(
+        "/api/sessions/{agent}/{sessionId}/evidence/ledger",
+        snapshot.wrap(sessionDetailApiHandler::handleEvidenceLedger));
+    javalinConfig.routes.get(
+        "/api/sessions/{agent}/{sessionId}/evidence/timeline",
+        snapshot.wrap(sessionDetailApiHandler::handleEvidenceTimeline));
     javalinConfig.routes.get("/api/sessions/*", snapshot.wrap(apiRouter::route));
     javalinConfig.routes.get(
         "/api/*",

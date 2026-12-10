@@ -41,6 +41,17 @@ class GenericUsageProvenanceTest {
         .isEmpty();
   }
 
+  @Test
+  void openAiDetailsFromGenericSourceDoNotProveQoderReasoning() throws Exception {
+    assertThat(
+            usage(
+                    """
+                    {"prompt_tokens":50,"completion_tokens":15,"completion_tokens_details":{"reasoning_tokens":9}}
+                    """)
+                .provenance())
+        .doesNotContainKeys("qoderReasoningOutputTokens", "providerInputTokens");
+  }
+
   private static SourceRecordUsage usage(String usage) throws Exception {
     return JsonSourceRecordMapper.toSourceRecords(
             "synthetic",

@@ -189,10 +189,18 @@ final class CallSourceUnitBuilder {
 
   private static Map<String, Object> addUnit(
       List<Map<String, Object>> units, SourceRecord record, String role, long ordinal) {
+    var assigned = recordUnit(record, role, ordinal);
+    units.add(assigned);
+    return assigned;
+  }
+
+  /** 普通和流式归一化共用同一记录定位。 */
+  static Map<String, Object> recordUnit(SourceRecord record, String role, long ordinal) {
     Map<String, Object> unit = new LinkedHashMap<>();
     if (ToolResultContents.isResult(record)) {
       unit.put("result_source_unit_key", ToolResultContents.sourceUnitKey(record, ordinal));
     }
+    unit.put("source_event_index", record.eventIndex());
     unit.put("type", record.eventType());
     unit.put("role", role);
     unit.put("text", record.content());
@@ -200,8 +208,6 @@ final class CallSourceUnitBuilder {
       unit.put("isMeta", true);
     }
     record.toolUseId().ifPresent(id -> unit.put("tool_call_id", id));
-    var assigned = Map.copyOf(unit);
-    units.add(assigned);
-    return assigned;
+    return Map.copyOf(unit);
   }
 }

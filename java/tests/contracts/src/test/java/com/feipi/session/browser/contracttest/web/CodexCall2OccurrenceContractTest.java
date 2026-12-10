@@ -64,6 +64,96 @@ class CodexCall2OccurrenceContractTest {
   }
 
   @Test
+  void searchKeepsEqualOccurrencesAndBindsCursorAndRelationshipToTheSelectedScope()
+      throws Exception {
+    exercise(
+        declare("first", "first-declaration")
+            + meter(11, 3)
+            + result("first", "early-result", SAME)
+            + meter(28, 7)
+            + result("first", "late-result", SAME)
+            + meter(51, 12),
+        (http, uploaded, otherUpload) -> {
+          var body =
+              JSON.createObjectNode()
+                  .put("needle", SAME)
+                  .put("fromCall", 1)
+                  .put("toCall", 2)
+                  .put("limit", 1);
+          body.putArray("fields").add("TOOL_RESULT");
+          for (String base : List.of(SCANNED, uploaded, otherUpload)) {
+            body.remove("cursor");
+            var first = http.search(base, body, 200);
+            assertThat(first.path("matched").asLong()).isEqualTo(2);
+            assertThat(first.path("scope").asText()).isEqualTo(base);
+            assertThat(first.toString()).doesNotContain(SAME);
+            var anchor = first.at("/hits/0/anchor");
+            assertThat(anchor.path("callIndex").asInt()).isEqualTo(1);
+            assertThat(anchor.path("field").asText()).isEqualTo("TOOL_RESULT");
+            assertThat(anchor.path("capture").asText()).isEqualTo("local_record");
+            assertThat(anchor.path("scope").asText()).isEqualTo("main");
+            String relationsPath = first.at("/hits/0/relationsPath").asText();
+            assertThat(http.get(relationsPath).at("/relations/targets/0/recordIndex").asInt())
+                .isEqualTo(2);
+            String other = base.equals(uploaded) ? otherUpload : uploaded;
+            http.reject(other + relationsPath.substring(base.length()));
+            body.put("cursor", first.path("nextCursor").asText());
+            assertThat(body.path("cursor").asText()).isNotBlank().doesNotContain(SAME);
+            var second = http.search(base, body, 200);
+            assertThat(second.at("/hits/0/anchor/occurrenceId").asText())
+                .isNotBlank()
+                .isNotEqualTo(anchor.path("occurrenceId").asText());
+            assertThat(second.path("nextCursor").isNull()).isTrue();
+            assertThat(http.search(other, body, 400).path("error").asText())
+                .isEqualTo("invalid_search_cursor");
+            body.put("needle", "unrelated synthetic phrase");
+            assertThat(http.search(base, body, 400).path("error").asText())
+                .isEqualTo("invalid_search_cursor");
+            body.put("needle", SAME);
+          }
+          body.remove("cursor");
+          body.put("fromCall", 2).put("toCall", 3);
+          assertThat(http.search(SCANNED, body, 200).path("matched").asLong()).isZero();
+        });
+  }
+
+  @Test
+  void nativeTaskBoundariesAreClippedWithoutInferringDurationFromWriteTime() throws Exception {
+    exercise(
+        """
+        {"type":"event_msg","payload":{"type":"task_started","turn_id":"x","started_at":"2026-12-01T10:00:00Z"}}
+        {"type":"event_msg","payload":{"type":"task_complete","turn_id":"x","completed_at":"2026-12-01T10:00:00.900Z"}}
+        {"type":"event_msg","payload":{"type":"task_complete","turn_id":"y","started_at":"2026-12-01T10:00:00.400Z","completed_at":"2026-12-01T10:00:01Z"}}
+        {"type":"event_msg","payload":{"type":"task_started","turn_id":"point","started_at":"2026-12-01T10:00:00.800Z"}}
+        {"type":"event_msg","timestamp":"2026-12-01T10:00:00.950Z","payload":{"type":"task_complete","turn_id":"unknown","duration_ms":100}}
+        """
+            + meter(11, 3),
+        (http, uploaded, unused) -> {
+          long zero = java.time.Instant.parse("2026-12-01T10:00:00Z").toEpochMilli();
+          String suffix = "/evidence/timeline?fromMs=" + (zero + 500) + "&toMs=" + (zero + 950);
+          for (String base : List.of(SCANNED, uploaded)) {
+            var timeline = http.get(base + suffix);
+            assertThat(timeline.at("/summary/counts/valid").asInt())
+                .as("%s", timeline)
+                .isEqualTo(2);
+            assertThat(timeline.at("/summary/totals/activitySumMs").asLong()).isEqualTo(850);
+            assertThat(timeline.at("/summary/totals/coverageMs").asLong()).isEqualTo(450);
+            assertThat(timeline.at("/summary/totals/uncoveredSpanMs").asLong()).isZero();
+            assertThat(timeline.at("/distribution/p50Ms").isNull()).isTrue();
+            assertThat(timeline.path("activities"))
+                .hasSize(4)
+                .extracting(part -> part.path("status").asText())
+                .containsExactly("INTERVAL", "INTERVAL", "POINT", "EXCLUDED");
+            String first = timeline.at("/activities/0/activity/activityId").asText();
+            String second = timeline.at("/activities/1/activity/activityId").asText();
+            var compared = http.get(base + suffix + "&first=" + first + "&second=" + second);
+            assertThat(compared.at("/comparison/overlapMs").asLong()).isEqualTo(400);
+            assertThat(compared.at("/comparison/coverageMs").asLong()).isEqualTo(450);
+          }
+        });
+  }
+
+  @Test
   void repeatedRawDeclarationIdInTheSameScopeCannotSelectAnOwner() throws Exception {
     exercise(
         declare("duplicate", "candidate-one")
@@ -465,6 +555,16 @@ class CodexCall2OccurrenceContractTest {
   private record Loopback(HttpClient client, String origin) {
     JsonNode get(String path) throws Exception {
       return send(HttpRequest.newBuilder(uri(path)).build(), 200);
+    }
+
+    JsonNode search(String base, JsonNode body, int expected) throws Exception {
+      var request =
+          HttpRequest.newBuilder(uri(base + "/evidence/search"))
+              .header("Origin", origin)
+              .header("Content-Type", "application/json")
+              .POST(HttpRequest.BodyPublishers.ofString(body.toString()))
+              .build();
+      return send(request, expected);
     }
 
     void reject(String path) throws Exception {
