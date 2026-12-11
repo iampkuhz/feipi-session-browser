@@ -4,6 +4,7 @@ import com.feipi.session.browser.application.analysis.ExecutionTokenLedger;
 import com.feipi.session.browser.domain.normalized.NormalizedAgent;
 import com.feipi.session.browser.domain.normalized.NormalizedCall;
 import com.feipi.session.browser.domain.normalized.NormalizedSessionContent;
+import com.feipi.session.browser.domain.source.SourceReadingEvidence;
 import com.feipi.session.browser.query.api.PayloadVisibility;
 import com.feipi.session.browser.query.api.SensitiveFieldPolicy;
 import java.io.IOException;
@@ -98,9 +99,14 @@ public final class CallReadingEvidence {
     String prefix =
         call.scope() == com.feipi.session.browser.domain.enums.CallScope.SUBAGENT ? "sa:" : "main:";
     int scanSize = Math.min(units.size(), MAX_ACTIVITY_UNITS);
+    boolean limited = scanSize < units.size();
     // 多确认一个符合条件的条目，恰好达到上限不等于截断。
     for (int index = 0; index < scanSize && sources.size() <= MAX_ACTIVITY_SOURCES; index++) {
       var unit = units.get(index);
+      if (agent == NormalizedAgent.CODEX
+          && Boolean.TRUE.equals(unit.get(SourceReadingEvidence.MCP_CATALOG_LIMITED))) {
+        limited = true;
+      }
       if (!(unit.get("source_event_index") instanceof Integer event) || event < 0) continue;
       Object type = unit.get("type");
       String request = prefix + "req:" + call.callId();
@@ -124,9 +130,9 @@ public final class CallReadingEvidence {
         addContextSources(sources, unit, scope, event, index, request);
       }
     }
-    boolean limited = sources.size() > MAX_ACTIVITY_SOURCES || scanSize < units.size();
     return new ActivitySources(
-        List.copyOf(sources.subList(0, Math.min(sources.size(), MAX_ACTIVITY_SOURCES))), limited);
+        List.copyOf(sources.subList(0, Math.min(sources.size(), MAX_ACTIVITY_SOURCES))),
+        limited || sources.size() > MAX_ACTIVITY_SOURCES);
   }
 
   private static void addContextSources(

@@ -27,6 +27,7 @@ import java.nio.file.Path;
 import java.sql.DriverManager;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.IntPredicate;
 import java.util.stream.StreamSupport;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -316,11 +317,7 @@ class CodexCall2OccurrenceContractTest {
         String id = "bulk-" + group + "-" + tool;
         events.append(declare(id, id + "-declaration"));
       }
-      events.append(
-          """
-          {"type":"token_usage_record","response_id":"resp_synthetic_bulk_%d","payload":{"usage":{"input_tokens":20,"output_tokens":5,"total_tokens":25}}}
-          """
-              .formatted(group));
+      events.append(nativeUsage(group));
     }
     exercise(
         events.toString(),
@@ -350,6 +347,89 @@ class CodexCall2OccurrenceContractTest {
                 .isEqualTo("invalid_evidence_window");
           }
         });
+  }
+
+  @Test
+  void nativeMcpCatalogCompletenessReachesOnlyItsOwnLedgerWindow() throws Exception {
+    String events =
+        nativeCatalog(false, 1, 100, i -> true)
+            + nativeUsage(1)
+            + nativeCatalog(false, 2, 101, i -> true)
+            + nativeUsage(2)
+            + nativeCatalog(true, 3, 102, i -> i == 0 || i == 99)
+            + nativeUsage(3)
+            + nativeCatalog(true, 4, 103, i -> i == 0 || i == 99 || i == 102)
+            + nativeUsage(4)
+            + nativeCatalog(true, 5, 102, i -> i == 101)
+            + nativeUsage(5)
+            + nativeCatalog(false, 6, 102, i -> false)
+            + nativeUsage(6);
+    exercise(
+        events,
+        (http, uploaded, other) -> {
+          for (String base : List.of(SCANNED, uploaded)) {
+            assertAdWindow(http, base, 1, 100, false, "mcp__synthetic_1__tool_99");
+            assertAdWindow(http, base, 2, 100, true, "mcp__synthetic_2__tool_100");
+            assertAdWindow(http, base, 3, 2, false, "regular_3_101");
+            assertAdWindow(http, base, 4, 2, true, "mcp__synthetic_4__tool_102");
+            assertSourceWindow(http, base, 5, 6, 0, true);
+            assertSourceWindow(http, base, 6, 7, 0, false);
+            assertSourceWindow(http, base, 3, 5, 4, true);
+          }
+        });
+  }
+
+  private static void assertAdWindow(
+      Loopback http, String base, int call, int count, boolean limited, String nativeEntry)
+      throws Exception {
+    var result = assertSourceWindow(http, base, call, call + 1, count, limited);
+    var sources = result.at("/records/0/activitySources");
+    assertThat(sources)
+        .hasSize(count)
+        .allSatisfy(
+            item -> {
+              assertThat(item.path("kind").asText()).isEqualTo("mcp");
+              assertThat(item.path("observation").asText()).isEqualTo("advertised_definition");
+              assertThat(item.path("eventIndex").asInt(-1)).isEqualTo(3 + (call - 1) * 2);
+            });
+    String link = result.path("sourceLinks").get(count - 1).path("sourcePath").asText();
+    var source = http.get(link);
+    assertThat(source.path("source")).isEqualTo(sources.get(count - 1));
+    assertThat(source.path("toolObservation").isNull()).isTrue();
+    assertThat(http.get(source.path("payloadPath").asText()).toString()).contains(nativeEntry);
+  }
+
+  private static String nativeCatalog(boolean dynamic, int call, int size, IntPredicate advertised)
+      throws Exception {
+    var event = JSON.createObjectNode();
+    event.put("type", dynamic ? "turn_context" : "response_item");
+    var payload = event.putObject("payload");
+    if (dynamic) {
+      payload.put("model", "synthetic");
+      payload.put("turn_id", "catalog-" + call);
+    } else {
+      payload.put("type", "additional_tools");
+      payload.put("role", "developer");
+    }
+    var entries = payload.putArray(dynamic ? "dynamic_tools" : "tools");
+    for (int i = 0; i < size; i++) {
+      var definition = entries.addObject();
+      definition.put("type", "function");
+      definition.put(
+          "name",
+          advertised.test(i)
+              ? "mcp__synthetic_" + call + "__tool_" + i
+              : "regular_" + call + "_" + i);
+      definition.putObject("parameters").put("type", "object");
+    }
+    return JSON.writeValueAsString(event) + "\n";
+  }
+
+  private static String nativeUsage(int call) {
+    return """
+        {"type":"token_usage_record","response_id":"resp_synthetic_bulk_%d","payload":{"usage":{"input_tokens":20,"output_tokens":5,"total_tokens":25}}}
+        """
+        .formatted(call);
   }
 
   private static JsonNode assertSourceWindow(

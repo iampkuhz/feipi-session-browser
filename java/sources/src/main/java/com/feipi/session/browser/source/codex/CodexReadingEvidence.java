@@ -3,10 +3,16 @@ package com.feipi.session.browser.source.codex;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.feipi.session.browser.domain.source.SourceReadingEvidence;
 import com.feipi.session.browser.domain.source.SourceRecord;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.regex.Pattern;
 
 /** 源事件上有明确角色或字段的阅读证据；不保存压缩的整份 replacement_history。 */
 final class CodexReadingEvidence {
+  private static final int MAX_CATALOG_POSITIONS = 100;
+  private static final Pattern MCP_TOOL_NAME =
+      Pattern.compile("mcp__[A-Za-z0-9_.-]{1,100}__[A-Za-z0-9_.-]{1,120}");
+
   private CodexReadingEvidence() {}
 
   static void collect(JsonNode event, SourceRecord owner, List<SourceReadingEvidence> evidence) {
@@ -176,20 +182,27 @@ final class CodexReadingEvidence {
 
   private static void toolDefinitions(
       JsonNode tools, List<SourceReadingEvidence> evidence, String kind) {
-    if ((tools.isArray() || tools.isObject()) && !tools.isEmpty()) {
-      add(evidence, kind, tools.toPrettyString());
-      // 这是客户端记录的工具清单，不证明实际执行或服务端的 tools/list。
-      if (tools.isArray()) {
-        int count = 0;
-        for (var tool : tools) {
-          if (++count > 100) break;
-          var name = tool.path("name").asText("");
-          if (name.matches("mcp__[A-Za-z0-9_.-]{1,100}__[A-Za-z0-9_.-]{1,120}")) {
-            add(evidence, "mcp_tool_catalog", name);
-          }
+    if (!(tools.isArray() || tools.isObject()) || tools.isEmpty()) return;
+    // 保留原目录前缀；只查证后缀是否确实漏掉广告，不扩充单元或改变已返回的位置。
+    var names = new ArrayList<String>();
+    boolean limited = false;
+    if (tools.isArray()) {
+      int position = 0;
+      for (var tool : tools) {
+        position++;
+        var name = tool.path("name").asText("");
+        if (!MCP_TOOL_NAME.matcher(name).matches()) continue;
+        if (position > MAX_CATALOG_POSITIONS) {
+          limited = true;
+          break;
         }
+        names.add(name);
       }
     }
+    String sourceKind = limited ? kind + ":" + SourceReadingEvidence.MCP_CATALOG_LIMITED : kind;
+    add(evidence, sourceKind, tools.toPrettyString());
+    // 这是客户端记录的工具清单，不证明实际执行或服务端的 tools/list。
+    names.forEach(name -> add(evidence, "mcp_tool_catalog", name));
   }
 
   private static void add(List<SourceReadingEvidence> evidence, String kind, String value) {

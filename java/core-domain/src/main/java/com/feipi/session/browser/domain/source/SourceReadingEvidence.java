@@ -9,6 +9,9 @@ import java.util.Objects;
  * @param text 原始证据文本，不得输出到日志
  */
 public record SourceReadingEvidence(String kind, String text) {
+  /** 来源证明原生目录中有广告未进入有界投影；不代表工具执行。 */
+  public static final String MCP_CATALOG_LIMITED = "mcp_catalog_limited";
+
   /** 验证类型与正文，保持来源顺序由外部事件决定。 */
   public SourceReadingEvidence {
     Objects.requireNonNull(kind, "kind");

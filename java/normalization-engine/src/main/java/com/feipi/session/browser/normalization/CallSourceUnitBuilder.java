@@ -1,5 +1,6 @@
 package com.feipi.session.browser.normalization;
 
+import com.feipi.session.browser.domain.source.SourceReadingEvidence;
 import com.feipi.session.browser.domain.source.SourceRecord;
 import com.feipi.session.browser.domain.source.SourceToolCall;
 import java.util.ArrayList;
@@ -178,12 +179,19 @@ final class CallSourceUnitBuilder {
   static void addReadingEvidence(List<Map<String, Object>> units, SourceRecord record) {
     for (var evidence : record.readingEvidence()) {
       var unit = new LinkedHashMap<String, Object>();
-      unit.put("type", "codex_context_" + evidence.kind());
+      String kind = evidence.kind();
+      String limitSuffix = ":" + SourceReadingEvidence.MCP_CATALOG_LIMITED;
+      if (kind.endsWith(limitSuffix)) {
+        // 完整性跟随原目录及其所属调用，不新增影响 part 坐标的单元。
+        kind = kind.substring(0, kind.length() - limitSuffix.length());
+        unit.put(SourceReadingEvidence.MCP_CATALOG_LIMITED, true);
+      }
+      unit.put("type", "codex_context_" + kind);
       unit.put("role", "context");
       unit.put("text", evidence.text());
       // 只对当前原生记录提取的结构化线索投影事件位置，继承和重建数据没有该锚点。
-      if (List.of("base", "session", "developer", "system", "mcp_tool_catalog")
-          .contains(evidence.kind())) unit.put("source_event_index", record.eventIndex());
+      if (List.of("base", "session", "developer", "system", "mcp_tool_catalog").contains(kind))
+        unit.put("source_event_index", record.eventIndex());
       units.add(Map.copyOf(unit));
     }
   }
