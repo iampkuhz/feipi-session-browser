@@ -445,6 +445,7 @@ async function startServer(claimToken) {
       JDK_JAVA_OPTIONS: '',
       _JAVA_OPTIONS: '',
       INDEX_DIR: indexDir,
+      FEIPI_CODEX_TRACE_ROOT: path.join(homeDir, '.codex', 'rollout-traces'),
       SESSION_BROWSER_LOG_LEVEL: 'WARN',
     };
   } catch (error) {

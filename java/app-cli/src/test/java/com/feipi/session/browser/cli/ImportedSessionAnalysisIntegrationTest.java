@@ -124,6 +124,127 @@ class ImportedSessionAnalysisIntegrationTest {
     }
   }
 
+  @ParameterizedTest
+  @ValueSource(strings = {"atis-latch", "cost-state"})
+  void claudeNativeMetadataIsFilteredAfterCheckingSessionIdentity(String type) throws Exception {
+    String metadata =
+        """
+        {"type":"%s","sessionId":"%s","usage":{"output_tokens":999},"content":"Synthetic metadata"}
+        """;
+    String matching = metadata.formatted(type, "shared-session");
+    String transcript = messageTranscript();
+    try (var service = service()) {
+      var result =
+          service.create(
+              input(matching + transcript), "metadata.jsonl", NormalizedAgent.CLAUDE_CODE);
+      assertThat(
+              result.artifact().sourceUnitCatalog().values().stream()
+                  .filter(unit -> "import_raw_event".equals(unit.unitType()))
+                  .map(unit -> unit.payload())
+                  .toList())
+          .containsExactlyInAnyOrderElementsOf(transcript.lines().toList());
+      assertThat(result.sessionRow().toolCallCount()).isEqualTo(1);
+      assertThat(result.sessionRow().totalTokens())
+          .isEqualTo(
+              service
+                  .create(input(transcript), "base.jsonl", NormalizedAgent.CLAUDE_CODE)
+                  .sessionRow()
+                  .totalTokens());
+
+      String mixed = metadata.formatted(type, "other") + transcript;
+      assertThatThrownBy(
+              () -> service.create(input(mixed), "mixed.jsonl", NormalizedAgent.CLAUDE_CODE))
+          .isInstanceOfSatisfying(
+              SessionImportException.class,
+              e -> assertThat(e.code()).isEqualTo("multiple_sessions"));
+      assertThatThrownBy(
+              () ->
+                  service.create(
+                      input(matching), "metadata-only.jsonl", NormalizedAgent.CLAUDE_CODE))
+          .isInstanceOfSatisfying(
+              SessionImportException.class,
+              e -> assertThat(e.code()).isEqualTo("unsupported_format"));
+      assertThatThrownBy(
+              () ->
+                  service.create(
+                      input(matching + transcript), "qoder.jsonl", NormalizedAgent.QODER))
+          .isInstanceOfSatisfying(
+              SessionImportException.class,
+              e -> assertThat(e.code()).isEqualTo("unsupported_format"));
+    }
+  }
+
+  @Test
+  void codexWorldStateDoesNotChangeUsageOrReachRawEventCatalog() throws Exception {
+    String worldState =
+        """
+        {"type":"world_state","session_id":"shared-session","payload":{"usage":{"output_tokens":999},"content":"Synthetic world state"}}
+        """;
+    String transcript = codexTranscript();
+    try (var service = service()) {
+      var baseline = service.create(input(transcript), "base.jsonl", NormalizedAgent.CODEX);
+      var imported =
+          service.create(
+              input(worldState + transcript), "world-state.jsonl", NormalizedAgent.CODEX);
+      assertThat(imported.sessionRow().totalTokens())
+          .isEqualTo(baseline.sessionRow().totalTokens());
+      assertThat(imported.artifact().calls())
+          .singleElement()
+          .satisfies(
+              call -> {
+                var expected = baseline.artifact().calls().getFirst();
+                assertThat(call.callId()).isEqualTo(expected.callId());
+                assertThat(call.usage()).isEqualTo(expected.usage());
+              });
+      assertThat(
+              imported.artifact().sourceUnitCatalog().values().stream()
+                  .filter(unit -> "import_raw_event".equals(unit.unitType()))
+                  .map(unit -> unit.payload())
+                  .toList())
+          .containsExactlyInAnyOrderElementsOf(transcript.lines().toList());
+    }
+  }
+
+  @Test
+  void codexWorldStateDoesNotRelaxImportValidation() throws Exception {
+    String worldState =
+        """
+        {"type":"world_state","session_id":"other","payload":{}}
+        """;
+    try (var service = service()) {
+      assertThatThrownBy(
+              () ->
+                  service.create(
+                      input(worldState + codexTranscript()), "mixed.jsonl", NormalizedAgent.CODEX))
+          .isInstanceOfSatisfying(
+              SessionImportException.class,
+              error -> assertThat(error.code()).isEqualTo("multiple_sessions"));
+      assertThatThrownBy(
+              () -> service.create(input(worldState), "state-only.jsonl", NormalizedAgent.CODEX))
+          .isInstanceOfSatisfying(
+              SessionImportException.class,
+              error -> assertThat(error.code()).isEqualTo("unsupported_format"));
+      for (var source : List.of(NormalizedAgent.CLAUDE_CODE, NormalizedAgent.QODER)) {
+        assertThatThrownBy(
+                () ->
+                    service.create(
+                        input(worldState + messageTranscript()), "wrong-source.jsonl", source))
+            .isInstanceOfSatisfying(
+                SessionImportException.class,
+                error -> assertThat(error.code()).isEqualTo("unsupported_format"));
+      }
+      assertThatThrownBy(
+              () ->
+                  service.create(
+                      input(codexTranscript() + "\n{\"type\":\"synthetic-unknown-state\"}"),
+                      "unknown.jsonl",
+                      NormalizedAgent.CODEX))
+          .isInstanceOfSatisfying(
+              SessionImportException.class,
+              error -> assertThat(error.code()).isEqualTo("unsupported_format"));
+    }
+  }
+
   @Test
   void longStandaloneImportRetainsAllTranscriptAndToolEntriesUnderSeparateLimits()
       throws Exception {
