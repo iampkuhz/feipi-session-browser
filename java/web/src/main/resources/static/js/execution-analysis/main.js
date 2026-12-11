@@ -1,4 +1,5 @@
 import { bindApi, callWindow, clusterRows, selectOptions } from './api.js';
+import { timeComparison } from './comparison.js';
 import { detailPanel } from './details.js';
 import { makeReader } from './reader.js';
 import { resourceGroups } from './resources.js';
@@ -31,19 +32,22 @@ const timeView = $('[data-time-view]');
 const ledgerSummary = $('[data-ledger-summary]');
 const clusterView = $('[data-cluster-view]');
 const searchView = $('[data-search-view]');
-const comparison = $('[data-comparison]');
 const scopes = new Map([['main', '主会话']]);
 
 let stale = false;
 let selection;
-let timeEpoch = 0, ledgerEpoch = 0, searchEpoch = 0, compareEpoch = 0;
-let timeWindow, ledgerWindow, compareFirst;
+let timeEpoch = 0, ledgerEpoch = 0, searchEpoch = 0;
+let timeWindow, ledgerWindow;
 let rows = [];
 let callHint = previous.searchParams.get('call');
 const reader = makeReader(root, api, problem);
-const resourcePanel = resourceGroups($('[data-resource-group]'), api, reader, () => timeWindow, problem);
+const comparison = timeComparison(api, problem);
+comparison.mount('timeline', $('[data-comparison]'), { heading: '两段比较',
+  returnFocus: $('#ea-inspector-label'), clearLabel: '清除比较选择' });
+const resourcePanel = resourceGroups($('[data-resource-group]'), api, reader, () => timeWindow, problem, comparison);
 const detail = detailPanel({
-  host: $('[data-selection]'), reader, api, compare, detailLink, problem, resourcePanel
+  host: $('[data-selection]'), reader, api, detailLink, problem, resourcePanel,
+  compare: entry => comparison.select('timeline', entry.activity.activity, { fromMs: entry.from, toMs: entry.to })
 });
 const windowMs = 15 * 60 * 1000;
 
@@ -54,8 +58,8 @@ function problem(error, host = status) {
       timeEpoch++;
       ledgerEpoch++;
       searchEpoch++;
-      compareEpoch++;
-      for (const region of [timeView, ledgerSummary, clusterView, searchView, comparison]) region.replaceChildren();
+      comparison.setWindow(null);
+      for (const region of [timeView, ledgerSummary, clusterView, searchView]) region.replaceChildren();
       resourcePanel.show(null);
       detail.selection(null);
     }
@@ -121,12 +125,10 @@ function applyTime(fromMs, toMs) {
   status.textContent = '';
   const applied = { fromMs, toMs };
   timeWindow = applied;
+  comparison.setWindow(applied);
   resourcePanel.refresh();
   timeForm.elements.from.value = new Date(fromMs).toISOString().slice(0, -1);
   timeForm.elements.to.value = new Date(toMs).toISOString().slice(0, -1);
-  compareFirst = null;
-  compareEpoch++;
-  comparison.replaceChildren();
   const epoch = ++timeEpoch;
   const scopes = [...new Set([scopePick.value, secondPick.value].filter(Boolean))];
   const axis = node('p', new Date(fromMs).toISOString().slice(11, 23) + ' → '
@@ -193,55 +195,6 @@ async function timePage(scope, applied, epoch, host, timeline, controls, cursor)
         retry.disabled = true;
         timePage(scope, applied, epoch, host, timeline, controls, cursor);
       }));
-    }
-  }
-}
-
-async function compare(entry) {
-  if (stale || entry.from !== timeWindow?.fromMs || entry.to !== timeWindow?.toMs) {
-    comparison.replaceChildren(node('p', '该项来自另一时间窗。请返回原窗口再比较。'));
-    return;
-  }
-  const item = entry.activity.activity;
-  if (!compareFirst) {
-    compareFirst = item;
-    comparison.replaceChildren(node('h3', '两段比较'),
-      node('p', '已选第一端：' + scopeLabel(item.ownerScope) + ' · ' + item.activityId + '。请选择第二项。'),
-      button('清除比较选择', () => { compareFirst = null; comparison.replaceChildren(); }));
-    return;
-  }
-  const first = compareFirst;
-  if (first.activityId === item.activityId) {
-    comparison.append(node('p', '请选择不同且可唯一识别的活动。'));
-    return;
-  }
-  compareFirst = null;
-  const epoch = ++compareEpoch;
-  comparison.replaceChildren(node('p', '正在核验证据与共同时间窗…'));
-  try {
-    const data = await api.request(api.path('evidence/timeline', {
-      ...timeWindow, scope: first.ownerScope, first: first.activityId,
-      secondScope: item.ownerScope, second: item.activityId
-    }));
-    if (epoch !== compareEpoch) return;
-    const evidence = data.comparisonEvidence, pair = data.comparison;
-    if (evidence?.first?.activity?.activityId !== first.activityId
-        || evidence?.first?.activity?.ownerScope !== first.ownerScope
-        || evidence?.second?.activity?.activityId !== item.activityId
-        || evidence?.second?.activity?.ownerScope !== item.ownerScope) throw new Error('比较结果的端点身份不符。');
-    comparison.replaceChildren(node('h3', '两段比较'),
-      node('p', '第一端 · ' + scopeLabel(first.ownerScope) + ' · ' + ms(evidence.first.durationMs)
-        + (evidence.first.reason ? ' · ' + (reasons[evidence.first.reason] || evidence.first.reason) : '')),
-      node('p', '第二端 · ' + scopeLabel(item.ownerScope) + ' · ' + ms(evidence.second.durationMs)
-        + (evidence.second.reason ? ' · ' + (reasons[evidence.second.reason] || evidence.second.reason) : '')),
-      node('p', evidence.commonWindow && pair
-        ? '重叠 ' + ms(pair.overlapMs) + ' · 并集 ' + ms(pair.coverageMs) + ' · 耗时和 '
-          + ms(pair.activitySumMs) + '。重叠不等于等待。'
-        : '不可比较：没有两段可信的共同时间区间；保留可验证的单项。'));
-  } catch (error) {
-    if (epoch === compareEpoch) {
-      comparison.replaceChildren();
-      problem(error, comparison);
     }
   }
 }

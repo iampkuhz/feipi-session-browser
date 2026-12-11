@@ -276,7 +276,7 @@ test('two Agent lanes use equal scales and compare only API-verified intervals',
         await page.screenshot({ path: info.outputPath('execution-analysis-1360.png'), fullPage: true });
       } else {
         await expect(comparison).toContainText('不可比较');
-        await expect(comparison).toContainText('第一端 · 主会话 · 400 ms');
+        await expect(comparison).toContainText('第一端 · 原生任务 · 主会话 · 400 ms');
         await expect(comparison).toContainText('时钟不可核实');
         await expect(comparison).not.toContainText('重叠 250');
       }
@@ -381,5 +381,73 @@ test('resource comparison retains the first endpoint across kinds, but not acros
     await pick.click();
     await group.getByRole('button', { name: '清除资源比较选择' }).click();
     await expect(group.getByRole('heading')).toBeFocused();
+  });
+});
+
+test('resource and timeline share one comparison selection in both orders', async ({ page, request, baseURL }, info) => {
+  await page.setViewportSize({ width: 1024, height: 860 });
+  const tool = event('response_item', { type: 'function_call', call_id: 'synthetic-t2',
+    id: 'synthetic-t2', name: 'mcp__synthetic__lookup', arguments: '{}' });
+  const mark = event('feipi_resource_interval_v1', { kind: 'mcp', operation: 'execute',
+    resource_event: 3, resource_fragment: 0, clock: 'recorded_utc',
+    started_at: stamp(700), completed_at: stamp(1700) });
+  const pairs = [];
+  page.on('request', req => {
+    const url = new URL(req.url());
+    if (url.pathname.endsWith('/evidence/timeline') && url.searchParams.has('first')) {
+      pairs.push(Object.fromEntries(url.searchParams));
+    }
+  });
+  await withImport(request, baseURL, [tool, usage(1), mark, task('synthetic-a2', 1500, 2000)], async detail => {
+    await page.goto(detail);
+    await page.getByRole('link', { name: '执行分析', exact: true }).click();
+    await expect(page.locator('[data-time-view] .ea-lane .ea-chips').first()).toBeVisible();
+    await time(page, 0, 2750);
+    const group = page.locator('[data-resource-group]');
+    const timeline = page.locator('[data-comparison]');
+    const resource = group.getByRole('button', { name: '选择资源比较活动 #5', exact: true });
+    const taskRow = page.locator('[data-time-view]').getByRole('button', { name: /原生任务.*500 ms/ });
+    const chooseTask = async () => {
+      await taskRow.click();
+      await page.getByRole('button', { name: '加入两段比较' }).click();
+    };
+    await page.getByRole('combobox', { name: '聚类', exact: true }).selectOption('mcp');
+    await resource.focus();
+    await page.keyboard.press('Enter');
+    await expect(timeline).toContainText('已选第一项：MCP');
+    await resource.click();
+    await expect(timeline).toContainText('请选择不同的活动');
+    expect(pairs).toHaveLength(0);
+
+    const totals = '两项重叠 200 ms · 并集 1,300 ms · 耗时和 1,500 ms。重叠不等于等待。';
+    await chooseTask();
+    await expect(timeline).toContainText(totals);
+    await expect(timeline).toContainText('第一端 · MCP · 主会话 · 1,000 ms');
+    await expect(group.getByRole('status')).toHaveAttribute('aria-live', 'off');
+
+    await chooseTask();
+    await expect(group.getByRole('status')).toContainText('已选第一项：原生任务 · 主会话');
+    await resource.click();
+    await expect(group.getByRole('status')).toContainText(totals);
+    await expect(group.getByRole('status')).toContainText('第二端 · MCP · 主会话 · 1,000 ms');
+    await expect(timeline.getByRole('status')).toHaveAttribute('aria-live', 'off');
+    await group.screenshot({ path: info.outputPath('execution-analysis-mixed-1024.png') });
+
+    expect(pairs).toHaveLength(2);
+    const ids = [pairs[0].first, pairs[0].second];
+    expect(ids[0]).toMatch(/^execution-capture:/);
+    expect(ids[1]).toMatch(/^execution-time:/);
+    expect(pairs).toEqual([ids, ids.slice().reverse()].map(([first, second]) => ({
+      fromMs: String(zero), toMs: String(zero + 2750), scope: 'main',
+      first, secondScope: 'main', second
+    })));
+
+    await resource.click();
+    await timeline.getByRole('button', { name: '清除比较选择' }).click();
+    await expect(group.getByRole('status')).toBeEmpty();
+    await resource.click();
+    await time(page, 1600, 2100);
+    await expect(group.getByRole('status')).toBeEmpty();
+    await expect(timeline.getByRole('status')).toBeEmpty();
   });
 });
