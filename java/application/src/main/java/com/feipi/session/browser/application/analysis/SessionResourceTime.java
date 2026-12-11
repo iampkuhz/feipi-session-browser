@@ -34,11 +34,46 @@ public final class SessionResourceTime {
       long to)
       throws IOException {
     SessionTaskTimeline.validateScope(scope);
-    if (!List.of("skill", "markdown", "mcp").contains(kind)
-        || key != null && !key.matches("[a-f0-9]{64}"))
+    if (!resourceKind(kind) || key != null && !key.matches("[a-f0-9]{64}"))
       throw new IllegalArgumentException("invalid resource group");
     var window = new Window(UTC, from, to);
     var group = new Group(scope, kind, key);
+    var input = collect(content, group);
+    var cohort = cohort(content, revision, scope, window);
+    var binding = bind(cohort, input);
+    var results = binding.members().stream().map(Member::time).toList();
+    return new View(
+        ExecutionTime.summarize(cohort, results),
+        ExecutionTime.distribution(cohort, kind, results),
+        binding.members(),
+        input.observed,
+        input.observed - binding.members().size(),
+        binding.ambiguous(),
+        input.limited || input.observationLimited);
+  }
+
+  /** 按同一窗口验证各类别端点；不以当前组的统计过滤替代比较资格。 */
+  public static List<Result> comparisonActivities(
+      NormalizedSessionContent content, String revision, String scope, long from, long to)
+      throws IOException {
+    SessionTaskTimeline.validateScope(scope);
+    var cohort = cohort(content, revision, scope, new Window(UTC, from, to));
+    return bind(cohort, collect(content, new Group(scope, null, null))).members().stream()
+        .map(Member::time)
+        .toList();
+  }
+
+  private static ExecutionTime.Cohort cohort(
+      NormalizedSessionContent content, String revision, String scope, Window window) {
+    return new ExecutionTime.Cohort(
+        revision, window, content.header().agent().getValue(), scope, "main".equals(scope) ? 0 : 1);
+  }
+
+  private static boolean resourceKind(String kind) {
+    return "skill".equals(kind) || "markdown".equals(kind) || "mcp".equals(kind);
+  }
+
+  private static Input collect(NormalizedSessionContent content, Group group) throws IOException {
     var input = new Input();
     var agent = content.header().agent();
     int examined = 0;
@@ -54,7 +89,7 @@ public final class SessionResourceTime {
               "main".equals(call.scope().getValue())
                   ? "main"
                   : call.subagentId().map(id -> "subagent:" + id).orElse("");
-          if (!scope.equals(owner)) continue;
+          if (!group.scope().equals(owner)) continue;
           var candidates = CallReadingEvidence.activitySources(agent, call);
           input.observationLimited |= candidates.limited();
           for (var source : candidates.items()) {
@@ -69,7 +104,7 @@ public final class SessionResourceTime {
               input
                   .resources
                   .computeIfAbsent(
-                      new Anchor(stream, source.eventIndex(), source.fragment()),
+                      new Anchor(stream, source.eventIndex(), source.fragment(), source.kind()),
                       unused -> new ArrayList<>())
                   .add(new MemberSource(call.callId(), call.callIndex(), source));
           }
@@ -82,8 +117,8 @@ public final class SessionResourceTime {
             break;
           }
           if (!(entry.payload() instanceof Map<?, ?> fields)
-              || !scope.equals(text(fields, "scope"))
-              || !kind.equals(text(fields, "kind"))) continue;
+              || !group.scope().equals(text(fields, "scope"))
+              || !group.accepts(text(fields, "kind"))) continue;
           var capture = Capture.read(entry.unitKey(), entry.eventOrder(), fields);
           if (capture != null)
             input
@@ -93,16 +128,11 @@ public final class SessionResourceTime {
         }
       }
     }
-    return aggregate(group, revision, window, agent.getValue(), input);
+    return input;
   }
 
-  private static View aggregate(
-      Group group, String revision, Window window, String origin, Input input) {
+  private static Binding bind(ExecutionTime.Cohort cohort, Input input) {
     var members = new ArrayList<Member>();
-    var cohort =
-        new ExecutionTime.Cohort(
-            revision, window, origin, group.scope(), "main".equals(group.scope()) ? 0 : 1);
-    int bound = 0;
     int uncertain = 0;
     // 单个采集记录不能同时绑定多个来源；不完整扫描也不能断言绑定唯一。
     if (!input.limited && !input.observationLimited) {
@@ -116,25 +146,27 @@ public final class SessionResourceTime {
         }
         var capture = captures.getFirst();
         var member = sources.getFirst();
-        if (!capture.belongs(group.kind(), member.resource())) continue;
-        bound++;
-        var id = new Activity(capture.ref(), origin, group.kind(), group.scope(), cohort.level());
+        String kind = member.resource().kind();
+        if (!capture.belongs(kind, member.resource())) continue;
+        var id =
+            new Activity(capture.ref(), cohort.origin(), kind, cohort.ownerScope(), cohort.level());
         var fact = new Source(capture.ref(), id, capture.clock(), capture.start(), capture.end());
         var claim = new Claim(capture.ref(), id, capture.clock(), capture.start(), capture.end());
-        var result = new TimeEvidence(revision, List.of(fact)).verifyTime(claim, window);
+        var result =
+            new TimeEvidence(cohort.revision(), List.of(fact)).verifyTime(claim, cohort.window());
         members.add(new Member(result, member, capture.event()));
       }
     }
-    var results = members.stream().map(Member::time).toList();
-    return new View(
-        ExecutionTime.summarize(cohort, results),
-        ExecutionTime.distribution(cohort, group.kind(), results),
-        List.copyOf(members),
-        input.observed,
-        input.observed - bound,
-        uncertain,
-        input.limited || input.observationLimited);
+    return new Binding(List.copyOf(members), uncertain);
   }
+
+  /**
+   * 按源证据核实的资源成员。
+   *
+   * @param members 已建立唯一绑定的成员，可能缺结束或时钟
+   * @param ambiguous 存在重复来源或采集的观察数
+   */
+  private record Binding(List<Member> members, int ambiguous) {}
 
   /** 有界扫描的中间计数与绑定候选。 */
   private static final class Input {
@@ -150,14 +182,18 @@ public final class SessionResourceTime {
    * 用户选择的作用域与资源身份。
    *
    * @param scope 所选资源作用域
-   * @param kind 资源类别
+   * @param kind 资源类别，空为比较时的全部受支持类别
    * @param key 具体资源的不透明身份，空值表示类别
    */
   private record Group(String scope, String kind, String key) {
     boolean matches(ActivitySource source) {
       return scope.equals(source.scope())
-          && kind.equals(source.kind())
+          && accepts(source.kind())
           && (key == null || key.equals(source.resourceKey()));
+    }
+
+    boolean accepts(String candidate) {
+      return kind == null ? resourceKind(candidate) : kind.equals(candidate);
     }
   }
 
@@ -167,8 +203,9 @@ public final class SessionResourceTime {
    * @param stream 冻结原生逻辑流身份
    * @param event 资源来源事件序号
    * @param fragment 事件内资源片段序号
+   * @param kind 资源类别，不让其它类别声明覆盖同一位置
    */
-  private record Anchor(String stream, int event, int fragment) {}
+  private record Anchor(String stream, int event, int fragment, String kind) {}
 
   /**
    * 保留已声明的计时锚和原生边界。
@@ -198,7 +235,7 @@ public final class SessionResourceTime {
             end = SessionTaskTimeline.epochMillis(rawEnd);
         boolean invalid = !rawStart.isEmpty() && start == null || !rawEnd.isEmpty() && end == null;
         return new Capture(
-            new Anchor(stream, resource, fragment),
+            new Anchor(stream, resource, fragment, text(fields, "kind")),
             ref,
             event,
             text(fields, "operation"),

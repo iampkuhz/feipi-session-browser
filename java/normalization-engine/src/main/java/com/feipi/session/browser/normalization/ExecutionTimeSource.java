@@ -128,6 +128,7 @@ final class ExecutionTimeSource {
     if (key.isEmpty()) return evidence;
     var withStream = new LinkedHashMap<>(evidence);
     withStream.put(SourceReadingEvidence.ANALYSIS_CALL_STREAM, key.orElseThrow());
+    withStream.put(SourceReadingEvidence.ANALYSIS_CALL_EVENT, record.eventIndex());
     return withStream;
   }
 

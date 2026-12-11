@@ -21,6 +21,12 @@ public record SourceReadingEvidence(String kind, String text) {
   /** 内部调用帧的原生逻辑流身份。 */
   public static final String ANALYSIS_CALL_STREAM = "analysis_call_stream";
 
+  /** 原生调用帧所在事件，只在同一来源流内用于核验先后。 */
+  public static final String ANALYSIS_CALL_EVENT = "analysis_call_event";
+
+  /** 原生工具结果所在逻辑流身份。 */
+  public static final String ANALYSIS_RESULT_STREAM = "analysis_result_stream";
+
   /** 同一出站捕获的逐位置来源锚点，不从正文或工具 ID 推断。 */
   public static final String ANALYSIS_OUTBOUND_PART = "analysis_outbound_part";
 

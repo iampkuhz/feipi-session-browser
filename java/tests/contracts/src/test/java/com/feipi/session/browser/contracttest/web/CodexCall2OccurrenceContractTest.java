@@ -201,6 +201,83 @@ class CodexCall2OccurrenceContractTest {
         });
   }
 
+  @Test
+  void crossResourcePairUsesOriginalMembersAndSharedClippedWindow() throws Exception {
+    String events =
+        skill("/synthetic/timing/SKILL.md")
+            + nativeUsage(1)
+            + resourceCapture(
+                "skill",
+                "activate",
+                3,
+                "recorded_utc",
+                "2026-12-01T10:00:00.500Z",
+                "2026-12-01T10:00:01.250Z")
+            + declare("synthetic-mcp", "synthetic-mcp-declaration", "mcp__synthetic__lookup")
+            + nativeUsage(2)
+            + resourceCapture(
+                "mcp",
+                "execute",
+                6,
+                "recorded_utc",
+                "2026-12-01T10:00:00.700Z",
+                "2026-12-01T10:00:01.700Z")
+            + markdown("/synthetic/unverified")
+            + nativeUsage(3)
+            + resourceCapture(
+                "markdown",
+                "read",
+                9,
+                "unverified",
+                "2026-12-01T10:00:00.700Z",
+                "2026-12-01T10:00:01.700Z");
+    long zero = java.time.Instant.parse("2026-12-01T10:00:00Z").toEpochMilli();
+    exercise(
+        events,
+        (http, uploaded, other) -> {
+          for (String base : List.of(SCANNED, uploaded)) {
+            String path = base + "/evidence/timeline";
+            String window = path + "?fromMs=" + zero + "&toMs=" + (zero + 2750);
+            String skill =
+                http.get(window + "&resourceKind=skill")
+                    .at("/members/0/timing/activity/activityId")
+                    .asText();
+            String mcp =
+                http.get(window + "&resourceKind=mcp")
+                    .at("/members/0/timing/activity/activityId")
+                    .asText();
+            String unverified =
+                http.get(window + "&resourceKind=markdown")
+                    .at("/members/0/timing/activity/activityId")
+                    .asText();
+            String picks = "&first=" + skill + "&second=" + mcp;
+            for (String filter : List.of("", "&resourceKind=skill", "&resourceKind=mcp")) {
+              var pair = http.get(window + filter + picks);
+              assertThat(pair.at("/comparison/overlapMs").asLong()).isEqualTo(550);
+              assertThat(pair.at("/comparison/coverageMs").asLong()).isEqualTo(1200);
+              assertThat(pair.at("/comparison/activitySumMs").asLong()).isEqualTo(1750);
+              assertThat(pair.at("/comparisonEvidence/first/activity/kind").asText())
+                  .isEqualTo("skill");
+              assertThat(pair.at("/comparisonEvidence/second/activity/kind").asText())
+                  .isEqualTo("mcp");
+              assertThat(pair.at("/comparisonEvidence/first/durationMs").asLong()).isEqualTo(750);
+              assertThat(pair.at("/comparisonEvidence/second/durationMs").asLong()).isEqualTo(1000);
+            }
+            var clipped =
+                http.get(path + "?fromMs=" + (zero + 900) + "&toMs=" + (zero + 1600) + picks);
+            assertThat(clipped.at("/comparison/overlapMs").asLong()).isEqualTo(350);
+            assertThat(clipped.at("/comparison/coverageMs").asLong()).isEqualTo(700);
+            assertThat(clipped.at("/comparison/activitySumMs").asLong()).isEqualTo(1050);
+            var unknown = http.get(window + "&first=" + skill + "&second=" + unverified);
+            assertThat(unknown.path("comparison").isNull()).isTrue();
+            assertThat(unknown.at("/comparisonEvidence/first/durationMs").asLong()).isEqualTo(750);
+            assertThat(unknown.at("/comparisonEvidence/second/reason").asText())
+                .isEqualTo("CLOCK_UNVERIFIED");
+            http.request(window + picks + "&secondScope=subagent:synthetic-not-owner", 400);
+          }
+        });
+  }
+
   private static String resourceCapture(
       String kind, String operation, int event, String clock, String start, String end)
       throws Exception {
@@ -258,15 +335,58 @@ class CodexCall2OccurrenceContractTest {
         });
   }
 
+  @Test
+  void lateResultWithCorrectOccurrenceCannotBeInEarlierOutboundRequest() throws Exception {
+    exercise(
+        declare("early-tool", "early-declaration")
+            + nativeUsage(1)
+            + result("early-tool", "synthetic-early", SAME)
+            + declare("late-tool", "late-declaration")
+            + nativeUsage(2)
+            + result("late-tool", "synthetic-late", SAME)
+            + nativeUsage(3)
+            + outboundCapture(
+                0, "main", 5, "synthetic-early", "token_usage_ordinal:7", "early-tool")
+            + outboundCapture(1, "main", 8, "synthetic-late", "token_usage_ordinal:7", "late-tool"),
+        (http, uploaded, other) -> {
+          for (String base : List.of(SCANNED, uploaded)) {
+            var body =
+                JSON.createObjectNode()
+                    .put("needle", SAME)
+                    .put("fromCall", 1)
+                    .put("toCall", 4)
+                    .put("limit", 20);
+            body.putArray("fields").add("TOOL_RESULT");
+            var hits = http.search(base, body, 200).path("hits");
+            assertThat(hits).hasSize(2);
+            var early = http.get(hits.get(0).path("relationsPath").asText());
+            var late = http.get(hits.get(1).path("relationsPath").asText());
+            assertThat(early.path("outboundState").asText()).isEqualTo("observed");
+            assertThat(early.path("outbound")).hasSize(1);
+            assertThat(early.at("/outbound/0/part").asInt()).isZero();
+            assertThat(early.at("/outbound/0/callIndex").asInt()).isEqualTo(2);
+            assertThat(late.path("outboundState").asText()).isEqualTo("unknown");
+            assertThat(late.path("outbound")).isEmpty();
+            assertThat(late.at("/relations/targets/0/recordIndex").asInt()).isEqualTo(3);
+          }
+        });
+  }
+
   private static String outboundCapture(int part, String scope, int event, String result)
+      throws Exception {
+    return outboundCapture(part, scope, event, result, "token_usage_ordinal:8", "same-tool");
+  }
+
+  private static String outboundCapture(
+      int part, String scope, int event, String result, String target, String tool)
       throws Exception {
     var row = JSON.createObjectNode().put("type", "feipi_outbound_part_v1");
     row.putObject("payload")
-        .put("request_call_id", "token_usage_ordinal:8")
+        .put("request_call_id", target)
         .put("capture_id", "synthetic-s14")
         .put("request_part", part)
         .put("producer_scope", scope)
-        .put("result_tool_id", "same-tool")
+        .put("result_tool_id", tool)
         .put("result_event", event)
         .put("result_part", 0)
         .put("result_id", result);
@@ -971,10 +1091,14 @@ class CodexCall2OccurrenceContractTest {
   }
 
   private static String declare(String tool, String id) {
+    return declare(tool, id, "Read");
+  }
+
+  private static String declare(String tool, String id, String name) {
     return """
-        {"type":"response_item","payload":{"type":"function_call","call_id":"%s","id":"%s","name":"Read","arguments":"{}"}}
+        {"type":"response_item","payload":{"type":"function_call","call_id":"%s","id":"%s","name":"%s","arguments":"{}"}}
         """
-        .formatted(tool, id);
+        .formatted(tool, id, name);
   }
 
   private static String result(String tool, String id, String text) {

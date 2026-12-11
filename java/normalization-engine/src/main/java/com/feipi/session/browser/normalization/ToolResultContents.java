@@ -41,7 +41,13 @@ final class ToolResultContents {
     record.readingEvidence().stream()
         .filter(value -> SourceReadingEvidence.ANALYSIS_NATIVE_RESULT.equals(value.kind()))
         .findFirst()
-        .ifPresent(value -> fields.put("native_result_id", value.text()));
+        .ifPresent(
+            value -> {
+              fields.put("native_result_id", value.text());
+              ExecutionTimeSource.nativeStreamKey(record)
+                  .ifPresent(
+                      stream -> fields.put(SourceReadingEvidence.ANALYSIS_RESULT_STREAM, stream));
+            });
     return new SourceUnitCatalogEntry(
         sourceUnitKey(record, ordinal),
         path,

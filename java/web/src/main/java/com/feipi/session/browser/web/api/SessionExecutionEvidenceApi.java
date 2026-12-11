@@ -2,6 +2,7 @@ package com.feipi.session.browser.web.api;
 
 import com.feipi.session.browser.application.analysis.ExecutionTime;
 import com.feipi.session.browser.application.analysis.SessionEvidenceLedger;
+import com.feipi.session.browser.application.analysis.SessionResourceTime;
 import com.feipi.session.browser.application.analysis.SessionTaskTimeline;
 import com.feipi.session.browser.application.analysis.TimeEvidence;
 import com.feipi.session.browser.domain.normalized.NormalizedSessionContent;
@@ -59,15 +60,16 @@ final class SessionExecutionEvidenceApi {
       }
       long from = Long.parseLong(ctx.queryParam("fromMs"));
       long to = Long.parseLong(ctx.queryParam("toMs"));
-      if (ctx.queryParam("resourceKind") != null) {
-        SessionResourceTimeApi.send(ctx, loaded, content, revision, owner, from, to);
-        return;
-      }
+      var window = new TimelineWindow(revision, owner, from, to);
       String secondScope =
           ctx.queryParam("secondScope") == null ? owner : ctx.queryParam("secondScope");
       var endpoints = new Endpoints(ctx.queryParam("first"), secondScope, ctx.queryParam("second"));
       if (!secondScope.equals(owner) && (endpoints.first() == null || endpoints.second() == null))
         throw new IllegalArgumentException("comparison scope requires both activity anchors");
+      if (ctx.queryParam("resourceKind") != null) {
+        SessionResourceTimeApi.send(ctx, loaded, content, window, endpoints);
+        return;
+      }
       String scope =
           List.of(loaded.apiBase(), owner, Long.toString(from), Long.toString(to)).toString();
       String cursor = ctx.queryParam("cursor");
@@ -76,7 +78,8 @@ final class SessionExecutionEvidenceApi {
               ? 0
               : Integer.parseInt(SessionContentCursor.open(cursor, scope, revision).getFirst());
       var view = SessionTaskTimeline.read(content, revision, owner, secondScope, from, to);
-      ctx.json(page(view, offset, scope, revision, endpoints, loaded.apiBase()));
+      var compared = compare(content, window, endpoints, view.comparisonActivities());
+      ctx.json(page(view, offset, scope, revision, compared, loaded.apiBase()));
     } catch (SessionContentCursor.StaleHandleException stale) {
       ctx.status(409).json(new ApiErrorResponse("time_window_stale", "索引已更新，请重新取窗口"));
     } catch (IllegalArgumentException | ArithmeticException invalid) {
@@ -91,7 +94,7 @@ final class SessionExecutionEvidenceApi {
       int offset,
       String scope,
       String revision,
-      Endpoints endpoints,
+      ExecutionTime.Comparison compared,
       String base) {
     var active =
         view.activities().stream()
@@ -109,7 +112,6 @@ final class SessionExecutionEvidenceApi {
         active.subList(offset, end).stream()
             .map(result -> activity(result, summary.totals().orElse(null), base))
             .toList();
-    var compared = pair(view.comparisonActivities(), summary.cohort().ownerScope(), endpoints);
     return new TimePage(
         summary(summary),
         distribution(distribution),
@@ -119,12 +121,7 @@ final class SessionExecutionEvidenceApi {
         view.unclassifiedRecords(),
         view.budgetLimited(),
         compared == null ? null : compared.pair().orElse(null),
-        compared == null
-            ? null
-            : new ComparisonEvidence(
-                compared.commonWindow(),
-                activity(compared.first(), null, base),
-                activity(compared.second(), null, base)));
+        comparisonEvidence(compared, base));
   }
 
   static SummaryView summary(ExecutionTime.Summary summary) {
@@ -196,29 +193,77 @@ final class SessionExecutionEvidenceApi {
    * @param secondScope 第二端的拥有作用域
    * @param second 第二端活动标识
    */
-  private record Endpoints(String first, String secondScope, String second) {}
+  record Endpoints(String first, String secondScope, String second) {}
 
-  private static ExecutionTime.Comparison pair(
-      List<TimeEvidence.Result> results, String owner, Endpoints endpoints) {
-    String first = endpoints.first();
-    String second = endpoints.second();
+  /**
+   * 当前快照内共用的半开时间窗。
+   *
+   * @param revision 冻结索引身份
+   * @param owner 第一端的拥有作用域
+   * @param from 窗口起点
+   * @param to 窗口的排他终点
+   */
+  record TimelineWindow(String revision, String owner, long from, long to) {
+    List<TimeEvidence.Result> resources(NormalizedSessionContent content, String scope)
+        throws IOException {
+      return SessionResourceTime.comparisonActivities(content, revision, scope, from, to);
+    }
+  }
+
+  static ExecutionTime.Comparison compare(
+      NormalizedSessionContent content,
+      TimelineWindow window,
+      Endpoints endpoints,
+      List<TimeEvidence.Result> loadedTasks)
+      throws IOException {
+    String first = endpoints.first(), second = endpoints.second();
     if (first == null && second == null) return null;
     if (first == null || second == null || first.equals(second))
       throw new IllegalArgumentException("choose two distinct activities");
+    String owner = window.owner(), secondOwner = endpoints.secondScope();
+    boolean firstResource = first.startsWith("execution-capture:");
+    boolean secondResource = second.startsWith("execution-capture:");
+    List<TimeEvidence.Result> tasks = loadedTasks;
+    if (tasks == null && (!firstResource || !secondResource)) {
+      tasks =
+          SessionTaskTimeline.read(
+                  content, window.revision(), owner, secondOwner, window.from(), window.to())
+              .comparisonActivities();
+    }
+    var firstItems = firstResource ? window.resources(content, owner) : tasks;
+    var secondItems =
+        !secondResource
+            ? tasks
+            : firstResource && secondOwner.equals(owner)
+                ? firstItems
+                : window.resources(content, secondOwner);
     return ExecutionTime.compare(
-        find(results, owner, first), find(results, endpoints.secondScope(), second));
+        find(firstItems, owner, first), find(secondItems, secondOwner, second));
+  }
+
+  static ComparisonEvidence comparisonEvidence(ExecutionTime.Comparison compared, String base) {
+    return compared == null
+        ? null
+        : new ComparisonEvidence(
+            compared.commonWindow(),
+            activity(compared.first(), null, base),
+            activity(compared.second(), null, base));
   }
 
   private static TimeEvidence.Result find(
       List<TimeEvidence.Result> results, String scope, String id) {
-    return results.stream()
-        .filter(
-            item ->
-                scope.equals(item.activity().ownerScope())
-                    && id.equals(item.activity().activityId()))
-        .filter(item -> item.reason() != TimeEvidence.Reason.OUTSIDE_WINDOW)
-        .findFirst()
-        .orElseThrow(() -> new IllegalArgumentException("unknown activity in this window"));
+    var matches =
+        results.stream()
+            .filter(
+                item ->
+                    scope.equals(item.activity().ownerScope())
+                        && id.equals(item.activity().activityId()))
+            .filter(item -> item.reason() != TimeEvidence.Reason.OUTSIDE_WINDOW)
+            .limit(2)
+            .toList();
+    if (matches.size() != 1)
+      throw new IllegalArgumentException("unknown or ambiguous activity in this window");
+    return matches.getFirst();
   }
 
   private static NormalizedSessionContent content(Context ctx, LoadedDetail loaded) {

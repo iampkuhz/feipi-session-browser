@@ -323,13 +323,13 @@ test('resource groups keep full-window percentiles across paging and reopen exac
     await group.getByRole('button', { name: '下一页资源成员' }).click();
     await expect(members).toHaveCount(22);
     await expect(group.getByText(/P50 10 ms/)).toHaveText(summary);
-    const picks = group.getByRole('button', { name: /^选择组内比较活动/ });
+    const picks = group.getByRole('button', { name: /^选择资源比较活动/ });
     await picks.nth(0).click();
     await picks.nth(1).click();
-    await expect(group).toContainText('组内两项重叠 1 ms');
+    await expect(group).toContainText('两项重叠 1 ms');
     await picks.nth(0).click();
     await picks.last().click();
-    await expect(group).toContainText('组内两项不可比较');
+    await expect(group).toContainText('两项不可比较');
     await members.first().click();
     await expect(page.locator('[data-reader-body]')).toContainText('资源事件 #3 · 采集事件 #5');
     await page.getByRole('button', { name: '返回分析位置' }).click();
@@ -337,5 +337,49 @@ test('resource groups keep full-window percentiles across paging and reopen exac
     await page.screenshot({ path: info.outputPath('execution-analysis-resource-1024.png'), fullPage: true });
     await select.selectOption('skill');
     await expect(group).toContainText('当前组没有可信时长；未知不是 0');
+  });
+});
+
+test('resource comparison retains the first endpoint across kinds, but not across time windows', async ({ page, request, baseURL }, info) => {
+  await page.setViewportSize({ width: 1024, height: 860 });
+  const mark = (kind, operation, resource_event, start, end) => event('feipi_resource_interval_v1', {
+    kind, operation, resource_event, resource_fragment: 0, clock: 'recorded_utc',
+    started_at: stamp(start), completed_at: stamp(end)
+  });
+  const mcp = event('response_item', { type: 'function_call', call_id: 'synthetic-t2',
+    id: 'synthetic-t2', name: 'mcp__synthetic__lookup', arguments: '{}' });
+  await withImport(request, baseURL, [
+    event('response_item', { type: 'message', role: 'developer',
+      content: '<skill>\n<name>timed</name>\n<path>/synthetic/timed/SKILL.md</path>\nInstructions\n</skill>' }),
+    usage(1), mark('skill', 'activate', 3, 500, 1250),
+    mcp, usage(2), mark('mcp', 'execute', 6, 700, 1700)
+  ], async detail => {
+    await page.goto(detail + '/analysis');
+    await time(page, 0, 2750);
+    const select = page.getByRole('combobox', { name: '聚类', exact: true });
+    const group = page.locator('[data-resource-group]');
+    const pick = group.getByRole('button', { name: /^选择资源比较活动/ });
+    await select.selectOption('skill');
+    await expect(group).toContainText('采集事件 #5 · 750 ms');
+    await pick.focus();
+    await page.keyboard.press('Enter');
+    await expect(group).toContainText('已选第一项：Skill');
+    await select.selectOption('mcp');
+    await expect(group).toContainText('已选第一项：Skill');
+    await pick.focus();
+    await page.keyboard.press('Enter');
+    await expect(group).toContainText('第一端 · Skill');
+    await expect(group).toContainText('第二端 · MCP');
+    await expect(group).toContainText('两项重叠 550 ms · 并集 1,200 ms · 耗时和 1,750 ms。重叠不等于等待。');
+    await group.screenshot({ path: info.outputPath('execution-analysis-cross-resource-1024.png') });
+
+    await pick.click();
+    await expect(group).toContainText('已选第一项：MCP');
+    await time(page, 900, 1600);
+    await expect(group).not.toContainText('已选第一项');
+    await expect(group).toContainText('采集事件 #8 · 700 ms');
+    await pick.click();
+    await group.getByRole('button', { name: '清除资源比较选择' }).click();
+    await expect(group.getByRole('heading')).toBeFocused();
   });
 });

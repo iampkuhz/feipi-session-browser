@@ -1,7 +1,7 @@
 import { button, countSummary, kinds, ms, node, number, reasons, scopeLabel, track } from './view.js';
 
 export function resourceGroups(host, api, reader, getWindow, problem) {
-  let revision = 0, group;
+  let revision = 0, comparisonEpoch = 0, group, first, firstWindow;
   const supports = kind => ['skill', 'markdown', 'mcp'].includes(kind);
 
   function show(kind, scope, key) {
@@ -11,13 +11,16 @@ export function resourceGroups(host, api, reader, getWindow, problem) {
 
   function refresh() {
     const generation = ++revision;
+    const window = getWindow();
+    if (window !== firstWindow) first = null;
     host.hidden = !group;
     host.replaceChildren();
     if (!group) return;
     const chosen = { ...group };
-    host.append(node('h3', (kinds[chosen.resourceKind] || chosen.resourceKind)
-      + (chosen.resourceKey ? ' · 所选具体资源' : ' · 类别整体') + '时间分布'));
-    const window = getWindow();
+    const heading = node('h3', (kinds[chosen.resourceKind] || chosen.resourceKind)
+      + (chosen.resourceKey ? ' · 所选具体资源' : ' · 类别整体') + '时间分布');
+    heading.tabIndex = -1;
+    host.append(heading);
     if (!window) {
       host.append(node('p', '先选择时间线共用的 UTC 时间窗。'));
       return;
@@ -25,35 +28,61 @@ export function resourceGroups(host, api, reader, getWindow, problem) {
     const params = { ...window, ...chosen };
     host.append(node('p', scopeLabel(chosen.scope)
       + ' · 统计整个 UTC 时间窗，不随成员翻页变化，不混用 Agent 道或调用窗的总体。'));
-    const summary = node('div'), members = node('div', null, 'ea-stack'), footer = node('div'), comparison = node('div');
+    const summary = node('div'), members = node('div', null, 'ea-stack'), footer = node('div');
+    const comparison = node('div'), message = node('div');
+    message.setAttribute('role', 'status');
+    const clear = button('清除资源比较选择', () => {
+      first = null;
+      comparisonEpoch++;
+      message.replaceChildren();
+      clear.hidden = true;
+      heading.focus();
+    });
     summary.textContent = '正在核对资源绑定…';
-    host.append(summary, members, footer, comparison);
-    let first = null, comparisonEpoch = 0;
+    comparison.append(message, clear);
+    host.append(summary, comparison, members, footer);
+
+    function pending() {
+      clear.hidden = !first;
+      if (!first) return;
+      message.replaceChildren(node('p', '已选第一项：' + activityLabel(first)
+        + '。可切换资源组后选择第二项。'));
+    }
+    pending();
 
     async function compare(timing) {
-      const id = timing.activity.activityId;
-      if (!first || first === id) {
-        first = id;
-        comparisonEpoch++;
-        comparison.textContent = '已选第一项；选择组内另一个活动比较。';
+      const item = timing.activity;
+      const epoch = ++comparisonEpoch;
+      if (!first || first.activityId === item.activityId) {
+        first = item;
+        firstWindow = window;
+        pending();
         return;
       }
-      const query = { ...params, first, second: id };
-      const epoch = ++comparisonEpoch;
+      const prior = first;
+      const query = { ...window, scope: prior.ownerScope, first: prior.activityId,
+        secondScope: item.ownerScope, second: item.activityId };
       first = null;
+      clear.hidden = false;
+      message.replaceChildren(node('p', '正在核验两端与共同时间窗…'));
       try {
         const answer = await api.request(api.path('evidence/timeline', query));
         if (generation !== revision || epoch !== comparisonEpoch) return;
-        const p = answer.comparison;
+        const pair = answer.comparison;
         const endpoints = answer.comparisonEvidence;
-        if (endpoints?.first?.activity?.activityId !== query.first
-            || endpoints?.second?.activity?.activityId !== query.second) throw new Error('比较的资源范围不一致。');
-        comparison.textContent = p && endpoints.commonWindow
-          ? '组内两项重叠 ' + ms(p.overlapMs) + ' · 并集 ' + ms(p.coverageMs)
-            + ' · 耗时和 ' + ms(p.activitySumMs) + '。不代表等待。'
-          : '组内两项不可比较；至少一项没有完整可信区间。';
+        if (!matches(endpoints?.first, prior) || !matches(endpoints?.second, item)) {
+          throw new Error('比较结果的资源身份不符。');
+        }
+        message.replaceChildren(describe('第一端', endpoints.first), describe('第二端', endpoints.second),
+          node('p', pair && endpoints.commonWindow
+            ? '两项重叠 ' + ms(pair.overlapMs) + ' · 并集 ' + ms(pair.coverageMs)
+              + ' · 耗时和 ' + ms(pair.activitySumMs) + '。重叠不等于等待。'
+            : '两项不可比较；没有两段可信的共同时间区间。'));
       } catch (error) {
-        if (generation === revision && epoch === comparisonEpoch) problem(error, comparison);
+        if (generation === revision && epoch === comparisonEpoch) {
+          message.replaceChildren();
+          problem(error, message);
+        }
       }
     }
     function item(member) {
@@ -77,7 +106,7 @@ export function resourceGroups(host, api, reader, getWindow, problem) {
           trigger => reader.payload('原生资源的载荷', resource.payloadPath, trigger)));
       }));
       plot.append(locate, track(timing, params.fromMs, params.toMs));
-      row.append(plot, button('选择组内比较活动 #' + member.captureEvent, () => compare(timing)));
+      row.append(plot, button('选择资源比较活动 #' + member.captureEvent, () => compare(timing)));
       return row;
     }
     async function load(cursor, trigger) {
@@ -112,6 +141,21 @@ export function resourceGroups(host, api, reader, getWindow, problem) {
   }
   return { show, refresh, supports };
 }
+function activityLabel(activity) {
+  return (kinds[activity.kind] || activity.kind) + ' · ' + scopeLabel(activity.ownerScope)
+    + ' · ' + activity.activityId;
+}
+
+function matches(result, expected) {
+  return result?.activity?.activityId === expected.activityId
+    && result.activity.ownerScope === expected.ownerScope && result.activity.kind === expected.kind;
+}
+
+function describe(label, result) {
+  return node('p', label + ' · ' + activityLabel(result.activity) + ' · ' + ms(result.durationMs)
+    + (result.reason ? ' · ' + (reasons[result.reason] || result.reason) : ''));
+}
+
 function stamp(value) {
   return value == null ? '未知' : new Date(value).toISOString();
 }

@@ -50,8 +50,9 @@ public final class OutboundResultEvidence {
    * @param stream 调用帧的原生逻辑流身份
    * @param payload Request 载荷身份
    * @param index 调用的归一化记录序号
+   * @param event 原生调用帧事件序号
    */
-  private record CallAnchor(String scope, String stream, String payload, int index) {}
+  private record CallAnchor(String scope, String stream, String payload, int index, int event) {}
 
   /**
    * 同一请求内一个出站位置。
@@ -95,10 +96,17 @@ public final class OutboundResultEvidence {
    * 生产目录的精确事件位置。
    *
    * @param id 唯一原生输出身份
+   * @param stream 原生生产事件所在的逻辑流
    * @param event 原生生产事件序号
    * @param part 事件内结果部件序号
    */
-  private record NativeResult(NativeId id, int event, int part) {}
+  private record NativeResult(NativeId id, String stream, int event, int part) {
+    boolean precedes(CallAnchor target, Capture capture) {
+      // 只比较同一原生流中的事件序号，绝不把其它流的局部序号当共同时间。
+      if (stream.equals(target.stream())) return event < target.event() && event < capture.event();
+      return !target.scope().equals(capture.producerScope());
+    }
+  }
 
   /** 复用 occurrence 投影的目录读取，不增加关系页 replay。 */
   static final class Scan {
@@ -126,12 +134,17 @@ public final class OutboundResultEvidence {
               : call.subagentId().map(id -> "subagent:" + id).orElse("");
       String stream =
           text(call.attributionCandidates(), SourceReadingEvidence.ANALYSIS_CALL_STREAM);
-      if (scope.isEmpty() || !stream.matches("[a-f0-9]{64}")) {
+      var frameEvent = call.attributionCandidates().get(SourceReadingEvidence.ANALYSIS_CALL_EVENT);
+      if (scope.isEmpty()
+          || !stream.matches("[a-f0-9]{64}")
+          || !(frameEvent instanceof Integer event)
+          || event < 0) {
         ambiguousCalls.add(call.callId());
         return;
       }
       String prefix = "main".equals(scope) ? "main" : "sa";
-      var item = new CallAnchor(scope, stream, prefix + ":req:" + call.callId(), call.callIndex());
+      var item =
+          new CallAnchor(scope, stream, prefix + ":req:" + call.callId(), call.callIndex(), event);
       if (calls.putIfAbsent(call.callId(), item) != null) ambiguousCalls.add(call.callId());
     }
 
@@ -155,8 +168,11 @@ public final class OutboundResultEvidence {
       if (tool.isEmpty() || !id.matches("[A-Za-z0-9_.:+-]{1,256}")) return;
       var identity = new NativeId(tool, id);
       producerIds.merge(identity, 1, Integer::sum);
-      producers.putIfAbsent(
-          entry.unitKey(), new NativeResult(identity, entry.eventOrder(), entry.partIndex()));
+      String stream = text(fields, SourceReadingEvidence.ANALYSIS_RESULT_STREAM);
+      if (stream.matches("[a-f0-9]{64}") && entry.eventOrder() >= 0)
+        producers.putIfAbsent(
+            entry.unitKey(),
+            new NativeResult(identity, stream, entry.eventOrder(), entry.partIndex()));
     }
 
     private void capture(int event, Map<?, ?> data) {
@@ -198,7 +214,7 @@ public final class OutboundResultEvidence {
             || !scope.equals(seen.producerScope())
             || !tool.equals(seen.tool())
             || !producer.id().id().equals(seen.resultId())
-            || call.scope().equals(seen.producerScope()) && producer.event() >= seen.event()
+            || !producer.precedes(call, seen)
             || producer.event() != seen.resultEvent()
             || producer.part() != seen.resultPart()) continue;
         if (targets.size() == MAX_TARGETS) return new Result("partial", List.copyOf(targets));
