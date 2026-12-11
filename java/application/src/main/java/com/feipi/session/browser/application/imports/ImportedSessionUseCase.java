@@ -33,6 +33,13 @@ public final class ImportedSessionUseCase implements AutoCloseable {
     return imports.create(input, filename, source).metadata();
   }
 
+  /** 提交本次转录与可选的 Claude 终态计量摘要。 */
+  public ImportedSessionMetadata create(
+      InputStream input, String filename, NormalizedAgent source, String claudeEvidence)
+      throws IOException {
+    return imports.create(input, filename, source, claudeEvidence).metadata();
+  }
+
   /** 查询独立导入的显示元信息。 */
   public Optional<ImportedSessionMetadata> find(String importId) {
     return imports.find(importId).map(analysis -> analysis.metadata());

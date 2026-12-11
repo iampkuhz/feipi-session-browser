@@ -12,6 +12,9 @@ package com.feipi.session.browser.index.api.imports;
 public record ImportLimits(
     long maxFileBytes, int maxRecords, int maxRecordChars, int maxImports, long maxStoredBytes) {
 
+  /** 为现有 multipart 总预算保留表单头部空间。 */
+  public static final int CLAUDE_EVIDENCE_BYTES = 32 * 1024;
+
   /** 校验资源策略，避免无界或不可用的服务。 */
   public ImportLimits {
     if (maxFileBytes < 1

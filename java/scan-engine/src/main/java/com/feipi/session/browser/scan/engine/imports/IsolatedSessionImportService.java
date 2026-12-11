@@ -66,11 +66,19 @@ public final class IsolatedSessionImportService implements SessionImportPort {
   @Override
   public synchronized ImportedSessionAnalysis create(
       InputStream input, String filename, NormalizedAgent source) throws IOException {
+    return create(input, filename, source, null);
+  }
+
+  @Override
+  public synchronized ImportedSessionAnalysis create(
+      InputStream input, String filename, NormalizedAgent source, String claudeEvidence)
+      throws IOException {
     Objects.requireNonNull(input, "input");
     Objects.requireNonNull(source, "source");
     if (closed) {
       throw ImportInputValidator.failure("service_closed");
     }
+    var evidence = ClaudeImportEvidence.read(claudeEvidence, source, limits);
     String displayName = displayName(filename);
     if (imports.size() >= limits.maxImports()) {
       throw ImportInputValidator.failure("capacity_exceeded");
@@ -84,8 +92,8 @@ public final class IsolatedSessionImportService implements SessionImportPort {
       if (adapter == null || !adapter.sourceId().getValue().equals(source.getValue())) {
         throw ImportInputValidator.failure("source_mismatch");
       }
-      var validated = ImportInputValidator.validate(file, adapter, limits);
-      NormalizedSessionArtifact artifact = analyze(validated, id, source, adapter);
+      var validated = ImportInputValidator.validate(file, adapter, limits, evidence);
+      NormalizedSessionArtifact artifact = analyze(validated, id, source, adapter, evidence);
       long encodedSize = new CanonicalJsonWriter().serializedSize(artifact);
       if (encodedSize > limits.maxStoredBytes() - storedBytes) {
         throw ImportInputValidator.failure("capacity_exceeded");
@@ -114,7 +122,8 @@ public final class IsolatedSessionImportService implements SessionImportPort {
       ImportInputValidator.ValidatedInput validated,
       String id,
       NormalizedAgent source,
-      SourceAdapter adapter)
+      SourceAdapter adapter,
+      ClaudeImportEvidence evidence)
       throws IOException {
     Path file = validated.analysisFile();
     if (source == NormalizedAgent.CODEX) requireSingleFile(file);
@@ -230,7 +239,7 @@ public final class IsolatedSessionImportService implements SessionImportPort {
           artifact.agent(),
           artifact.sourceFiles(),
           session,
-          calls,
+          evidence == null ? calls : evidence.bind(calls),
           artifact.toolExecutions(),
           allDiagnostics,
           catalog,

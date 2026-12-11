@@ -1,6 +1,8 @@
 package com.feipi.session.browser.web.page;
 
 import com.feipi.session.browser.application.imports.ImportedSessionUseCase;
+import com.feipi.session.browser.index.api.imports.ImportLimits;
+import com.feipi.session.browser.web.LocalImportEvidence;
 import com.feipi.session.browser.web.model.PayloadVisibilityQuery;
 import com.feipi.session.browser.web.template.PebbleEnvironment;
 import io.javalin.http.Context;
@@ -45,6 +47,14 @@ public final class ImportedSessionPage {
                     maxFileBytes,
                     "import_max_display",
                     formatMebibytes(maxFileBytes),
+                    "claude_stream_enabled",
+                    LocalImportEvidence.allowed(ctx),
+                    "import_max_records",
+                    imports.limits().maxRecords(),
+                    "import_max_record_chars",
+                    imports.limits().maxRecordChars(),
+                    "claude_evidence_max_bytes",
+                    ImportLimits.CLAUDE_EVIDENCE_BYTES,
                     "import_lifetime_message",
                     "导入分析仅在当前服务运行期间保留，服务停止或重启后失效；不计入个人统计。"))));
   }

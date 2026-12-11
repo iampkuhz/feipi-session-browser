@@ -15,7 +15,7 @@
 {% endblock %}
 
 {% block script_extra %}
-<script src="/static/js/import-session.js"></script>
+<script type="module" src="/static/js/import-session.js"></script>
 {% endblock %}
 
 {% block content %}
@@ -23,7 +23,7 @@
     <div class="page-head">
         <div>
             <h1>导入分析</h1>
-            <p class="subtitle">查看别人分享的 JSONL 会话；仅分析本文件，不计入个人统计。</p>
+            <p class="subtitle">查看别人分享的 JSONL 会话；导入会话不计入个人统计。</p>
         </div>
         <a class="btn" href="/sessions" data-action="nav-sessions">返回个人 Sessions</a>
     </div>
@@ -53,6 +53,21 @@
                 </p>
                 <p class="import-session__filename" data-import-filename></p>
             </div>
+            {% if claude_stream_enabled %}
+            <div hidden data-claude-evidence>
+                <div class="import-session__field">
+                    <label for="import-session-claude-stream">Claude 流式证据（可选）</label>
+                    <input id="import-session-claude-stream" type="file" accept=".jsonl,.json"
+                           data-claude-stream aria-describedby="import-session-claude-stream-help"
+                           data-max-records="{{ import_max_records }}" data-max-record-chars="{{ import_max_record_chars }}"
+                           data-max-summary="{{ claude_evidence_max_bytes }}">
+                    <p id="import-session-claude-stream-help" class="import-session__help">
+                        选择同一会话的 Claude Code 2.1.287 stream-json。浏览器只提交计量摘要。
+                    </p>
+                    <button class="btn sm" type="button" hidden data-clear-claude-stream data-action="clear-claude-stream">移除附加证据</button>
+                </div>
+            </div>
+            {% endif %}
             <div class="import-session__actions">
                 <button class="btn" type="submit" data-action="import-session" data-import-submit>导入并分析</button>
                 <span class="import-session__status" role="status" aria-live="polite" data-import-status></span>
@@ -68,7 +83,7 @@
     <section class="import-session__notes" aria-labelledby="import-session-notes-title">
         <h2 id="import-session-notes-title">分析范围与隐私</h2>
         <ul>
-            <li>消息、工具调用和 token 只来自当前文件，缺失的外部会话不会自动补入。</li>
+            <li>消息和工具来自所选会话文件，缺失的外部会话不会自动补入。</li>
             <li>文件只交给当前本地服务分析，不发送给模型或其他远程服务。</li>
             <li>{% if import_lifetime_message is defined %}{{ import_lifetime_message }}{% else %}这是临时分析；服务重启后链接失效，需要重新导入。{% endif %}</li>
             <li>分享会话前，请先检查并清除文件中的私密内容。</li>

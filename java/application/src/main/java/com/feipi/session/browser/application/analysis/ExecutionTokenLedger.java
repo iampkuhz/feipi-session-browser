@@ -54,9 +54,14 @@ public final class ExecutionTokenLedger {
    * @param ownerScope 当前对象的独占归属作用域
    * @param request 请求方向的计量
    * @param response 响应方向的计量
+   * @param reasoningEvidence 独立导入已校验推理用量的来源位置
    */
   public record CallUsage(
-      String callId, String ownerScope, Measurement request, Measurement response) {}
+      String callId,
+      String ownerScope,
+      Measurement request,
+      Measurement response,
+      Map<String, Object> reasoningEvidence) {}
 
   /**
    * 聚合覆盖分母限于完整方向；部分实报另列，绝不扣入残差。
@@ -106,13 +111,36 @@ public final class ExecutionTokenLedger {
       if (input == null) input = codexAmount(call, "input_tokens");
       if (output == null) output = codexAmount(call, "output_tokens");
     }
+    Map<?, ?> claudeEvidence =
+        agent == NormalizedAgent.CLAUDE_CODE
+                && source.get("claudeTerminalUsage") instanceof Map<?, ?> evidence
+                && REPORTED.equals(evidence.get("precision"))
+            ? evidence
+            : null;
     Long reasoning =
         switch (agent) {
-          case CLAUDE_CODE -> null;
+          case CLAUDE_CODE ->
+              claudeEvidence == null ? null : amount(source.get("claudeReasoningOutputTokens"));
           case CODEX -> codexAmount(call, "reasoning_tokens");
           case QODER -> amount(source.get("qoderReasoningOutputTokens"));
         };
     if (output == null || reasoning == null || reasoning > output) reasoning = null;
+    Map<String, Object> reasoningEvidence = null;
+    if (reasoning != null && claudeEvidence != null) {
+      reasoningEvidence = new LinkedHashMap<>();
+      for (String key :
+          List.of(
+              "precision",
+              "cliVersion",
+              "field",
+              "startLine",
+              "assistantLine",
+              "terminalLine",
+              "stopLine")) {
+        if (claudeEvidence.containsKey(key)) reasoningEvidence.put(key, claudeEvidence.get(key));
+      }
+      reasoningEvidence.put("unclassifiedOutput", output - reasoning);
+    }
     String scope = call.subagentId().map(id -> "subagent:" + id).orElse(call.scope().getValue());
     boolean codex = agent == NormalizedAgent.CODEX;
     return new CallUsage(
@@ -133,7 +161,8 @@ public final class ExecutionTokenLedger {
             null,
             null,
             reasoning,
-            PayloadCallContentExtractor.inlineTextEstimate(call, false, codex)));
+            PayloadCallContentExtractor.inlineTextEstimate(call, false, codex)),
+        reasoningEvidence == null ? null : Map.copyOf(reasoningEvidence));
   }
 
   /** 返回现有阅读 API 使用的方向总量和已确证的推理子项。 */

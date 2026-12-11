@@ -20,6 +20,16 @@ public interface SessionImportPort extends AutoCloseable {
   ImportedSessionAnalysis create(InputStream input, String filename, NormalizedAgent source)
       throws IOException;
 
+  /** 选择性提交 Claude 终态计量摘要，仍以本次转录核对调用。 */
+  default ImportedSessionAnalysis create(
+      InputStream input, String filename, NormalizedAgent source, String claudeEvidence)
+      throws IOException {
+    if (claudeEvidence != null) {
+      throw new SessionImportException("invalid_claude_evidence", "此入口不支持 Claude 流式证据");
+    }
+    return create(input, filename, source);
+  }
+
   /** 按随机导入标识查询，不回退到个人会话。 */
   Optional<ImportedSessionAnalysis> find(String importId);
 

@@ -84,7 +84,15 @@ export function detailPanel(env) {
           if (data.payloadPath) target.append(button('阅读来源载荷',
             focus => reader.payload('原生资源的载荷', data.payloadPath, focus)));
         })));
-      } else host.append(tokenTable(row.call.usage, true));
+      } else {
+        const usage = row.call.usage;
+        host.append(tokenTable(usage, true));
+        const source = usage.reasoningEvidence;
+        if (source) {
+          host.append(node('p', 'Claude Code ' + source.cliVersion + ' · 流式证据第 '
+            + source.terminalLine + ' 行 · 未分类输出 ' + source.unclassifiedOutput));
+        }
+      }
     }
     renderRelations(entry, intent);
   }

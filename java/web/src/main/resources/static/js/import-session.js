@@ -1,3 +1,5 @@
+import { summarizeClaudeEvidence } from './claude-import-evidence.js';
+
 (function () {
   'use strict';
 
@@ -14,6 +16,16 @@
   var filename = form.querySelector('[data-import-filename]');
   var limit = Number(form.getAttribute('data-max-bytes'));
   var busy = false;
+  var evidenceField = form.querySelector('[data-claude-evidence]');
+  var evidenceFile = form.querySelector('[data-claude-stream]');
+  var clearEvidence = form.querySelector('[data-clear-claude-stream]');
+
+  function updateEvidenceField() {
+    if (!evidenceField) return;
+    evidenceField.hidden = sourceInput.value !== 'claude_code';
+    if (evidenceField.hidden) evidenceFile.value = '';
+    clearEvidence.hidden = !evidenceFile.files.length;
+  }
 
   function formatBytes(bytes) {
     if (bytes >= 1024 * 1024) return (bytes / (1024 * 1024)).toLocaleString() + ' MiB';
@@ -43,6 +55,8 @@
     sourceInput.disabled = value;
     submitButton.disabled = value;
     retryButton.disabled = value;
+    if (evidenceFile) evidenceFile.disabled = value;
+    if (clearEvidence) clearEvidence.disabled = value;
     submitButton.textContent = value ? '正在分析…' : '导入并分析';
   }
 
@@ -72,7 +86,23 @@
     var file = fileInput.files[0];
     filename.textContent = file ? file.name + ' · ' + formatBytes(file.size) : '';
   });
-  sourceInput.addEventListener('change', clearError);
+  sourceInput.addEventListener('change', function () {
+    clearError();
+    updateEvidenceField();
+  });
+  if (evidenceFile) {
+    updateEvidenceField();
+    evidenceFile.addEventListener('change', function () {
+      clearError();
+      updateEvidenceField();
+    });
+    clearEvidence.addEventListener('click', function () {
+      evidenceFile.value = '';
+      updateEvidenceField();
+      clearError();
+      evidenceFile.focus();
+    });
+  }
 
   form.addEventListener('submit', async function (event) {
     event.preventDefault();
@@ -95,8 +125,18 @@
 
     var body = new FormData(form);
     setBusy(true);
-    status.textContent = '正在上传并分析本文件，个人统计不会改变。';
+    status.textContent = '正在分析所选文件，个人统计不会改变。';
     try {
+      var stream = sourceInput.value === 'claude_code' ? evidenceFile?.files[0] : null;
+      if (stream) {
+        var summary = await summarizeClaudeEvidence(stream, {
+          bytes: limit,
+          rows: Number(evidenceFile.dataset.maxRecords),
+          chars: Number(evidenceFile.dataset.maxRecordChars),
+          summary: Number(evidenceFile.dataset.maxSummary),
+        });
+        body.append('claudeEvidence', summary);
+      }
       var response = await fetch(form.action, {
         method: 'POST',
         body: body,

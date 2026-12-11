@@ -35,6 +35,12 @@ final class ImportInputValidator {
 
   static ValidatedInput validate(Path file, SourceAdapter adapter, ImportLimits limits)
       throws IOException {
+    return validate(file, adapter, limits, null);
+  }
+
+  static ValidatedInput validate(
+      Path file, SourceAdapter adapter, ImportLimits limits, ClaudeImportEvidence evidence)
+      throws IOException {
     Set<String> sessionIds = new HashSet<>();
     Set<Integer> ignoredLines = new HashSet<>();
     int count = 0;
@@ -61,7 +67,10 @@ final class ImportInputValidator {
                 text(record.path("role")),
                 text(record.path("message").path("role")));
         switch (kind) {
-          case TRANSCRIPT -> transcript = true;
+          case TRANSCRIPT -> {
+            transcript = true;
+            if (evidence != null) evidence.observe(record, count - ignoredLines.size() - 1);
+          }
           case IGNORED_METADATA -> ignoredLines.add(lineNo);
           case AUXILIARY -> {
             /* 辅助记录仍受单会话及资源校验。 */

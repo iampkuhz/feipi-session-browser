@@ -3,17 +3,21 @@ package com.feipi.session.browser.web.api;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.feipi.session.browser.application.imports.ImportedSessionUseCase;
 import com.feipi.session.browser.domain.normalized.NormalizedAgent;
+import com.feipi.session.browser.index.api.imports.ImportLimits;
 import com.feipi.session.browser.index.api.imports.ImportedSessionMetadata;
 import com.feipi.session.browser.index.api.imports.SessionImportException;
+import com.feipi.session.browser.web.LocalImportEvidence;
 import com.feipi.session.browser.web.api.SessionDetailApiResponses.SessionDetailFilterEcho;
 import io.javalin.http.Context;
 import io.javalin.http.HttpResponseException;
 import io.javalin.http.HttpStatus;
 import io.javalin.http.UploadedFile;
 import jakarta.servlet.ServletException;
+import jakarta.servlet.http.Part;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -44,7 +48,7 @@ public final class ImportedSessionApiHandler {
     this.details = new SessionDetailApiHandler(this::loadDetail);
   }
 
-  /** 接收单个 multipart 文件，拒绝额外字段、本地路径和跨源浏览器请求。 */
+  /** 接收一个转录文件与可选的本机计量摘要。 */
   public void handleCreate(Context ctx) {
     if (!sameOrigin(ctx, true)) {
       error(ctx, HttpStatus.FORBIDDEN, "origin_forbidden", "不允许跨源上传");
@@ -63,9 +67,17 @@ public final class ImportedSessionApiHandler {
       }
       List<UploadedFile> files = parsedFiles.get();
       var parts = ctx.req().getParts();
+      var evidenceParts =
+          parts.stream()
+              .filter(
+                  part ->
+                      "claudeEvidence".equals(part.getName())
+                          && part.getSubmittedFileName() == null)
+              .toList();
       if (files.size() != 1
           || ctx.uploadedFiles("file").size() != 1
-          || parts.size() != 2
+          || evidenceParts.size() > 1
+          || parts.size() != 2 + evidenceParts.size()
           || parts.stream()
                   .filter(
                       part ->
@@ -83,13 +95,25 @@ public final class ImportedSessionApiHandler {
         error(ctx, HttpStatus.BAD_REQUEST, "invalid_source", "不支持的来源");
         return;
       }
+      String claudeEvidence = null;
+      if (!evidenceParts.isEmpty()) {
+        String fetchSite = ctx.header("Sec-Fetch-Site");
+        if (!LocalImportEvidence.allowed(ctx)
+            || ctx.header("Origin") == null
+            || fetchSite != null && !"same-origin".equals(fetchSite)) {
+          error(ctx, HttpStatus.FORBIDDEN, "local_evidence_required", "Claude 流式证据仅支持本机回环导入");
+          return;
+        }
+        claudeEvidence = readEvidence(evidenceParts.getFirst());
+      }
       UploadedFile file = files.getFirst();
       if (file.size() > imports.limits().maxFileBytes()) {
         error(ctx, HttpStatus.CONTENT_TOO_LARGE, "file_too_large", "上传文件超过大小限制");
         return;
       }
       try (var input = file.content()) {
-        ImportedSessionMetadata metadata = imports.create(input, file.filename(), source);
+        ImportedSessionMetadata metadata =
+            imports.create(input, file.filename(), source, claudeEvidence);
         ctx.status(HttpStatus.CREATED)
             .json(
                 new ImportCreatedResponse(
@@ -120,6 +144,16 @@ public final class ImportedSessionApiHandler {
       error(ctx, HttpStatus.BAD_REQUEST, "invalid_upload", "上传内容无效");
     } catch (IOException e) {
       error(ctx, HttpStatus.INTERNAL_SERVER_ERROR, "import_failed", "无法分析上传文件");
+    }
+  }
+
+  private static String readEvidence(Part part) throws IOException {
+    if (part.getSize() > ImportLimits.CLAUDE_EVIDENCE_BYTES) {
+      throw new SessionImportException("invalid_claude_evidence", "Claude 流式摘要超限。可移除附加证据，仅导入转录。");
+    }
+    try (var input = part.getInputStream()) {
+      return new String(
+          input.readNBytes(ImportLimits.CLAUDE_EVIDENCE_BYTES + 1), StandardCharsets.UTF_8);
     }
   }
 
