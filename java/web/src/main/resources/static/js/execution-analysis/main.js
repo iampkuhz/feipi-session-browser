@@ -217,7 +217,7 @@ function drawClusters() {
   append(0);
 }
 
-async function applyLedger(fromCall, toCall) {
+async function applyLedger(fromCall, toCall, { syncForm = true } = {}) {
   if (stale) return;
   if (!callWindow(fromCall, toCall)) {
     status.textContent = '调用窗必须从 1 或更大的序号开始、最多包含 100 个位置。';
@@ -225,8 +225,10 @@ async function applyLedger(fromCall, toCall) {
   }
   status.textContent = '';
   ledgerWindow = { fromCall, toCall };
-  ledgerForm.elements.first.value = fromCall;
-  ledgerForm.elements.last.value = toCall;
+  if (syncForm) {
+    ledgerForm.elements.first.value = fromCall;
+    ledgerForm.elements.last.value = toCall;
+  }
   const epoch = ++ledgerEpoch;
   searchEpoch++;
   searchView.replaceChildren();
@@ -345,7 +347,7 @@ async function start() {
       if (Number.isSafeInteger(from)) applyTime(from, from + windowMs);
       else timeView.textContent = '没有已知的会话开始时间；请输入 UTC 时间范围。';
     }
-    await Promise.all([ledgerWindow ? null : applyLedger(1, 101), participants()]);
+    await Promise.all([ledgerWindow ? null : applyLedger(1, 101, { syncForm: false }), participants()]);
   } catch (error) {
     problem(error);
   }
