@@ -11,7 +11,7 @@ const observations = {
 };
 
 export function detailPanel(env) {
-  const { host, api, reader, compare, detailLink, problem } = env;
+  const { host, api, reader, compare, detailLink, problem, resourcePanel } = env;
   let serial = 0;
 
   function selection(entry) {
@@ -57,6 +57,13 @@ export function detailPanel(env) {
         node('p', '记录 #' + row.call.callIndex + ' · ' + scopeLabel(row.scope)));
       if (row.path) {
         host.append(node('p', sourceDescription(row.source)));
+        if (resourcePanel.supports(row.source.kind) && row.source.resourceKey) {
+          host.append(button('查看此资源的时间分布', () => {
+            resourcePanel.show(row.source.kind, row.scope, row.source.resourceKey);
+            const panel = document.querySelector('[data-resource-group]');
+            panel.focus();
+          }));
+        }
         host.append(button('回读资源来源', focus => reader.open('原生资源证据', focus, async target => {
           const data = await api.request(row.path);
           if (data.callId !== row.call.callId || data.source?.scope !== row.scope

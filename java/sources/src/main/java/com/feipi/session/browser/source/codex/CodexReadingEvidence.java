@@ -55,10 +55,17 @@ final class CodexReadingEvidence {
           usage(last.isObject() ? last : payload.path("last_token_usage"), owner, evidence);
         }
       }
+      case "feipi_resource_interval_v1", "feipi_outbound_part_v1" ->
+          CodexAnalysisCapture.collect(event, evidence);
       case "compacted" -> compaction(payload, evidence);
       case "response_item" -> {
         String type = payload.path("type").asText();
         String role = payload.path("role").asText();
+        if ("function_call_output".equals(type) || "custom_tool_call_output".equals(type)) {
+          var id = payload.path("id");
+          if (id.isTextual() && id.textValue().matches("[A-Za-z0-9_.:+-]{1,256}"))
+            add(evidence, SourceReadingEvidence.ANALYSIS_NATIVE_RESULT, id.textValue());
+        }
         if ("additional_tools".equals(type) && "developer".equals(role)) {
           toolDefinitions(payload.path("tools"), evidence, "additional_tools");
         }

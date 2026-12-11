@@ -187,6 +187,12 @@ public final class SessionContentReader {
     return localProjection().relations(occurrenceId, cursor, limit, target);
   }
 
+  /** 仅返回指向已确认 occurrence 的有界出站采集位置；未捕获不是未发送。 */
+  public OutboundResultEvidence.Result outboundResultEvidence(String occurrenceId)
+      throws IOException {
+    return localProjection().outboundEvidence(occurrenceId);
+  }
+
   private synchronized LocalToolResultProjection localProjection() throws IOException {
     if (localResults == null) localResults = LocalToolResultProjection.build(content);
     return localResults;

@@ -71,14 +71,15 @@ public final class SessionTaskTimeline {
   public static SourcePosition source(NormalizedSessionContent content, String scope, String ref)
       throws IOException {
     validateScope(scope);
-    if (!ref.matches("execution-time:[0-9]+"))
+    if (!ref.matches("execution-(?:time|capture):[0-9]+"))
       throw new IllegalArgumentException("invalid source reference");
     SourcePosition found = null;
     int examined = 0;
     try (var cursor = content.openCursor()) {
       while (cursor.hasNext()) {
         for (var entry : cursor.next().sourceUnitCatalog().values()) {
-          if (!"execution_task_time".equals(entry.candidate())) continue;
+          boolean resource = "analysis_resource_interval".equals(entry.candidate());
+          if (!resource && !"execution_task_time".equals(entry.candidate())) continue;
           if (++examined > MAX_SOURCE_RECORDS)
             throw new IllegalArgumentException("source window incomplete");
           if (!ref.equals(entry.unitKey())) continue;
@@ -86,15 +87,14 @@ public final class SessionTaskTimeline {
               || !(entry.payload() instanceof Map<?, ?> values)
               || !scope.equals(string(values, "scope")))
             throw new IllegalArgumentException("ambiguous source reference");
-          var part = NativePart.read(entry, values);
           found =
               new SourcePosition(
                   ref,
                   scope,
                   entry.eventOrder(),
-                  string(values, "phase"),
-                  part.start(),
-                  part.end());
+                  string(values, resource ? "operation" : "phase"),
+                  epochMillis(string(values, "start")),
+                  epochMillis(string(values, "end")));
         }
       }
     }
@@ -115,7 +115,7 @@ public final class SessionTaskTimeline {
   public record SourcePosition(
       String sourceRef, String scope, int eventIndex, String phase, Long startMs, Long endMs) {}
 
-  private static void validateScope(String scope) {
+  static void validateScope(String scope) {
     if (!"main".equals(scope)
         && !(scope.startsWith("subagent:") && scope.length() > 9 && scope.length() <= 512))
       throw new IllegalArgumentException("unknown time scope");
@@ -191,7 +191,7 @@ public final class SessionTaskTimeline {
     claims.add(new Claim(ref, activity, clock, start, end));
   }
 
-  private static Long epochMillis(String text) {
+  static Long epochMillis(String text) {
     try {
       if (text.isEmpty()) return null;
       var instant = Instant.parse(text);

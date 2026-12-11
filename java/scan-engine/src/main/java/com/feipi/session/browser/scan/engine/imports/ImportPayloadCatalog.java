@@ -8,6 +8,7 @@ import com.feipi.session.browser.domain.normalized.ByteRange;
 import com.feipi.session.browser.domain.normalized.NormalizedConstants;
 import com.feipi.session.browser.domain.normalized.SourceUnitCatalogEntry;
 import com.feipi.session.browser.domain.normalized.SourceUnitDirection;
+import com.feipi.session.browser.domain.source.SourceReadingEvidence;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -128,15 +129,19 @@ final class ImportPayloadCatalog {
     }
   }
 
-  /** 只保留共享归一化为本次导入签发的任务时间证据。 */
-  static void addExecutionTime(
+  /** 只保留共享归一化为本次导入签发的同流计时及采集锚。 */
+  static void addExecutionEvidence(
       Map<String, SourceUnitCatalogEntry> catalog,
       Map<String, SourceUnitCatalogEntry> normalized,
       String logicalPath)
       throws IOException {
     for (var entry : normalized.values()) {
-      if ("execution_task_time".equals(entry.candidate()) && logicalPath.equals(entry.originPath()))
-        put(catalog, entry);
+      if (logicalPath.equals(entry.originPath())
+          && List.of(
+                  "execution_task_time",
+                  SourceReadingEvidence.ANALYSIS_RESOURCE_INTERVAL,
+                  SourceReadingEvidence.ANALYSIS_OUTBOUND_PART)
+              .contains(entry.candidate())) put(catalog, entry);
     }
   }
 

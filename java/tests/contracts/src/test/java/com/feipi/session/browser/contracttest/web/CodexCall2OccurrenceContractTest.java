@@ -94,8 +94,10 @@ class CodexCall2OccurrenceContractTest {
             assertThat(anchor.path("capture").asText()).isEqualTo("local_record");
             assertThat(anchor.path("scope").asText()).isEqualTo("main");
             String relationsPath = first.at("/hits/0/relationsPath").asText();
-            assertThat(http.get(relationsPath).at("/relations/targets/0/recordIndex").asInt())
-                .isEqualTo(2);
+            var original = http.get(relationsPath);
+            assertThat(original.at("/relations/targets/0/recordIndex").asInt()).isEqualTo(2);
+            assertThat(original.path("outboundState").asText()).isEqualTo("unknown");
+            assertThat(original.path("outbound")).isEmpty();
             String other = base.equals(uploaded) ? otherUpload : uploaded;
             http.reject(other + relationsPath.substring(base.length()));
             body.put("cursor", first.path("nextCursor").asText());
@@ -116,6 +118,159 @@ class CodexCall2OccurrenceContractTest {
           body.put("fromCall", 2).put("toCall", 3);
           assertThat(http.search(SCANNED, body, 200).path("matched").asLong()).isZero();
         });
+  }
+
+  @Test
+  void resourceWindowUsesExplicitSameStreamBindingsAndFullGroupBeforePaging() throws Exception {
+    long zero = java.time.Instant.parse("2026-12-01T10:00:00Z").toEpochMilli();
+    var events = new StringBuilder();
+    for (int i = 1; i <= 23; i++) {
+      int event = 3 + (i - 1) * 3;
+      String root = i == 22 ? "second" : "first";
+      events.append(skill("/synthetic/" + root + "/same/SKILL.md"));
+      events.append(nativeUsage(i));
+      String start = java.time.Instant.ofEpochMilli(zero + (i <= 2 ? 10 : i * 20)).toString();
+      String end = i == 21 ? "" : java.time.Instant.parse(start).plusMillis(i).toString();
+      String clock = i == 23 ? "unverified" : "recorded_utc";
+      events.append(resourceCapture("skill", "activate", event, clock, start, end));
+    }
+    events.append(markdown("/synthetic/only-observed")).append(nativeUsage(24));
+    int markdownEvent = 3 + 23 * 3 + 2;
+    events.append(markdown("/synthetic/with-read")).append(nativeUsage(25));
+    events.append(
+        resourceCapture(
+            "markdown",
+            "read",
+            markdownEvent,
+            "recorded_utc",
+            "2026-12-01T10:00:00.650Z",
+            "2026-12-01T10:00:00.689Z"));
+    exercise(
+        events.toString(),
+        (http, uploaded, other) -> {
+          for (String base : List.of(SCANNED, uploaded)) {
+            String query = base + "/evidence/timeline?fromMs=" + zero + "&toMs=" + (zero + 1000);
+            var ledger = http.get(base + "/evidence/ledger?fromCall=1&toCall=25");
+            String key = ledger.at("/records/0/activitySources/0/resourceKey").asText();
+            String second = ledger.at("/records/21/activitySources/0/resourceKey").asText();
+            assertThat(key).isNotBlank().isNotEqualTo(second);
+            String group = query + "&resourceKind=skill&resourceKey=" + key;
+            var page = http.get(group);
+            assertThat(page.at("/summary/counts/valid").asInt()).as("%s", page).isEqualTo(20);
+            assertThat(page.at("/distribution/p50Ms").asLong()).isEqualTo(10);
+            assertThat(page.at("/distribution/p95Ms").asLong()).isEqualTo(19);
+            assertThat(page.at("/summary/counts/omitted/END_MISSING").asInt()).isEqualTo(1);
+            assertThat(page.at("/summary/counts/omitted/CLOCK_UNVERIFIED").asInt()).isEqualTo(1);
+            assertThat(page.path("members")).hasSize(20);
+            String cursor = page.path("nextCursor").asText();
+            assertThat(cursor).isNotBlank();
+            var tail = http.get(group + "&cursor=" + cursor);
+            assertThat(tail.path("members")).hasSize(2);
+            assertThat(tail.path("distribution")).isEqualTo(page.path("distribution"));
+            http.request(
+                query + "&resourceKind=skill&resourceKey=" + second + "&cursor=" + cursor, 400);
+            String first = page.at("/members/0/timing/activity/activityId").asText();
+            String secondActivity = page.at("/members/1/timing/activity/activityId").asText();
+            var compared = http.get(group + "&first=" + first + "&second=" + secondActivity);
+            assertThat(compared.at("/comparison/overlapMs").asLong()).isEqualTo(1);
+            var resource = http.get(page.at("/members/0/resource/sourcePath").asText());
+            assertThat(resource.at("/source/resourceKey").asText()).isEqualTo(key);
+            var timing = http.get(page.at("/members/0/timing/sourcePaths/0").asText());
+            assertThat(timing.path("eventIndex").asInt()).isEqualTo(5);
+            var otherResource = http.get(query + "&resourceKind=skill&resourceKey=" + second);
+            assertThat(otherResource.at("/summary/counts/valid").asInt()).isEqualTo(1);
+            var markdown = http.get(query + "&resourceKind=markdown");
+            assertThat(markdown.path("observedObservations").asInt()).isEqualTo(2);
+            assertThat(markdown.path("unboundObservations").asInt()).isEqualTo(1);
+            assertThat(markdown.at("/summary/counts/valid").asInt()).isEqualTo(1);
+            assertThat(markdown.at("/members/0/timing/durationMs").asLong()).isEqualTo(39);
+            var empty =
+                http.get(
+                    base
+                        + "/evidence/timeline?resourceKind=markdown&fromMs="
+                        + (zero + 700)
+                        + "&toMs="
+                        + (zero + 1000));
+            assertThat(empty.path("observedObservations").asInt()).isEqualTo(2);
+            assertThat(empty.path("members")).isEmpty();
+            assertThat(empty.at("/summary/totals").isNull()).isTrue();
+            var noLocal = http.get(query + "&resourceKind=mcp");
+            assertThat(noLocal.path("observedObservations").asInt()).isZero();
+            assertThat(noLocal.path("budgetLimited").asBoolean()).isFalse();
+          }
+        });
+  }
+
+  private static String resourceCapture(
+      String kind, String operation, int event, String clock, String start, String end)
+      throws Exception {
+    var row = JSON.createObjectNode().put("type", "feipi_resource_interval_v1");
+    row.putObject("payload")
+        .put("kind", kind)
+        .put("operation", operation)
+        .put("resource_event", event)
+        .put("resource_fragment", 0)
+        .put("clock", clock)
+        .put("started_at", start)
+        .put("completed_at", end);
+    return JSON.writeValueAsString(row) + "\n";
+  }
+
+  @Test
+  void outboundCaptureOnlyPublishesPartsBoundToNativeIdScopeAndPosition() throws Exception {
+    exercise(
+        declare("same-tool", "same-declaration")
+            + nativeUsage(1)
+            + result("same-tool", "synthetic-r-m1", SAME)
+            + nativeUsage(2)
+            + result("same-tool", "synthetic-r-m2", SAME)
+            + nativeUsage(3)
+            + outboundCapture(0, "main", 5, "synthetic-r-m1")
+            + outboundCapture(1, "main", 7, "synthetic-r-m1")
+            + outboundCapture(2, "subagent:synthetic-other", 7, "synthetic-r-m2")
+            + outboundCapture(3, "main", 7, "")
+            + outboundCapture(4, "main", 5, "synthetic-r-m1")
+            + outboundCapture(4, "main", 7, "synthetic-r-m2"),
+        (http, uploaded, other) -> {
+          for (String base : List.of(SCANNED, uploaded)) {
+            var body =
+                JSON.createObjectNode()
+                    .put("needle", SAME)
+                    .put("fromCall", 1)
+                    .put("toCall", 2)
+                    .put("limit", 20);
+            body.putArray("fields").add("TOOL_RESULT");
+            var hits = http.search(base, body, 200).path("hits");
+            assertThat(hits).hasSize(2);
+            var first = http.get(hits.get(0).path("relationsPath").asText());
+            assertThat(first.path("outboundState").asText()).as("%s", first).isEqualTo("observed");
+            assertThat(first.path("outbound")).hasSize(1);
+            assertThat(first.at("/outbound/0/part").asInt()).isZero();
+            assertThat(first.at("/outbound/0/callIndex").asInt()).isEqualTo(3);
+            assertThat(http.get(first.at("/outbound/0/apiUrl").asText()).path("payloadId").asText())
+                .isEqualTo(first.at("/outbound/0/requestPayloadId").asText());
+            var second = http.get(hits.get(1).path("relationsPath").asText());
+            assertThat(second.path("outboundState").asText()).isEqualTo("unknown");
+            assertThat(second.path("outbound")).isEmpty();
+            assertThat(first.at("/relations/targets/0/recordIndex").asInt()).isEqualTo(2);
+            assertThat(second.at("/relations/targets/0/recordIndex").asInt()).isEqualTo(3);
+          }
+        });
+  }
+
+  private static String outboundCapture(int part, String scope, int event, String result)
+      throws Exception {
+    var row = JSON.createObjectNode().put("type", "feipi_outbound_part_v1");
+    row.putObject("payload")
+        .put("request_call_id", "token_usage_ordinal:8")
+        .put("capture_id", "synthetic-s14")
+        .put("request_part", part)
+        .put("producer_scope", scope)
+        .put("result_tool_id", "same-tool")
+        .put("result_event", event)
+        .put("result_part", 0)
+        .put("result_id", result);
+    return JSON.writeValueAsString(row) + "\n";
   }
 
   @Test
@@ -186,7 +341,9 @@ class CodexCall2OccurrenceContractTest {
               .satisfies(
                   join -> {
                     assertThat(join.path("target").asText()).isEqualTo(scopeA);
-                    assertThat(join.path("sourceLocator").asText()).isNotBlank();
+                    assertThat(join.path("sourceLocator").asText())
+                        .startsWith("本机记录")
+                        .doesNotContain(directory.toString());
                   });
           assertThat(relationships)
               .anyMatch(

@@ -59,6 +59,10 @@ final class SessionExecutionEvidenceApi {
       }
       long from = Long.parseLong(ctx.queryParam("fromMs"));
       long to = Long.parseLong(ctx.queryParam("toMs"));
+      if (ctx.queryParam("resourceKind") != null) {
+        SessionResourceTimeApi.send(ctx, loaded, content, revision, owner, from, to);
+        return;
+      }
       String secondScope =
           ctx.queryParam("secondScope") == null ? owner : ctx.queryParam("secondScope");
       var endpoints = new Endpoints(ctx.queryParam("first"), secondScope, ctx.queryParam("second"));
@@ -107,25 +111,8 @@ final class SessionExecutionEvidenceApi {
             .toList();
     var compared = pair(view.comparisonActivities(), summary.cohort().ownerScope(), endpoints);
     return new TimePage(
-        new SummaryView(
-            summary.cohort(),
-            summary.counts(),
-            summary
-                .totals()
-                .map(
-                    totals ->
-                        new TotalsView(
-                            totals.spanMs(),
-                            totals.activitySumMs(),
-                            totals.coverageMs(),
-                            totals.uncoveredSpanMs()))
-                .orElse(null)),
-        new DistributionView(
-            distribution.counts(),
-            number(distribution.shortestMs()),
-            number(distribution.longestMs()),
-            number(distribution.p50Ms()),
-            number(distribution.p95Ms())),
+        summary(summary),
+        distribution(distribution),
         items,
         active.size(),
         next,
@@ -140,13 +127,38 @@ final class SessionExecutionEvidenceApi {
                 activity(compared.second(), null, base)));
   }
 
-  private static ActivityView activity(
+  static SummaryView summary(ExecutionTime.Summary summary) {
+    return new SummaryView(
+        summary.cohort(),
+        summary.counts(),
+        summary
+            .totals()
+            .map(
+                totals ->
+                    new TotalsView(
+                        totals.spanMs(),
+                        totals.activitySumMs(),
+                        totals.coverageMs(),
+                        totals.uncoveredSpanMs()))
+            .orElse(null));
+  }
+
+  static DistributionView distribution(ExecutionTime.Distribution distribution) {
+    return new DistributionView(
+        distribution.counts(),
+        number(distribution.shortestMs()),
+        number(distribution.longestMs()),
+        number(distribution.p50Ms()),
+        number(distribution.p95Ms()));
+  }
+
+  static ActivityView activity(
       TimeEvidence.Result result, ExecutionTime.Totals totals, String base) {
     String id = result.activity().activityId();
     String owner = result.activity().ownerScope();
     var links =
         java.util.Arrays.stream(result.sourceRef().split("\\+"))
-            .filter(ref -> ref.matches("execution-time:[0-9]+"))
+            .filter(ref -> ref.matches("execution-(?:time|capture):[0-9]+"))
             .map(
                 ref ->
                     base

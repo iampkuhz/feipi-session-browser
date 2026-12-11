@@ -160,6 +160,22 @@ export function makeReader(root, api, onError) {
           displayContent(host, item.content, item.content?.state);
           host.append(node('h3', '已核实的本地引用'));
           appendRelations(host, relationData.relations, url.href);
+          host.append(node('h3', '出站 Request 片段'));
+          if (!relationData.outbound?.length) {
+            host.append(node('p', '未知：没有可核实的出站位置；本地引用不证明实际发送。'));
+          } else {
+            for (const target of relationData.outbound) {
+              host.append(node('p', '采集记录 #' + target.captureEvent + ' · ' + scopeLabel(target.scope)
+                + ' · Request #' + target.callIndex + ' · 已记录发送位置 ' + target.part));
+              host.append(button('回到该出站位置的所属调用载荷', focus =>
+                payload('所属调用载荷（本地阅读，不是整份出站正文）', target.apiUrl, focus,
+                  { payloadId: target.requestPayloadId, callIndex: target.callIndex,
+                    scope: target.scope === 'main' ? 'main' : 'subagent',
+                    executionId: target.scope === 'main' ? '' : target.scope.slice(9),
+                    part: target.part, sourceRecord: target.captureEvent })));
+            }
+            if (relationData.outboundState === 'partial') host.append(node('p', '出站来源达到显示上限，余下未知。'));
+          }
           return;
         }
         const next = data.localResults?.nextCursor;

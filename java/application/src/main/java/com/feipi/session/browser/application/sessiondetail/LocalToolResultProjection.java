@@ -29,6 +29,7 @@ final class LocalToolResultProjection {
   private static final int MAX_REFS = 65_536;
   private static final long MAX_METADATA = 4_194_304;
   private final NormalizedSessionContent content;
+  private final OutboundResultEvidence.Scan outbound = new OutboundResultEvidence.Scan();
   private final Map<String, Call> calls = new HashMap<>();
   private final Map<String, String> payloadCalls = new HashMap<>();
   private final Map<String, List<Candidate>> toolOccurrences = new HashMap<>();
@@ -133,6 +134,7 @@ final class LocalToolResultProjection {
               value.payload(),
               Integer.toString(value.recordIndex()),
               value.scope())) return;
+          outbound.target(call);
           if (calls.putIfAbsent(call.callId(), value) != null) duplicateCalls.add(call.callId());
           payloadCalls.put(value.payload(), value.id());
         }
@@ -176,6 +178,7 @@ final class LocalToolResultProjection {
           var source = entry.payload() instanceof Map<?, ?> map ? map : Map.of();
           String tool = PayloadCallContentExtractor.toolResultId(source);
           if (!strings(tool)) return;
+          outbound.entry(entry, source);
           boolean result = PayloadCallContentExtractor.isToolResult(entry.unitType());
           boolean request = "request".equals(entry.direction().getValue());
           String text = result ? PayloadCallContentExtractor.catalogEntryText(entry) : "";
@@ -379,6 +382,19 @@ final class LocalToolResultProjection {
     if (!strings(reference.id)) return;
     list.add(reference);
     explicit.computeIfAbsent(key, ignored -> new ArrayDeque<>()).add(reference);
+  }
+
+  OutboundResultEvidence.Result outboundEvidence(String id) {
+    var result = occurrenceIds.get(id);
+    if (result == null
+        || !"confirmed".equals(identity(result))
+        || !result.present
+        || result.catalogKey.isEmpty()) return OutboundResultEvidence.Result.unknown();
+    var tool = tools.get(result.tool);
+    var owner = calls.get(tool.owner());
+    if (owner == null || owner.fullScope().isBlank())
+      return OutboundResultEvidence.Result.unknown();
+    return outbound.finish(owner.fullScope(), result.tool, result.catalogKey);
   }
 
   boolean belongsToPayload(String payload, String occurrenceId) {
@@ -876,8 +892,10 @@ final class LocalToolResultProjection {
    * @param payload 精确请求载荷标识
    * @param recordIndex 来自当前调用的本地模型记录编号
    * @param scope 来自当前调用枚举的安全作用域
+   * @param fullScope 已辨识的完整范围，未知子作用域为空
    */
-  private record Call(String id, String context, String payload, int recordIndex, String scope) {
+  private record Call(
+      String id, String context, String payload, int recordIndex, String scope, String fullScope) {
     private static Call of(NormalizedCall call) {
       String prefix =
           call.scope() == com.feipi.session.browser.domain.enums.CallScope.MAIN ? "main" : "sa";
@@ -886,7 +904,10 @@ final class LocalToolResultProjection {
           LocalToolResultProjection.context(call),
           prefix + ":req:" + call.callId(),
           call.callIndex(),
-          call.scope().getValue());
+          call.scope().getValue(),
+          "main".equals(prefix)
+              ? "main"
+              : call.subagentId().map(value -> "subagent:" + value).orElse(""));
     }
   }
 

@@ -243,8 +243,24 @@ final class SessionLocalResultPayload {
         notFound(ctx);
         return;
       }
+      var outbound = reader.outboundResultEvidence(id);
       ctx.json(
-          new ApiResponses.LocalResultPayloadResponse(null, null, relationPage(payload, id, page)));
+          new ResultRelationsResponse(
+              null,
+              null,
+              relationPage(payload, id, page),
+              outbound.state(),
+              outbound.targets().stream()
+                  .map(
+                      item ->
+                          new OutboundTarget(
+                              base + "/payload/" + ApiQueryParams.url(item.requestPayloadId()),
+                              item.requestPayloadId(),
+                              item.callIndex(),
+                              item.scope(),
+                              item.part(),
+                              item.captureEvent()))
+                  .toList()));
     }
 
     private ApiResponses.LocalRelationsPage relationPage(
@@ -279,6 +295,40 @@ final class SessionLocalResultPayload {
           page.identity());
     }
   }
+
+  /**
+   * 将出站采集坐标与本地引用明确分开；不提供未捕获的正文。
+   *
+   * @param apiUrl 所属调用载荷的本地阅读入口
+   * @param requestPayloadId 所属调用载荷身份
+   * @param callIndex 目标调用的本地序号
+   * @param scope 目标 Request 的完整作用域
+   * @param part 已确认的出站部件位置
+   * @param captureEvent 出站采集事件序号
+   */
+  record OutboundTarget(
+      String apiUrl,
+      String requestPayloadId,
+      int callIndex,
+      String scope,
+      int part,
+      int captureEvent) {}
+
+  /**
+   * 保留既有关系页形状，并附独立出站资格。
+   *
+   * @param payload 只读关系页时为空的正文槽
+   * @param localResults 只读关系页时为空的结果列表槽
+   * @param relations 已核实的本地包含关系页
+   * @param outboundState 独立出站资格状态
+   * @param outbound 已核实的出站位置
+   */
+  record ResultRelationsResponse(
+      ApiResponses.PayloadResponse payload,
+      ApiResponses.LocalResultPage localResults,
+      ApiResponses.LocalRelationsPage relations,
+      String outboundState,
+      List<OutboundTarget> outbound) {}
 
   private static void notFound(Context ctx) {
     ApiSessionDetails.sendError(

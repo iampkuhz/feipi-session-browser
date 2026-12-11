@@ -681,7 +681,7 @@ final class ManagedNormalizationPlan {
       this.timestamp = record.timestamp();
       this.usage = TokenAccountant.extractUsage(record);
       this.provenance = TokenAccountant.usageProvenance(record.usage());
-      this.callEvidence = TokenAccountant.callEvidence(record);
+      this.callEvidence = ExecutionTimeSource.callEvidence(record);
     }
 
     boolean closing() {

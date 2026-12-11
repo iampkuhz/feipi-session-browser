@@ -287,3 +287,55 @@ test('two Agent lanes use equal scales and compare only API-verified intervals',
     })));
   });
 });
+
+test('resource groups keep full-window percentiles across paging and reopen exact members without guessing time', async ({ page, request, baseURL }, info) => {
+  await page.setViewportSize({ width: 1024, height: 860 });
+  const items = [];
+  for (let i = 1; i <= 23; i++) {
+    const tool = 'synthetic-resource-' + i;
+    const source = items.length + 3;
+    const start = i <= 2 ? 10 : i * 20;
+    items.push(event('response_item', { type: 'function_call', id: tool, call_id: tool, arguments: '{}',
+      name: i === 22 ? 'mcp__other__lookup' : 'mcp__synthetic__lookup' }), usage(i),
+    event('feipi_resource_interval_v1', { kind: 'mcp', operation: 'execute', resource_event: source,
+      resource_fragment: 0, clock: i === 23 ? 'unverified' : 'recorded_utc',
+      started_at: stamp(start), ...(i === 21 ? {} : { completed_at: stamp(start + i) }) }));
+  }
+  items.push(event('response_item', { type: 'message', role: 'developer',
+    content: '<skill>\n<name>observed</name>\n<path>/synthetic/observed/SKILL.md</path>\nInstructions\n</skill>' }),
+  usage(24));
+  await withImport(request, baseURL, items, async detail => {
+    await page.goto(detail + '/analysis');
+    await time(page, 0, 1000);
+    const select = page.getByRole('combobox', { name: '聚类', exact: true });
+    await select.selectOption('mcp');
+    const group = page.locator('[data-resource-group]');
+    await expect(group).toContainText('有效区间 21');
+    await page.locator('[data-cluster-view]').getByRole('button', { name: /^#1 · MCP/ }).first().click();
+    await page.getByRole('button', { name: '查看此资源的时间分布' }).click();
+    await expect(group).toContainText('所选具体资源');
+    await expect(group).toContainText('P50 10 ms · P95 19 ms');
+    await expect(group).toContainText('缺结束 1');
+    await expect(group).toContainText('时钟不可核实 1');
+    const summary = await group.getByText(/P50 10 ms/).innerText();
+    const members = group.getByRole('button', { name: '回读组内成员与计时来源' });
+    await expect(members).toHaveCount(20);
+    await group.getByRole('button', { name: '下一页资源成员' }).click();
+    await expect(members).toHaveCount(22);
+    await expect(group.getByText(/P50 10 ms/)).toHaveText(summary);
+    const picks = group.getByRole('button', { name: /^选择组内比较活动/ });
+    await picks.nth(0).click();
+    await picks.nth(1).click();
+    await expect(group).toContainText('组内两项重叠 1 ms');
+    await picks.nth(0).click();
+    await picks.last().click();
+    await expect(group).toContainText('组内两项不可比较');
+    await members.first().click();
+    await expect(page.locator('[data-reader-body]')).toContainText('资源事件 #3 · 采集事件 #5');
+    await page.getByRole('button', { name: '返回分析位置' }).click();
+    await expect(members.first()).toBeFocused();
+    await page.screenshot({ path: info.outputPath('execution-analysis-resource-1024.png'), fullPage: true });
+    await select.selectOption('skill');
+    await expect(group).toContainText('当前组没有可信时长；未知不是 0');
+  });
+});

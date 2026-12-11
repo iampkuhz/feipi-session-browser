@@ -1,6 +1,7 @@
 import { bindApi, callWindow, clusterRows, selectOptions } from './api.js';
 import { detailPanel } from './details.js';
 import { makeReader } from './reader.js';
+import { resourceGroups } from './resources.js';
 import { button, countSummary, hitScope, kinds, ms, node, number, reasons, scopeLabel, selectable, tokenTable, track } from './view.js';
 
 const $ = selector => document.querySelector(selector);
@@ -40,8 +41,9 @@ let timeWindow, ledgerWindow, compareFirst;
 let rows = [];
 let callHint = previous.searchParams.get('call');
 const reader = makeReader(root, api, problem);
+const resourcePanel = resourceGroups($('[data-resource-group]'), api, reader, () => timeWindow, problem);
 const detail = detailPanel({
-  host: $('[data-selection]'), reader, api, compare, detailLink, problem
+  host: $('[data-selection]'), reader, api, compare, detailLink, problem, resourcePanel
 });
 const windowMs = 15 * 60 * 1000;
 
@@ -54,6 +56,7 @@ function problem(error, host = status) {
       searchEpoch++;
       compareEpoch++;
       for (const region of [timeView, ledgerSummary, clusterView, searchView, comparison]) region.replaceChildren();
+      resourcePanel.show(null);
       detail.selection(null);
     }
     refresh.hidden = false;
@@ -118,6 +121,7 @@ function applyTime(fromMs, toMs) {
   status.textContent = '';
   const applied = { fromMs, toMs };
   timeWindow = applied;
+  resourcePanel.refresh();
   timeForm.elements.from.value = new Date(fromMs).toISOString().slice(0, -1);
   timeForm.elements.to.value = new Date(toMs).toISOString().slice(0, -1);
   compareFirst = null;
@@ -244,6 +248,7 @@ async function compare(entry) {
 
 function drawClusters() {
   const kind = clusterPick.value, scope = clusterScope.value;
+  resourcePanel.show(kind, scope || scopePick.value);
   const visible = rows.filter(row => (!kind || row.kind === kind) && (!scope || row.scope === scope));
   clusterView.replaceChildren(node('p', '当前筛选 ' + number(visible.length) + ' / ' + number(rows.length)
     + ' 项（调用身份和可回读的来源观测分别计数）', 'ea-muted'));

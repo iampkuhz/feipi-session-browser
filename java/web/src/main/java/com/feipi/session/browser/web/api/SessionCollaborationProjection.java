@@ -15,6 +15,13 @@ import java.util.Set;
 final class SessionCollaborationProjection {
   private SessionCollaborationProjection() {}
 
+  private static String safeSourceLocator(String locator) {
+    if (!locator.startsWith("/")) return locator;
+    int mark = locator.lastIndexOf("#event[");
+    String position = mark < 0 ? "" : locator.substring(mark);
+    return position.matches("#event\\[\\d+\\](?:\\[\\d+\\])?") ? "本机记录" + position : "本机记录";
+  }
+
   static String context(NormalizedCall call) {
     return SessionContextLabels.context(call);
   }
@@ -188,7 +195,7 @@ final class SessionCollaborationProjection {
                   row.put("toolName", tool.name());
                   row.put("callId", tool.declaredByCallId());
                   row.put("callIndex", origin == null ? 0 : origin.index());
-                  row.put("sourceLocator", action.sourceLocator());
+                  row.put("sourceLocator", safeSourceLocator(action.sourceLocator()));
                   row.put(
                       "reason",
                       action.targetId().isEmpty() && !target.isEmpty()

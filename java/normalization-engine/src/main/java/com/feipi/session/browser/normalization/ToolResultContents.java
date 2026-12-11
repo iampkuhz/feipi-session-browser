@@ -3,9 +3,9 @@ package com.feipi.session.browser.normalization;
 import com.feipi.session.browser.domain.normalized.ByteRange;
 import com.feipi.session.browser.domain.normalized.SourceUnitCatalogEntry;
 import com.feipi.session.browser.domain.normalized.SourceUnitDirection;
+import com.feipi.session.browser.domain.source.SourceReadingEvidence;
 import com.feipi.session.browser.domain.source.SourceRecord;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 import java.util.regex.Pattern;
 
@@ -35,6 +35,13 @@ final class ToolResultContents {
     var block = BLOCK_INDEX.matcher(locator);
     int partIndex = block.find() ? Integer.parseInt(block.group(1)) : 0;
     String id = record.toolUseId().orElseThrow();
+    var fields = new java.util.LinkedHashMap<String, String>();
+    fields.put("type", "tool_result");
+    fields.put("tool_call_id", id);
+    record.readingEvidence().stream()
+        .filter(value -> SourceReadingEvidence.ANALYSIS_NATIVE_RESULT.equals(value.kind()))
+        .findFirst()
+        .ifPresent(value -> fields.put("native_result_id", value.text()));
     return new SourceUnitCatalogEntry(
         sourceUnitKey(record, ordinal),
         path,
@@ -51,7 +58,7 @@ final class ToolResultContents {
         50,
         Optional.empty(),
         Optional.of(record.content()),
-        Map.of("type", "tool_result", "tool_call_id", id),
+        fields,
         Optional.empty(),
         Optional.empty(),
         List.of());

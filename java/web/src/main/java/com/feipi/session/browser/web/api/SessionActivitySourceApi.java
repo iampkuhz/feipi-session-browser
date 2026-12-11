@@ -42,24 +42,27 @@ final class SessionActivitySourceApi {
     for (var call : ledger.records()) {
       for (var source : call.activitySources()) {
         if (rows.size() == MAX_LINKS) return new LedgerPage(ledger, rows, true);
-        String handle =
-            SessionContentCursor.seal(
-                scope(),
-                revision(),
-                List.of(
-                    Integer.toString(call.callIndex()),
-                    call.callId(),
-                    Integer.toString(source.part()),
-                    Integer.toString(source.fragment())));
-        rows.add(
-            new SourceLink(
-                call.callId(),
-                source.part(),
-                source.fragment(),
-                base + "/evidence/ledger?source=" + ApiQueryParams.url(handle)));
+        rows.add(link(call.callId(), call.callIndex(), source));
       }
     }
     return new LedgerPage(ledger, rows, result.activitySourcesLimited());
+  }
+
+  SourceLink link(String callId, int callIndex, ActivitySource source) {
+    String handle =
+        SessionContentCursor.seal(
+            scope(),
+            revision(),
+            List.of(
+                Integer.toString(callIndex),
+                callId,
+                Integer.toString(source.part()),
+                Integer.toString(source.fragment())));
+    return new SourceLink(
+        callId,
+        source.part(),
+        source.fragment(),
+        base + "/evidence/ledger?source=" + ApiQueryParams.url(handle));
   }
 
   SourceDetail source(String handle) throws IOException {
