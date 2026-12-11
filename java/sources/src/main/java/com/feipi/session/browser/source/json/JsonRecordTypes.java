@@ -11,6 +11,8 @@ public final class JsonRecordTypes {
   private static final Set<String> MESSAGES = Set.of("user", "assistant");
   private static final Set<String> IGNORED =
       Set.of("workspace-directories", "runtime-config", "active-leaf");
+  // Claude 原生转录可含本机状态；导入时过滤，不让它进入原始事件目录。
+  private static final Set<String> CLAUDE_IMPORT_METADATA = Set.of("atis-latch", "cost-state");
   private static final Set<String> AUXILIARY =
       Set.of(
           "system",
@@ -46,7 +48,9 @@ public final class JsonRecordTypes {
     if (type.isEmpty() && MESSAGES.contains(role))
       return source == SourceId.QODER ? RecordKind.TRANSCRIPT : RecordKind.FOREIGN;
     if (source == SourceId.CODEX) return RecordKind.UNKNOWN;
-    if (IGNORED.contains(type)) return RecordKind.IGNORED_METADATA;
+    if (ignoredMetadata(type)
+        || source == SourceId.CLAUDE_CODE && CLAUDE_IMPORT_METADATA.contains(type))
+      return RecordKind.IGNORED_METADATA;
     if (source == SourceId.QODER) {
       if ("message".equals(type) && MESSAGES.contains(qoderType(type, role, messageRole)))
         return RecordKind.TRANSCRIPT;
