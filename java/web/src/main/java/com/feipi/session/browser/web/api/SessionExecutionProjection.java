@@ -142,7 +142,8 @@ final class SessionExecutionProjection {
                       tool,
                       inputPreviews.get(tool.toolCallId()),
                       previews.hasToolResult(tool.toolCallId()),
-                      previews.toolTimestamp(tool)));
+                      previews.toolTimestamp(tool),
+                      previews.resultOutputPresence(tool.toolCallId())));
         }
       }
     }
@@ -290,7 +291,8 @@ final class SessionExecutionProjection {
                   tool,
                   inputs.get(tool.toolCallId()),
                   previews.hasToolResult(tool.toolCallId()),
-                  previews.toolTimestamp(tool));
+                  previews.toolTimestamp(tool),
+                  previews.resultOutputPresence(tool.toolCallId()));
           sameInputs.add(
               summary,
               LongOperationsBuilder.confirmed(
@@ -318,7 +320,11 @@ final class SessionExecutionProjection {
                 firstFailureResultPreview.isBlank()
                     ? summary
                     : SessionApiHandler.toolSummary(
-                        tool, inputs.get(tool.toolCallId()), true, previews.toolTimestamp(tool));
+                        tool,
+                        inputs.get(tool.toolCallId()),
+                        true,
+                        previews.toolTimestamp(tool),
+                        null);
           }
           if (summary.durationMs() != null) {
             measured++;

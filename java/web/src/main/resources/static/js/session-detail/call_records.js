@@ -119,7 +119,8 @@
         result.dataset.localCallTool = tool.evidence;
         group.append(result);
       } else {
-        var note = tool.evidence === 'ownership_unverified' ? '结果归属未确认' : '结果未记录';
+        var note = missingToolOutputLabel(tool.outputPresence,
+          tool.evidence === 'ownership_unverified' ? '结果归属未确认' : '结果未记录');
         group.append(makeEl('span', 'sd-trace-sub', (tool.name || '工具') + ' · ' + note));
       }
     });

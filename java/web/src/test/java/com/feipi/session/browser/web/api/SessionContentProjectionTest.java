@@ -383,12 +383,16 @@ class SessionContentProjectionTest {
     assertThat(first.parity())
         .containsEntry("summary", "The actual user question")
         .containsEntry("userTask", true)
+        .containsEntry("roundTimestamp", "2026-01-01T01:00:02.123456789Z")
+        .containsEntry("time", "09:00:00")
         .containsEntry("taskStartedAt", "2026-01-01T01:00:00Z")
         .containsEntry("taskDurationMs", 900L);
     assertThat(rows.get(1).parity()).containsEntry("summary", "可见的用户正文");
     assertThat(rows.getLast().callCount()).isEqualTo(1);
     assertThat(rows.getLast().parity())
         .containsEntry("summary", "X")
+        .containsEntry("roundTimestamp", "")
+        .containsEntry("time", "")
         .doesNotContainKey("taskDurationMs");
   }
 
@@ -474,7 +478,11 @@ class SessionContentProjectionTest {
         base.parentToolCallId(),
         Optional.of(task),
         base.model(),
-        base.timestamp(),
+        switch (index) {
+          case 1 -> Optional.of("01:00:01");
+          case 2 -> Optional.of("2026-01-01T01:00:02.123456789Z");
+          default -> Optional.empty();
+        },
         base.usage(),
         base.request(),
         base.response(),

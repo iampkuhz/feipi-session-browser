@@ -99,15 +99,15 @@ class SessionTraceEvidenceTest {
     assertThat(responsePayload(context, "main:resp:a").responseTools())
         .containsExactly(
             new ApiResponses.ResponseToolEvidence(
-                "ta", "exec_command", "printf alpha", true, true));
+                "ta", "exec_command", "printf alpha", true, true, null));
     assertThat(responsePayload(context, "main:resp:b").responseTools())
         .containsExactly(
             new ApiResponses.ResponseToolEvidence(
-                "tb", "exec_command", "printf beta", true, false));
+                "tb", "exec_command", "printf beta", true, false, null));
     assertThat(responsePayload(context, "sa:resp:child").responseTools())
         .containsExactly(
             new ApiResponses.ResponseToolEvidence(
-                "tc", "exec_command", "printf child", true, false));
+                "tc", "exec_command", "printf child", true, false, null));
     assertThat(responsePayload(context, "main:resp:c").responseTools()).isEmpty();
     assertThat(responsePayload(context, "main:req:b").responseTools()).isEmpty();
     assertThat(responsePayload(context, "tool:input:ta").responseTools()).isEmpty();

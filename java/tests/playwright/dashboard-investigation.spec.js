@@ -2,6 +2,7 @@ const { test, expect } = require('@playwright/test');
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
+const { DatabaseSync } = require('node:sqlite');
 const { copyDistribution, resolveJavaEnvironment, waitForPublishedScan } = require('./start-java-fixture-server');
 const { runTmpRoot } = require('./runtime-paths');
 
@@ -73,11 +74,12 @@ async function withFixture(action) {
   fs.mkdirSync(runTmpRoot, { recursive: true });
   const directory = fs.mkdtempSync(path.join(runTmpRoot, 'dashboard-investigation-'));
   const home = path.join(directory, 'home');
+  const indexDir = path.join(directory, 'index');
   try {
     createSources(home);
     const launch = copyDistribution(directory);
     const child = spawn(launch, ['serve', '--host', '127.0.0.1', '--port', '0'], {
-      env: { ...process.env, ...resolveJavaEnvironment(), HOME: home, INDEX_DIR: path.join(directory, 'index'),
+      env: { ...process.env, ...resolveJavaEnvironment(), HOME: home, INDEX_DIR: indexDir,
         JAVA_OPTS: `"-Duser.home=${home}"`, APP_CLI_OPTS: '', JAVA_TOOL_OPTIONS: '',
         JDK_JAVA_OPTIONS: '', _JAVA_OPTIONS: '', SESSION_BROWSER_LOG_LEVEL: 'WARN' },
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -95,7 +97,7 @@ async function withFixture(action) {
         });
       });
       await waitForPublishedScan(url);
-      await action(url);
+      await action({ base: url, indexDir });
     } finally {
       child.kill('SIGTERM');
       await closed;
@@ -124,7 +126,7 @@ test.use({ timezoneId: 'America/Los_Angeles' });
 
 test('[UI-DASHBOARD-001][DATA-PRESENTER-002] 实际调用的 UTC 桶、故障入口和原文使用同一范围', async ({ page, request }, testInfo) => {
   test.setTimeout(60_000);
-  await withFixture(async base => {
+  await withFixture(async ({ base }) => {
     const requests = [];
     page.on('request', request => requests.push(new URL(request.url()).pathname));
     await page.goto(`${base}/?to=2026-06-01`);
@@ -205,5 +207,45 @@ test('[UI-DASHBOARD-001][DATA-PRESENTER-002] 实际调用的 UTC 桶、故障入
     await page.getByRole('button', { name: 'Apply', exact: true }).click();
     await expect(page.getByText('此范围内没有带日期的调用记录。')).toBeVisible();
     await expect(page.locator('[data-dashboard-bucket], [data-dashboard-failures]')).toHaveCount(0);
+  });
+});
+
+test('[UI-DASHBOARD-001] 首页计数查询失败返回错误页，恢复后可在同范围下钻', async ({ page, request }) => {
+  test.setTimeout(60_000);
+  await withFixture(async ({ base, indexDir }) => {
+    const day = '2026-06-01';
+    const homeUrl = `${base}/?agent=claude-code&grain=day&to=${day}`;
+    const db = new DatabaseSync(path.join(indexDir, 'index.sqlite'));
+    try {
+      db.exec('ALTER TABLE session_calls RENAME TO synthetic_unavailable_session_calls');
+      try {
+        const failed = await page.goto(homeUrl);
+        expect(failed.status()).toBe(500);
+        await expect(page.getByRole('alert')).toContainText('查询 Dashboard 数据失败');
+        await expect(page.getByRole('heading', { name: 'Session Trend' })).toHaveCount(0);
+        await expect(page.locator('[data-dashboard-bucket], [data-dashboard-investigate]')).toHaveCount(0);
+      } finally {
+        db.exec('ALTER TABLE synthetic_unavailable_session_calls RENAME TO session_calls');
+      }
+    } finally {
+      db.close();
+    }
+
+    const recovered = await page.reload();
+    expect(recovered.status()).toBe(200);
+    await expect(page).toHaveURL(homeUrl);
+    await expect(page.getByRole('heading', { name: 'Session Trend' })).toBeVisible();
+    await expect(page.locator('[data-dashboard-investigate] strong')).toHaveText('1');
+    await openBucket(page, request, day, day, [UTC_SESSION], 'claude_code');
+    await page.goBack();
+
+    await page.getByRole('link', { name: '排查工具失败', exact: true }).click();
+    await expect(page).toHaveURL(url => url.pathname === '/sessions'
+      && url.searchParams.get('agent') === 'claude_code' && url.searchParams.get('status') === 'tool-failure'
+      && url.searchParams.get('from') === '2026-05-03' && url.searchParams.get('to') === day);
+    await expect(page.locator('.sessions-row')).toHaveCount(1);
+    await resultRow(page, UTC_SESSION).locator('[data-session-link]').click();
+    await expect(page.locator(`[data-tool-payload-pair][open][data-tool-id="${TOOL}"]`))
+      .toContainText(`Synthetic result ${TOOL}`);
   });
 });

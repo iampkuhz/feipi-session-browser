@@ -325,6 +325,7 @@ class SessionExecutionProjectionTest {
                     "",
                     "executor_reported",
                     false,
+                    null,
                     null);
             assertFailureEvidence(withoutObservation);
           }
@@ -386,14 +387,8 @@ class SessionExecutionProjectionTest {
         "executor_reported",
         true,
         new SourceToolObservation(
-            "signal",
-            0L,
-            observedExit,
-            executor,
-            null,
-            "executor_reported",
-            "synthetic:end",
-            null));
+            "signal", 0L, observedExit, executor, null, "executor_reported", "synthetic:end", null),
+        null);
   }
 
   @Test

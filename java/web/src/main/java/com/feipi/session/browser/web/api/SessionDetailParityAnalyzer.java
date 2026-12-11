@@ -866,9 +866,10 @@ final class SessionDetailParityAnalyzer {
         RoundContentProjection content =
             observedInput.isEmpty()
                 ? RoundContentProjection.from(round, artifact, previews)
-                : new RoundContentProjection(observedInput, "", true);
+                : new RoundContentProjection(observedInput, "", null, true);
         parity.summary = content.summary();
         parity.time = content.time();
+        parity.roundTimestamp = content.callTimestamp();
         parity.userInput = content.userInput();
       }
       parity.lowCache = lowCache;
@@ -1666,6 +1667,7 @@ final class SessionDetailParityAnalyzer {
     final List<String> signals = new ArrayList<>();
     String summary = "";
     String time = "";
+    Instant roundTimestamp;
     boolean lowCache;
     boolean freshSpike;
     boolean payloadGap;
@@ -1692,6 +1694,7 @@ final class SessionDetailParityAnalyzer {
       Map<String, Object> map = new LinkedHashMap<>();
       map.put("summary", summary);
       map.put("time", time);
+      map.put("roundTimestamp", Objects.toString(roundTimestamp, ""));
       map.put("isLowCache", lowCache);
       map.put("isFreshSpike", freshSpike);
       map.put("isUserInput", userInput);

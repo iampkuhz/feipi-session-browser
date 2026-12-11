@@ -9,6 +9,7 @@ import com.feipi.session.browser.domain.normalized.NormalizedDiagnostic;
 import com.feipi.session.browser.domain.normalized.NormalizedSessionMetadata;
 import com.feipi.session.browser.domain.normalized.NormalizedSourceFile;
 import com.feipi.session.browser.domain.normalized.SourceUnitCatalogEntry;
+import com.feipi.session.browser.domain.source.CodexToolOutputPresence;
 import com.feipi.session.browser.domain.source.SourceRecord;
 import com.feipi.session.browser.domain.source.SourceRecordSequence;
 import com.feipi.session.browser.domain.source.SourceToolObservation;
@@ -71,7 +72,7 @@ final class ManagedNormalizationPlan {
       List<NormalizedSourceFile> sourceFiles)
       throws IOException {
     var plan = new ManagedNormalizationPlan(records, sourceFiles);
-    plan.scan(diagnostics);
+    var outputPresence = plan.scan(diagnostics);
     if (plan.frames.isEmpty()) {
       try (var cursor = plan.records.openCursor()) {
         long ordinal = 0;
@@ -84,7 +85,7 @@ final class ManagedNormalizationPlan {
     plan.frames.forEach(frame -> plan.actors.put(frame.id, frame.subagent));
     plan.relations();
     plan.units();
-    plan.metadata();
+    plan.metadata(outputPresence);
     return plan;
   }
 
@@ -100,7 +101,7 @@ final class ManagedNormalizationPlan {
   private Instant endInstant;
   private long codexTools;
 
-  private void scan(List<SourceDiagnostic> inputDiagnostics) throws IOException {
+  private Map<String, String> scan(List<SourceDiagnostic> inputDiagnostics) throws IOException {
     var identities = new ToolIdentityPlan(sourceFiles, true);
     Map<Long, SourceToolObservation> pendingObservations = new LinkedHashMap<>();
     Map<Long, List<com.feipi.session.browser.domain.source.SourceCollaborationEvidence>>
@@ -243,6 +244,7 @@ final class ManagedNormalizationPlan {
     all.addAll(unknown.diagnostics());
     all.addAll(identities.diagnostics);
     diagnostics = all.stream().map(NormalizedDiagnostic::fromMap).toList();
+    return identities.outputPresence();
   }
 
   private void observe(SourceRecord record) {
@@ -465,8 +467,10 @@ final class ManagedNormalizationPlan {
     }
   }
 
-  private void metadata() {
+  private void metadata(Map<String, String> outputPresence) {
     Map<String, Object> session = new LinkedHashMap<>();
+    if (!outputPresence.isEmpty())
+      session.put(CodexToolOutputPresence.METADATA_KEY, outputPresence);
     session.put("agent", "codex");
     session.put(
         "eventCount",

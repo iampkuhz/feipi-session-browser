@@ -1,8 +1,10 @@
 package com.feipi.session.browser.normalization;
 
 import com.feipi.session.browser.domain.enums.CallScope;
+import com.feipi.session.browser.domain.normalized.NormalizedConstants;
 import com.feipi.session.browser.domain.normalized.NormalizedSourceFile;
 import com.feipi.session.browser.domain.normalized.SourceFileRole;
+import com.feipi.session.browser.domain.source.CodexToolOutputPresence;
 import com.feipi.session.browser.domain.source.SourceRecord;
 import com.feipi.session.browser.domain.source.SourceRecordRelation;
 import com.feipi.session.browser.domain.source.SourceRecordSequence;
@@ -25,6 +27,9 @@ final class ToolIdentityPlan {
   private final Map<Long, Reference> observations = new LinkedHashMap<>();
   private final Set<Long> boundObservations = new HashSet<>();
   private final Map<Long, ResultReference> results = new LinkedHashMap<>();
+  private final Map<Long, MissingOutput> missingOutputs = new LinkedHashMap<>();
+  private final Map<String, String> outputPresence = new HashMap<>();
+  private boolean missingOutputBudgetExceeded;
   private final Set<Long> unboundResults = new HashSet<>();
   private final Map<Long, SourceRecordRelation> relations = new LinkedHashMap<>();
   private final Set<String> reserved = new HashSet<>();
@@ -105,19 +110,35 @@ final class ToolIdentityPlan {
         .toolUseId()
         .ifPresent(
             id -> {
+              if (codex && CodexToolOutputPresence.EVENT_TYPE.equals(record.eventType())) {
+                acceptMissingOutput(ordinal, scope, id, record.turnId().orElse(""));
+                return;
+              }
               reserved.add(id);
-              if ("tool_result".equals(record.eventType()))
+              if ("tool_result".equals(record.eventType())) {
                 results.put(
                     ordinal,
                     new ResultReference(
                         new Reference(scope, id),
                         codex && ToolResultContents.isCodexOutput(record)));
+              }
             });
     if (record.relation().parentToolCallId().isPresent()) {
       relations.put(ordinal, record.relation());
       relationOrigins.put(ordinal, origin);
       reserved.add(record.relation().parentToolCallId().get());
     }
+  }
+
+  private void acceptMissingOutput(long ordinal, String scope, String id, String kind) {
+    String presence = CodexToolOutputPresence.knownValue(kind);
+    if (presence == null || missingOutputBudgetExceeded) return;
+    if (missingOutputs.size() >= NormalizedConstants.MAX_COLLECTION_SIZE) {
+      missingOutputs.clear();
+      missingOutputBudgetExceeded = true;
+      return;
+    }
+    missingOutputs.put(ordinal, new MissingOutput(new Reference(scope, id), presence));
   }
 
   private static SourceRecordRelation declarationRelation(SourceRecord record) {
@@ -175,6 +196,7 @@ final class ToolIdentityPlan {
       }
       if (!id.equals(declaration.raw())) ids.put(declaration.slot(), id);
     }
+    bindMissingOutputs(local);
     // 观测不依赖物理顺序；仅唯一的同来源同 scope 声明可关联，重复裸 ID 不猜 occurrence。
     observations.forEach(
         (ordinal, reference) -> {
@@ -239,13 +261,7 @@ final class ToolIdentityPlan {
     results.forEach(
         (ordinal, result) -> {
           var candidates = local.getOrDefault(result.reference(), List.of());
-          int low = 0;
-          int high = candidates.size();
-          while (low < high) {
-            int middle = (low + high) >>> 1;
-            if (candidates.get(middle).slot().ordinal() <= ordinal) low = middle + 1;
-            else high = middle;
-          }
+          int low = precedingDeclarations(candidates, ordinal);
           // 原生输出只有同源裸 ID。声明顺序排除未来记录，不能区分已出现的多个声明。
           if (result.codexOutput() && low != 1) {
             unboundResults.add(ordinal);
@@ -255,6 +271,36 @@ final class ToolIdentityPlan {
           }
         });
     return resolved;
+  }
+
+  private void bindMissingOutputs(Map<Reference, List<Declaration>> local) {
+    missingOutputs.forEach(
+        (ordinal, output) -> {
+          var candidates = local.getOrDefault(output.reference(), List.of());
+          if (precedingDeclarations(candidates, ordinal) != 1) return;
+          var declaration = candidates.getFirst();
+          String id =
+              id(declaration.slot().ordinal(), declaration.slot().index(), declaration.raw());
+          outputPresence.merge(
+              id, output.presence(), (first, next) -> first.equals(next) ? first : "");
+        });
+    outputPresence.values().removeIf(String::isEmpty);
+    missingOutputs.clear();
+  }
+
+  private static int precedingDeclarations(List<Declaration> candidates, long ordinal) {
+    int low = 0;
+    int high = candidates.size();
+    while (low < high) {
+      int middle = (low + high) >>> 1;
+      if (candidates.get(middle).slot().ordinal() <= ordinal) low = middle + 1;
+      else high = middle;
+    }
+    return low;
+  }
+
+  Map<String, String> outputPresence() {
+    return Map.copyOf(outputPresence);
   }
 
   private void index(Declaration declaration) {
@@ -596,6 +642,14 @@ final class ToolIdentityPlan {
    * @param codexOutput 是否为原生 Codex 输出记录
    */
   private record ResultReference(Reference reference, boolean codexOutput) {}
+
+  /**
+   * 不参与结果关系的原生输出事件证据。
+   *
+   * @param reference 待同源同作用域声明确认的原始工具引用
+   * @param presence 事件实际记录的字段形态
+   */
+  private record MissingOutput(Reference reference, String presence) {}
 
   /**
    * 不含正文的工具声明及其显式子代理证据。

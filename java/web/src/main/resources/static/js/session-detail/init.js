@@ -619,6 +619,7 @@
     tr.setAttribute('data-is-fresh-spike', parity.isFreshSpike ? 'true' : 'false');
     tr.setAttribute('data-detail-loaded', 'false');
     tr.id = 'round-' + round.roundIndex;
+    var roundTime = localTime(parity.taskStartedAt) || localTime(parity.roundTimestamp) || parity.time;
     setMarkup(tr, [
       '<td class="round-col" title="', parity.confirmedCallCount > 0 || parity.modelCallEvidence ? '模型调用已确认' : '模型调用未确认', '"><button type="button" class="sd-round-toggle round-id', hasIssues ? ' failed' : '', '" data-action="toggle-round" aria-controls="round-', round.roundIndex, '-detail" aria-expanded="false" aria-label="Toggle round ', round.roundIndex, '">',
       '<span class="round-chevron" aria-hidden="true">›</span>', label, '</button></td>',
@@ -628,7 +629,7 @@
       '<td class="metrics-col mono"><div class="metric-cell">', tokenbarHtml(tokens, maxRoundTokens),
       counts ? '<span class="metric-calls-tools" title="' + counts + '">' + counts + '</span>' : '', '</div></td>',
       '<td class="attribution-col">', actions, '</td>',
-      '<td class="time-col">', timeEvidence(localTime(parity.taskStartedAt) || parity.time, '时间', 'sd-time-point round-time'), '</td>',
+      '<td class="time-col">', timeEvidence(roundTime, '时间', 'sd-time-point round-time'), '</td>',
       '<td class="duration-col">', timeEvidence(durationFromMillis(parity.taskDurationMs), '耗时', 'sd-time-duration round-time'), '</td>'
     ].join(''));
     return tr;

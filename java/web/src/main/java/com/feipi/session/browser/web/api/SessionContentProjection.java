@@ -7,11 +7,13 @@ import com.feipi.session.browser.domain.enums.CallScope;
 import com.feipi.session.browser.domain.normalized.NormalizedSessionContent;
 import com.feipi.session.browser.index.api.query.ContentRoundIndex;
 import java.io.IOException;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 /** 为可重放内容生成精简页面汇总，不将完整会话展开为单个制品。 */
 final class SessionContentProjection {
@@ -46,8 +48,8 @@ final class SessionContentProjection {
           summary.calls++;
           String evidence = ContentRoundIndex.modelCallEvidence(content.header().agent(), call);
           if (!evidence.isEmpty()) summary.confirmedCalls++;
-          if (summary.time.isEmpty()) {
-            summary.time = RoundContentProjection.displayTime(previews.timestamp(call));
+          if (summary.callTimestamp == null) {
+            summary.callTimestamp = RoundContentProjection.parseTimestamp(previews.timestamp(call));
           }
           if (summary.sideTask == null) {
             summary.sideTask = ContentRoundIndex.sideTask(call).orElse(null);
@@ -168,7 +170,9 @@ final class SessionContentProjection {
                                   : summary.assistantPreview.isEmpty() ? "" : "assistant"),
                       Map.entry(
                           "time",
-                          RoundContentProjection.withTaskTime(summary.time, summary.sideTask)),
+                          RoundContentProjection.withTaskTime(
+                              summary.callTimestamp, summary.sideTask)),
+                      Map.entry("roundTimestamp", Objects.toString(summary.callTimestamp, "")),
                       Map.entry("membersPaged", true),
                       Map.entry("observedInputAvailable", summary.observedInputAvailable),
                       Map.entry(
@@ -207,7 +211,7 @@ final class SessionContentProjection {
     String userPreview = "";
     String assistantPreview = "";
     String compactionPreview = "";
-    String time = "";
+    Instant callTimestamp;
     String toolOperation = "";
     final Map<String, Integer> toolCounts = new LinkedHashMap<>();
   }

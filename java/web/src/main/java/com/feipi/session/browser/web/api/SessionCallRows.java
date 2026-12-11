@@ -1,5 +1,6 @@
 package com.feipi.session.browser.web.api;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.feipi.session.browser.domain.enums.CallScope;
 import com.feipi.session.browser.domain.normalized.CallEvidenceCodec;
 import com.feipi.session.browser.domain.normalized.NormalizedCall;
@@ -128,8 +129,14 @@ final class SessionCallRows {
    * @param name 安全的工具显示名称
    * @param resultUrl 已记录结果的本地入口；没有明确结果时为空
    * @param evidence 本地重建或缺证
+   * @param outputPresence 缺测结果的原生字段形态；不是可读结果
    */
-  record LocalTool(String id, String name, String resultUrl, String evidence) {}
+  record LocalTool(
+      String id,
+      String name,
+      String resultUrl,
+      String evidence,
+      @JsonInclude(JsonInclude.Include.NON_NULL) String outputPresence) {}
 
   /**
    * 只保留当前窗口用于最终投影的调用。
@@ -222,7 +229,8 @@ final class SessionCallRows {
       String apiBase, String visibility, ApiResponses.ResponseToolEvidence tool) {
     // 旧制品可按位置分配复用的裸工具 ID；该别名不证明结果属于本次模型响应。
     if (tool.id().startsWith("normalized-tool:")) {
-      return new LocalTool(tool.id(), tool.name(), null, "ownership_unverified");
+      return new LocalTool(
+          tool.id(), tool.name(), null, "ownership_unverified", tool.outputPresence());
     }
     var resultUrl =
         tool.resultObserved()
@@ -233,7 +241,11 @@ final class SessionCallRows {
                 + ("full".equals(visibility) ? "&visibility=full" : "")
             : null;
     return new LocalTool(
-        tool.id(), tool.name(), resultUrl, resultUrl == null ? "missing" : "local_reconstruction");
+        tool.id(),
+        tool.name(),
+        resultUrl,
+        resultUrl == null ? "missing" : "local_reconstruction",
+        tool.outputPresence());
   }
 
   private static Direction direction(

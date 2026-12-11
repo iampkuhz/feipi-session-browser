@@ -133,6 +133,7 @@ public final class ApiResponses {
    * @param toolResult 结果对应的工具发起与执行器观测证据
    * @param responseTools 当前响应中有唯一归属的工具声明及原文可用状态
    * @param wireTrace 匹配本机 Codex 记录的调用证据；未验证时为空
+   * @param outputPresence 缺测结果的原生字段形态；没有唯一来源证据时省略
    */
   public record PayloadResponse(
       String payloadId,
@@ -153,7 +154,8 @@ public final class ApiResponses {
       List<String> skillNames,
       ToolResultEvidence toolResult,
       List<ResponseToolEvidence> responseTools,
-      @JsonInclude(JsonInclude.Include.NON_NULL) RequestWireTrace wireTrace) {
+      @JsonInclude(JsonInclude.Include.NON_NULL) RequestWireTrace wireTrace,
+      @JsonInclude(JsonInclude.Include.NON_NULL) String outputPresence) {
 
     /**
      * 紧凑构造器，验证不变量。
@@ -217,9 +219,15 @@ public final class ApiResponses {
    * @param preview 脱敏、限长的参数预览，没有原文时为空
    * @param inputObserved 是否保存了声明参数
    * @param resultObserved 是否记录了可归属的此工具结果，包括已记录的空输出
+   * @param outputPresence 缺测结果的原生字段形态；不是可读结果
    */
   public record ResponseToolEvidence(
-      String id, String name, String preview, boolean inputObserved, boolean resultObserved) {}
+      String id,
+      String name,
+      String preview,
+      boolean inputObserved,
+      boolean resultObserved,
+      @JsonInclude(JsonInclude.Include.NON_NULL) String outputPresence) {}
 
   /**
    * 阅读区片段；纯文本和安全 HTML 二选一。
@@ -365,6 +373,7 @@ public final class ApiResponses {
    * @param executionKind 依据工具名与参数识别的类别
    * @param observation 显式执行器观测，缺失时为空，与启发式 status 分开
    * @param resultObserved 源中是否存在该工具结果边
+   * @param outputPresence 缺测结果的原生字段形态；不是可读结果
    */
   public record ToolExecutionSummary(
       String toolCallId,
@@ -379,7 +388,8 @@ public final class ApiResponses {
       String inputPreview,
       String executionKind,
       boolean resultObserved,
-      SourceToolObservation observation) {
+      SourceToolObservation observation,
+      @JsonInclude(JsonInclude.Include.NON_NULL) String outputPresence) {
 
     /** 校验字段和业务不变量。 */
     public ToolExecutionSummary {
@@ -585,8 +595,14 @@ public final class ApiResponses {
    * @param name 工具名称
    * @param preview 工具输入的短预览
    * @param resultObserved 当前会话记录中是否观察到此工具结果
+   * @param outputPresence 缺测结果的原生字段形态；不是可读结果
    */
-  public record AttributionTool(String id, String name, String preview, boolean resultObserved) {}
+  public record AttributionTool(
+      String id,
+      String name,
+      String preview,
+      boolean resultObserved,
+      @JsonInclude(JsonInclude.Include.NON_NULL) String outputPresence) {}
 
   /**
    * bucket-detail API 响应。

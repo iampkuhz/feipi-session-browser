@@ -200,6 +200,7 @@ public final class SessionApiHandler {
       ApiResponses.RequestWireTrace requestWireTrace)
       throws IOException {
     boolean available = !entry.content().isEmpty();
+    String outputPresence = null;
     ApiResponses.ToolResultEvidence toolResult = null;
     if (entry.kind() == com.feipi.session.browser.query.api.PayloadSourceKind.TOOL_RESULT) {
       var content =
@@ -212,6 +213,7 @@ public final class SessionApiHandler {
       if (available)
         toolResult =
             previews.toolResultEvidence(resultDeclaringResponse(sessionCtx, previews, roundIndex));
+      else outputPresence = previews.resultOutputPresence(entry.callId());
     }
     var evidence =
         sessionCtx.content() == null
@@ -274,7 +276,8 @@ public final class SessionApiHandler {
         evidence.map(CallReadingEvidence.View::skillNames).orElse(List.of()),
         toolResult,
         responsePayloadTools(sessionCtx, entry),
-        requestWireTrace);
+        requestWireTrace,
+        outputPresence);
   }
 
   private static ApiResponses.DeclaringResponse resultDeclaringResponse(
@@ -493,7 +496,8 @@ public final class SessionApiHandler {
                           tool,
                           inputPreviews.get(tool.toolCallId()),
                           previews.hasToolResult(tool.toolCallId()),
-                          previews.toolTimestamp(tool)));
+                          previews.toolTimestamp(tool),
+                          previews.resultOutputPresence(tool.toolCallId())));
                 toolTotal++;
               }
             }
@@ -1035,7 +1039,8 @@ public final class SessionApiHandler {
                             ? ToolInputPreview.summarize(inputs.get(exec.toolCallId()))
                             : null,
                         previews.hasToolResult(exec.toolCallId()),
-                        previews.toolTimestamp(exec)))
+                        previews.toolTimestamp(exec),
+                        previews.resultOutputPresence(exec.toolCallId())))
             .toList();
 
     boolean isSubagent = !round.parentCallId().isEmpty();
@@ -1087,7 +1092,8 @@ public final class SessionApiHandler {
       NormalizedToolExecution exec,
       ToolInputPreview.Summary input,
       boolean resultObserved,
-      String timestamp) {
+      String timestamp,
+      String outputPresence) {
     return new ToolExecutionSummary(
         exec.toolCallId(),
         exec.name(),
@@ -1101,7 +1107,8 @@ public final class SessionApiHandler {
         input == null ? "" : input.preview(),
         ToolInputPreview.category(exec.name(), input),
         resultObserved,
-        exec.observation().map(SessionApiHandler::safeObservation).orElse(null));
+        exec.observation().map(SessionApiHandler::safeObservation).orElse(null),
+        outputPresence);
   }
 
   /** 新增短字段仍使用默认脱敏，不让执行状态或进程标识成为正文旁路。 */
@@ -1141,7 +1148,8 @@ public final class SessionApiHandler {
                           id,
                           input == null ? "" : input.name(),
                           ToolInputPreview.from(input),
-                          observations.hasToolResult(id));
+                          observations.hasToolResult(id),
+                          observations.resultOutputPresence(call, id));
                     })
                 .toList()
             : List.<ApiResponses.AttributionTool>of();
