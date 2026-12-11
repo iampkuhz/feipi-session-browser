@@ -129,7 +129,8 @@ class CodexCall2OccurrenceContractTest {
       String root = i == 22 ? "second" : "first";
       events.append(skill("/synthetic/" + root + "/same/SKILL.md"));
       events.append(nativeUsage(i));
-      String start = java.time.Instant.ofEpochMilli(zero + (i <= 2 ? 10 : i * 20)).toString();
+      String start =
+          java.time.Instant.ofEpochMilli(zero + (i <= 2 || i == 22 ? 10 : i * 20)).toString();
       String end = i == 21 ? "" : java.time.Instant.parse(start).plusMillis(i).toString();
       String clock = i == 23 ? "unverified" : "recorded_utc";
       events.append(resourceCapture("skill", "activate", event, clock, start, end));
@@ -177,8 +178,11 @@ class CodexCall2OccurrenceContractTest {
             assertThat(resource.at("/source/resourceKey").asText()).isEqualTo(key);
             var timing = http.get(page.at("/members/0/timing/sourcePaths/0").asText());
             assertThat(timing.path("eventIndex").asInt()).isEqualTo(5);
+            assertThat(page.at("/members/0/operation").asText()).isEqualTo("activate");
+            assertThat(timing.path("phase").asText()).isEqualTo("activate");
             var otherResource = http.get(query + "&resourceKind=skill&resourceKey=" + second);
             assertThat(otherResource.at("/summary/counts/valid").asInt()).isEqualTo(1);
+            assertThat(otherResource.at("/members/0/timing/exclusiveMs").longValue()).isEqualTo(20);
             var markdown = http.get(query + "&resourceKind=markdown");
             assertThat(markdown.path("observedObservations").asInt()).isEqualTo(2);
             assertThat(markdown.path("unboundObservations").asInt()).isEqualTo(1);
@@ -238,14 +242,15 @@ class CodexCall2OccurrenceContractTest {
           for (String base : List.of(SCANNED, uploaded)) {
             String path = base + "/evidence/timeline";
             String window = path + "?fromMs=" + zero + "&toMs=" + (zero + 2750);
-            String skill =
-                http.get(window + "&resourceKind=skill")
-                    .at("/members/0/timing/activity/activityId")
-                    .asText();
-            String mcp =
-                http.get(window + "&resourceKind=mcp")
-                    .at("/members/0/timing/activity/activityId")
-                    .asText();
+            var skillGroup = http.get(window + "&resourceKind=skill");
+            var mcpGroup = http.get(window + "&resourceKind=mcp");
+            String skill = skillGroup.at("/members/0/timing/activity/activityId").asText();
+            String mcp = mcpGroup.at("/members/0/timing/activity/activityId").asText();
+            assertThat(skillGroup.at("/members/0/timing/exclusiveMs").longValue()).isEqualTo(200);
+            assertThat(mcpGroup.at("/members/0/timing/exclusiveMs").longValue()).isEqualTo(450);
+            assertThat(skillGroup.at("/summary/totals/coverageMs").longValue()).isEqualTo(750);
+            assertThat(mcpGroup.at("/summary/totals/coverageMs").longValue()).isEqualTo(1000);
+            assertThat(skillGroup.at("/distribution/p50Ms").isNull()).isTrue();
             String unverified =
                 http.get(window + "&resourceKind=markdown")
                     .at("/members/0/timing/activity/activityId")
@@ -263,17 +268,79 @@ class CodexCall2OccurrenceContractTest {
               assertThat(pair.at("/comparisonEvidence/first/durationMs").asLong()).isEqualTo(750);
               assertThat(pair.at("/comparisonEvidence/second/durationMs").asLong()).isEqualTo(1000);
             }
-            var clipped =
-                http.get(path + "?fromMs=" + (zero + 900) + "&toMs=" + (zero + 1600) + picks);
+            String clippedWindow = path + "?fromMs=" + (zero + 900) + "&toMs=" + (zero + 1600);
+            var clipped = http.get(clippedWindow + picks);
             assertThat(clipped.at("/comparison/overlapMs").asLong()).isEqualTo(350);
             assertThat(clipped.at("/comparison/coverageMs").asLong()).isEqualTo(700);
             assertThat(clipped.at("/comparison/activitySumMs").asLong()).isEqualTo(1050);
+            var clippedSkill = http.get(clippedWindow + "&resourceKind=skill");
+            assertThat(clippedSkill.at("/members/0/timing/exclusiveMs").isIntegralNumber())
+                .isTrue();
+            assertThat(clippedSkill.at("/members/0/timing/exclusiveMs").longValue()).isZero();
+            assertThat(
+                    http.get(clippedWindow + "&resourceKind=mcp")
+                        .at("/members/0/timing/exclusiveMs")
+                        .longValue())
+                .isEqualTo(350);
             var unknown = http.get(window + "&first=" + skill + "&second=" + unverified);
             assertThat(unknown.path("comparison").isNull()).isTrue();
             assertThat(unknown.at("/comparisonEvidence/first/durationMs").asLong()).isEqualTo(750);
             assertThat(unknown.at("/comparisonEvidence/second/reason").asText())
                 .isEqualTo("CLOCK_UNVERIFIED");
             http.request(window + picks + "&secondScope=subagent:synthetic-not-owner", 400);
+          }
+        });
+  }
+
+  @Test
+  void skillReadAndActivationKeepTheirOwnCaptureAnchors() throws Exception {
+    String start = "2026-12-01T10:00:00Z";
+    String end = "2026-12-01T10:00:00.100Z";
+    long zero = java.time.Instant.parse(start).toEpochMilli();
+    String events =
+        skill("/synthetic/one/SKILL.md")
+            + nativeUsage(1)
+            + resourceCapture("skill", "read", 3, "recorded_utc", start, end)
+            + resourceCapture("skill", "activate", 3, "recorded_utc", end, "")
+            + skill("/synthetic/duplicated/SKILL.md")
+            + nativeUsage(2)
+            + resourceCapture("skill", "read", 7, "recorded_utc", start, end)
+            + resourceCapture("skill", "read", 7, "recorded_utc", start, end)
+            + skill("/synthetic/definition-only/SKILL.md")
+            + nativeUsage(3);
+    exercise(
+        events,
+        (http, uploaded, other) -> {
+          for (String base : List.of(SCANNED, uploaded)) {
+            var page =
+                http.get(
+                    base
+                        + "/evidence/timeline?resourceKind=skill&fromMs="
+                        + zero
+                        + "&toMs="
+                        + (zero + 1000));
+            assertThat(page.path("observedObservations").intValue()).isEqualTo(3);
+            assertThat(page.path("unboundObservations").intValue()).isEqualTo(2);
+            assertThat(page.path("ambiguousObservations").intValue()).isEqualTo(1);
+            assertThat(page.path("members")).hasSize(2);
+            for (var member : page.path("members")) {
+              String operation = member.path("operation").asText();
+              var origin = http.get(member.at("/resource/sourcePath").asText());
+              var capture = http.get(member.at("/timing/sourcePaths/0").asText());
+              assertThat(origin.at("/source/eventIndex").intValue()).isEqualTo(3);
+              assertThat(origin.at("/source/observation").asText())
+                  .isEqualTo("definition_in_context");
+              assertThat(capture.path("phase").asText()).isEqualTo(operation);
+              assertThat(capture.path("eventIndex").intValue())
+                  .isEqualTo("read".equals(operation) ? 5 : 6);
+              assertThat(member.at("/timing/durationMs").isNull())
+                  .isEqualTo("activate".equals(operation));
+              assertThat(member.at("/timing/exclusiveMs").isNull())
+                  .isEqualTo("activate".equals(operation));
+            }
+            assertThat(page.path("members"))
+                .extracting(member -> member.path("operation").asText())
+                .containsExactlyInAnyOrder("read", "activate");
           }
         });
   }

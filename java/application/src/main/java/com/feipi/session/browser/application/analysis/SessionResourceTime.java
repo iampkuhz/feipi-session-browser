@@ -38,18 +38,34 @@ public final class SessionResourceTime {
       throw new IllegalArgumentException("invalid resource group");
     var window = new Window(UTC, from, to);
     var group = new Group(scope, kind, key);
-    var input = collect(content, group);
     var cohort = cohort(content, revision, scope, window);
+    var all = collect(content, new Group(scope, null, null));
+    // 全池超预算时仍可报告原有分组统计，但不能断言排它时长。
+    var input = all.limited ? collect(content, group) : all;
     var binding = bind(cohort, input);
-    var results = binding.members().stream().map(Member::time).toList();
+    var members =
+        binding.members().stream().filter(item -> group.matches(item.source().resource())).toList();
+    var results = times(members);
+    int observed = (int) input.observations.stream().filter(group::matches).count();
+    int bound = (int) members.stream().map(Member::source).distinct().count();
+    int ambiguous =
+        (int) binding.ambiguous().stream().filter(item -> group.matches(item.resource())).count();
+    var exclusive =
+        all.limited
+            ? Map.<String, Long>of()
+            : ExecutionTime.summarize(cohort, times(binding.members()))
+                .totals()
+                .map(ExecutionTime.Totals::exclusiveMs)
+                .orElseGet(Map::of);
     return new View(
         ExecutionTime.summarize(cohort, results),
         ExecutionTime.distribution(cohort, kind, results),
-        binding.members(),
-        input.observed,
-        input.observed - binding.members().size(),
-        binding.ambiguous(),
-        input.limited || input.observationLimited);
+        members,
+        exclusive,
+        observed,
+        observed - bound,
+        ambiguous,
+        all.limited || all.observationLimited);
   }
 
   /** 按同一窗口验证各类别端点；不以当前组的统计过滤替代比较资格。 */
@@ -58,9 +74,11 @@ public final class SessionResourceTime {
       throws IOException {
     SessionTaskTimeline.validateScope(scope);
     var cohort = cohort(content, revision, scope, new Window(UTC, from, to));
-    return bind(cohort, collect(content, new Group(scope, null, null))).members().stream()
-        .map(Member::time)
-        .toList();
+    return times(bind(cohort, collect(content, new Group(scope, null, null))).members());
+  }
+
+  private static List<Result> times(List<Member> members) {
+    return members.stream().map(Member::time).toList();
   }
 
   private static ExecutionTime.Cohort cohort(
@@ -94,11 +112,11 @@ public final class SessionResourceTime {
           input.observationLimited |= candidates.limited();
           for (var source : candidates.items()) {
             if (!group.matches(source)) continue;
-            if (++input.observed > MAX_RECORDS) {
-              input.observed--;
+            if (input.observations.size() == MAX_RECORDS) {
               input.limited = true;
               break;
             }
+            input.observations.add(source);
             var stream = text(call.sourceUnits().get(source.part()), "source_stream_key");
             if (stream.matches("[a-f0-9]{64}"))
               input
@@ -133,46 +151,64 @@ public final class SessionResourceTime {
 
   private static Binding bind(ExecutionTime.Cohort cohort, Input input) {
     var members = new ArrayList<Member>();
-    int uncertain = 0;
-    // 单个采集记录不能同时绑定多个来源；不完整扫描也不能断言绑定唯一。
+    var uncertain = new ArrayList<MemberSource>();
+    // 同一来源的读取与启用各自取证；不完整扫描或同操作重复不能断言绑定唯一。
     if (!input.limited && !input.observationLimited) {
       for (var item : input.resources.entrySet()) {
         var captures = input.captures.getOrDefault(item.getKey(), List.of());
         if (captures.isEmpty()) continue;
         var sources = item.getValue();
-        if (sources.size() != 1 || captures.size() != 1) {
-          uncertain += sources.size();
+        String kind = item.getKey().kind();
+        if (sources.size() != 1 || !distinctOperations(kind, captures)) {
+          uncertain.addAll(sources);
           continue;
         }
-        var capture = captures.getFirst();
-        var member = sources.getFirst();
-        String kind = member.resource().kind();
-        if (!capture.belongs(kind, member.resource())) continue;
-        var id =
-            new Activity(capture.ref(), cohort.origin(), kind, cohort.ownerScope(), cohort.level());
-        var fact = new Source(capture.ref(), id, capture.clock(), capture.start(), capture.end());
-        var claim = new Claim(capture.ref(), id, capture.clock(), capture.start(), capture.end());
-        var result =
-            new TimeEvidence(cohort.revision(), List.of(fact)).verifyTime(claim, cohort.window());
-        members.add(new Member(result, member, capture.event()));
+        var origin = sources.getFirst();
+        for (var capture : captures) {
+          if (capture.belongs(kind, origin.resource()))
+            members.add(member(cohort, origin, capture));
+        }
       }
     }
-    return new Binding(List.copyOf(members), uncertain);
+    return new Binding(members, uncertain);
+  }
+
+  private static boolean distinctOperations(String kind, List<Capture> captures) {
+    return captures.size() == 1
+        || "skill".equals(kind)
+            && captures.size() == 2
+            && captures.stream().anyMatch(capture -> "read".equals(capture.operation()))
+            && captures.stream().anyMatch(capture -> "activate".equals(capture.operation()));
+  }
+
+  private static Member member(ExecutionTime.Cohort cohort, MemberSource origin, Capture capture) {
+    var id =
+        new Activity(
+            capture.ref(),
+            cohort.origin(),
+            origin.resource().kind(),
+            cohort.ownerScope(),
+            cohort.level());
+    var fact = new Source(capture.ref(), id, capture.clock(), capture.start(), capture.end());
+    var claim = new Claim(capture.ref(), id, capture.clock(), capture.start(), capture.end());
+    var result =
+        new TimeEvidence(cohort.revision(), List.of(fact)).verifyTime(claim, cohort.window());
+    return new Member(result, origin, capture.event(), capture.operation());
   }
 
   /**
    * 按源证据核实的资源成员。
    *
    * @param members 已建立唯一绑定的成员，可能缺结束或时钟
-   * @param ambiguous 存在重复来源或采集的观察数
+   * @param ambiguous 存在重复来源或采集的观察
    */
-  private record Binding(List<Member> members, int ambiguous) {}
+  private record Binding(List<Member> members, List<MemberSource> ambiguous) {}
 
   /** 有界扫描的中间计数与绑定候选。 */
   private static final class Input {
     private final Map<Anchor, List<MemberSource>> resources = new LinkedHashMap<>();
     private final Map<Anchor, List<Capture>> captures = new LinkedHashMap<>();
-    private int observed;
+    private final List<ActivitySource> observations = new ArrayList<>();
     private int capturesSeen;
     private boolean limited;
     private boolean observationLimited;
@@ -250,7 +286,8 @@ public final class SessionResourceTime {
     boolean belongs(String kind, ActivitySource source) {
       return switch (kind) {
         case "skill" ->
-            "definition_in_context".equals(source.observation()) && "activate".equals(operation);
+            "definition_in_context".equals(source.observation())
+                && ("activate".equals(operation) || "read".equals(operation));
         case "markdown" ->
             "instruction_envelope_only".equals(source.observation()) && "read".equals(operation);
         case "mcp" ->
@@ -279,8 +316,9 @@ public final class SessionResourceTime {
    * @param time 已核实或缺测的资源时间
    * @param source 精确资源来源
    * @param captureEvent 声明该绑定的采集事件位置
+   * @param operation 该位置明确记录的操作，不代表模型采纳或外发
    */
-  public record Member(Result time, MemberSource source, int captureEvent) {}
+  public record Member(Result time, MemberSource source, int captureEvent, String operation) {}
 
   /**
    * 同一资源组的完整窗口统计和全快照观察资格。
@@ -288,15 +326,17 @@ public final class SessionResourceTime {
    * @param summary 全窗口跨度与并集
    * @param distribution 全窗口分布及缺测
    * @param members 所选资源组有采集锚的成员（包含窗外，计数由 API 区分）
+   * @param exclusiveMs 同层资源池中已确认的排它时长，不受分组或分页限制
    * @param observedObservations 所选作用域的已观察来源总数
-   * @param unboundObservations 无唯一计时绑定的来源总数
+   * @param unboundObservations 没有任何可唯一绑定操作的来源总数
    * @param ambiguousObservations 存在冲突采集绑定的来源数
-   * @param limited 来源数量未能完整读取
+   * @param limited 所在同层资源池未能完整读取
    */
   public record View(
       ExecutionTime.Summary summary,
       ExecutionTime.Distribution distribution,
       List<Member> members,
+      Map<String, Long> exclusiveMs,
       int observedObservations,
       int unboundObservations,
       int ambiguousObservations,

@@ -22,6 +22,7 @@ import java.util.List;
 final class SessionActivitySourceApi {
   private static final int MAX_LINKS = 512;
   private static final ObjectMapper JSON = new ObjectMapper();
+  private static final String READ_OBSERVED = "read_result_observed";
 
   private final NormalizedSessionContent content;
   private final String base;
@@ -91,7 +92,7 @@ final class SessionActivitySourceApi {
     String server = "mcp".equals(source.kind()) ? "missing_server_evidence" : null;
     var tool = reader.findTool(call.callId(), source.toolId());
     if (tool.isEmpty())
-      return new ToolObservation("not_confirmed", List.of(), false, null, null, server);
+      return new ToolObservation("not_confirmed", List.of(), false, null, null, null, null, server);
     String result = "tool:result:" + source.toolId();
     var observed = reader.localResults(result, PayloadVisibility.STANDARD);
     var links =
@@ -115,12 +116,15 @@ final class SessionActivitySourceApi {
         complete && links.size() == 1 && noRecordedFailure
             ? readResource(reader, call, source)
             : null;
+    boolean skill = file != null && file.endsWith("/SKILL.md");
     return new ToolObservation(
         links.isEmpty() ? "not_confirmed" : "client_result_observed",
         links,
         complete,
-        file,
-        file == null ? null : "read_result_observed",
+        file == null ? null : resourceKey("markdown", file),
+        file == null ? null : READ_OBSERVED,
+        skill ? resourceKey("skill", file) : null,
+        skill ? READ_OBSERVED : null,
         server);
   }
 
@@ -139,12 +143,18 @@ final class SessionActivitySourceApi {
       String path = input.path("file_path").asText();
       if (!path.startsWith("/") || !(path.endsWith(".md") || path.endsWith(".markdown")))
         return null;
+      return path;
+    } catch (com.fasterxml.jackson.core.JsonProcessingException malformed) {
+      return null;
+    }
+  }
+
+  private static String resourceKey(String kind, String path) {
+    try {
       return HexFormat.of()
           .formatHex(
               MessageDigest.getInstance("SHA-256")
-                  .digest(("markdown\n" + path).getBytes(StandardCharsets.UTF_8)));
-    } catch (com.fasterxml.jackson.core.JsonProcessingException malformed) {
-      return null;
+                  .digest((kind + "\n" + path).getBytes(StandardCharsets.UTF_8)));
     } catch (NoSuchAlgorithmException impossible) {
       throw new IllegalStateException(impossible);
     }
@@ -199,6 +209,8 @@ final class SessionActivitySourceApi {
    * @param complete 当前已知结果目录是否全部扫描并可核验
    * @param markdownKey 专用阅读工具带回结果的文件标识，不直接输出文件路径
    * @param markdownObservation 文件阅读结果被客户端观察到时的有限结论
+   * @param skillKey 读取目标为 SKILL.md 时的资源标识，不直接输出文件路径
+   * @param skillObservation 已观察到的 Skill 文件结果，不代表启用、采纳或实际外发
    * @param serverExecution 缺服务端证据时明确标记，不从客户端结果推断
    */
   record ToolObservation(
@@ -207,5 +219,7 @@ final class SessionActivitySourceApi {
       boolean complete,
       String markdownKey,
       String markdownObservation,
+      String skillKey,
+      String skillObservation,
       String serverExecution) {}
 }

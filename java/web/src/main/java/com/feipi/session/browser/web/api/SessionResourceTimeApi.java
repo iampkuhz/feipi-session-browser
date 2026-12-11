@@ -68,9 +68,10 @@ final class SessionResourceTimeApi {
                   var origin = member.source();
                   return new ResourceMember(
                       SessionExecutionEvidenceApi.activity(
-                          member.time(), view.summary().totals().orElse(null), loaded.apiBase()),
+                          member.time(), view.exclusiveMs(), loaded.apiBase()),
                       sources.link(origin.callId(), origin.callIndex(), origin.resource()),
-                      member.captureEvent());
+                      member.captureEvent(),
+                      member.operation());
                 })
             .toList();
     var compared = SessionExecutionEvidenceApi.compare(content, window, endpoints, null);
@@ -95,11 +96,13 @@ final class SessionResourceTimeApi {
    * @param timing 成员的时间证据和计时状态
    * @param resource 冻结资源来源入口
    * @param captureEvent 绑定该资源的采集事件位置
+   * @param operation 从该采集位置核实的明确操作
    */
   record ResourceMember(
       SessionExecutionEvidenceApi.ActivityView timing,
       SessionActivitySourceApi.SourceLink resource,
-      int captureEvent) {}
+      int captureEvent,
+      String operation) {}
 
   /**
    * 结果按作用域和资源限定，缺测与来源数量独立。

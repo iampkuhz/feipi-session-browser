@@ -12,6 +12,7 @@ import com.feipi.session.browser.web.api.SessionDetailApiHandler.LoadedDetail;
 import io.javalin.http.Context;
 import java.io.IOException;
 import java.util.List;
+import java.util.Map;
 
 /** 执行分析的只读、按当前会话快照隔离的聚合入口。 */
 final class SessionExecutionEvidenceApi {
@@ -108,9 +109,10 @@ final class SessionExecutionEvidenceApi {
             : SessionContentCursor.seal(scope, revision, List.of(Integer.toString(end)));
     var summary = view.summary();
     var distribution = view.distribution();
+    var exclusive = summary.totals().map(ExecutionTime.Totals::exclusiveMs).orElseGet(Map::of);
     var items =
         active.subList(offset, end).stream()
-            .map(result -> activity(result, summary.totals().orElse(null), base))
+            .map(result -> activity(result, exclusive, base))
             .toList();
     return new TimePage(
         summary(summary),
@@ -150,7 +152,7 @@ final class SessionExecutionEvidenceApi {
   }
 
   static ActivityView activity(
-      TimeEvidence.Result result, ExecutionTime.Totals totals, String base) {
+      TimeEvidence.Result result, Map<String, Long> exclusive, String base) {
     String id = result.activity().activityId();
     String owner = result.activity().ownerScope();
     var links =
@@ -174,7 +176,7 @@ final class SessionExecutionEvidenceApi {
         result.startMs(),
         result.endMs(),
         number(result.durationMs()),
-        totals == null ? null : totals.exclusiveMs().get(id),
+        exclusive.get(id),
         links);
   }
 
@@ -246,8 +248,8 @@ final class SessionExecutionEvidenceApi {
         ? null
         : new ComparisonEvidence(
             compared.commonWindow(),
-            activity(compared.first(), null, base),
-            activity(compared.second(), null, base));
+            activity(compared.first(), Map.of(), base),
+            activity(compared.second(), Map.of(), base));
   }
 
   private static TimeEvidence.Result find(

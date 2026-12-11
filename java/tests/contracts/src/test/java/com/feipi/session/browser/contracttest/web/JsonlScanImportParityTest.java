@@ -2,6 +2,7 @@ package com.feipi.session.browser.contracttest.web;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.feipi.session.browser.application.imports.ImportedSessionUseCase;
 import com.feipi.session.browser.application.sessiondetail.SessionContentReader;
@@ -105,7 +106,23 @@ class JsonlScanImportParityTest {
           "{\"type\":\"runtime-config\",\"content\":\"synthetic ignored config\"}\n" + transcript;
     }
     if ("claude_code".equals(scenario)) {
-      transcript = transcript.replace("synthetic.txt", "/synthetic/fixtures/shared.md");
+      transcript =
+          transcript
+              .replace(
+                  "\"file_path\":\"synthetic.txt\"}}",
+                  """
+                  "file_path":"/synthetic/fixtures/observed/SKILL.md"}},\
+                  {"type":"tool_use","id":"markdown","name":"Read","input":{"file_path":"/synthetic/fixtures/shared.md"}},\
+                  {"type":"tool_use","id":"failed","name":"Read","input":{"file_path":"/synthetic/fixtures/failed/SKILL.md"}},\
+                  {"type":"tool_use","id":"missing","name":"Read","input":{"file_path":"/synthetic/fixtures/missing/SKILL.md"}}\
+                  """)
+              .replace(
+                  "\"content\":\"Synthetic tool output\"}",
+                  """
+                  "content":"Synthetic tool output"},\
+                  {"type":"tool_result","tool_use_id":"markdown","content":"Synthetic Markdown"},\
+                  {"type":"tool_result","tool_use_id":"failed","is_error":true,"content":"Synthetic failure"}\
+                  """);
     }
     Files.writeString(sourceFile, transcript);
     if (usageRevision) {
@@ -334,14 +351,7 @@ class JsonlScanImportParityTest {
                   var ledger = JSON.readTree(ledgerResponse.body().string());
                   assertThat(ledger.path("records")).hasSize(1);
                   if ("claude_code".equals(scenario)) {
-                    String sourcePath = ledger.at("/sourceLinks/0/sourcePath").asText();
-                    var resourceResponse = client.get(sourcePath);
-                    assertThat(resourceResponse.code()).isEqualTo(200);
-                    var observed = JSON.readTree(resourceResponse.body().string());
-                    assertThat(observed.at("/toolObservation/markdownObservation").asText())
-                        .as("%s", observed)
-                        .isEqualTo("read_result_observed");
-                    assertThat(observed.toString()).doesNotContain("/synthetic/fixtures/shared.md");
+                    assertSkillReadEvidence(client, ledger);
                   }
                   if (!"codex".equals(agent)) {
                     assertThat(ledger.path("confirmedResponses").isNull()).isTrue();
@@ -424,6 +434,35 @@ class JsonlScanImportParityTest {
                 }
               }
             });
+      }
+    }
+  }
+
+  private static void assertSkillReadEvidence(
+      io.javalin.testtools.HttpClient client, JsonNode ledger) throws Exception {
+    var links = ledger.path("sourceLinks");
+    assertThat(links).hasSize(4);
+    for (var link : links) {
+      var response = client.get(link.path("sourcePath").asText());
+      assertThat(response.code()).isEqualTo(200);
+      var detail = JSON.readTree(response.body().string());
+      assertThat(detail.toString()).doesNotContain("/synthetic/fixtures/");
+      String tool = detail.at("/source/toolId").asText();
+      var observed = detail.path("toolObservation");
+      if ("tool1".equals(tool)) {
+        assertThat(observed.path("skillObservation").asText()).isEqualTo("read_result_observed");
+        assertThat(observed.path("skillKey").asText()).matches("[a-f0-9]{64}");
+        var result = client.get(observed.at("/occurrences/0").asText());
+        assertThat(result.code()).isEqualTo(200);
+      } else {
+        assertThat(observed.path("skillObservation").isNull()).isTrue();
+        assertThat(observed.path("skillKey").isNull()).isTrue();
+      }
+      var markdown = observed.path("markdownObservation");
+      if (List.of("markdown", "tool1").contains(tool)) {
+        assertThat(markdown.asText()).isEqualTo("read_result_observed");
+      } else {
+        assertThat(markdown.isNull()).isTrue();
       }
     }
   }
