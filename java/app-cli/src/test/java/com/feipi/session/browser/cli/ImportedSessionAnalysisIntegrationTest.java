@@ -124,6 +124,56 @@ class ImportedSessionAnalysisIntegrationTest {
     }
   }
 
+  @ParameterizedTest
+  @ValueSource(strings = {"atis-latch", "cost-state"})
+  void claudeNativeMetadataIsFilteredAfterCheckingSessionIdentity(String type) throws Exception {
+    String metadata =
+        """
+        {"type":"%s","sessionId":"%s","usage":{"output_tokens":999},"content":"Synthetic metadata"}
+        """;
+    String matching = metadata.formatted(type, "shared-session");
+    String transcript = messageTranscript();
+    try (var service = service()) {
+      var result =
+          service.create(
+              input(matching + transcript), "metadata.jsonl", NormalizedAgent.CLAUDE_CODE);
+      assertThat(
+              result.artifact().sourceUnitCatalog().values().stream()
+                  .filter(unit -> "import_raw_event".equals(unit.unitType()))
+                  .map(unit -> unit.payload())
+                  .toList())
+          .containsExactlyInAnyOrderElementsOf(transcript.lines().toList());
+      assertThat(result.sessionRow().toolCallCount()).isEqualTo(1);
+      assertThat(result.sessionRow().totalTokens())
+          .isEqualTo(
+              service
+                  .create(input(transcript), "base.jsonl", NormalizedAgent.CLAUDE_CODE)
+                  .sessionRow()
+                  .totalTokens());
+
+      String mixed = metadata.formatted(type, "other") + transcript;
+      assertThatThrownBy(
+              () -> service.create(input(mixed), "mixed.jsonl", NormalizedAgent.CLAUDE_CODE))
+          .isInstanceOfSatisfying(
+              SessionImportException.class,
+              e -> assertThat(e.code()).isEqualTo("multiple_sessions"));
+      assertThatThrownBy(
+              () ->
+                  service.create(
+                      input(matching), "metadata-only.jsonl", NormalizedAgent.CLAUDE_CODE))
+          .isInstanceOfSatisfying(
+              SessionImportException.class,
+              e -> assertThat(e.code()).isEqualTo("unsupported_format"));
+      assertThatThrownBy(
+              () ->
+                  service.create(
+                      input(matching + transcript), "qoder.jsonl", NormalizedAgent.QODER))
+          .isInstanceOfSatisfying(
+              SessionImportException.class,
+              e -> assertThat(e.code()).isEqualTo("unsupported_format"));
+    }
+  }
+
   @Test
   void longStandaloneImportRetainsAllTranscriptAndToolEntriesUnderSeparateLimits()
       throws Exception {

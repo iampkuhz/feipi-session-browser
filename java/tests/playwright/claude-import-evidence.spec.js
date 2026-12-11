@@ -17,12 +17,14 @@ function transcript(totals) {
     return [
       { type: 'user', uuid: 'user-' + index, sessionId: session,
         message: { role: 'user', content: 'Synthetic question' } },
+      { type: 'atis-latch', sessionId: session, atis: false },
       { type: 'assistant', uuid: 'assistant-' + index, sessionId: session, requestId: request,
         message: { id: message, model: 'claude-sonnet-4-6', role: 'assistant',
           stop_reason: 'end_turn', content: [{ type: 'text', text: 'Synthetic answer' }],
           usage: { input_tokens: 43, cache_read_input_tokens: 9,
             cache_creation_input_tokens: 6, output_tokens: output,
             output_tokens_details: { thinking_tokens: output === 11 ? 0 : 5 } } } },
+      { type: 'cost-state', sessionId: session, modelUsage: { synthetic: { outputTokens: 999 } } },
     ];
   }));
 }
