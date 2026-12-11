@@ -31,6 +31,8 @@ import java.util.function.IntPredicate;
 import java.util.stream.StreamSupport;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class CodexCall2OccurrenceContractTest {
   private static final ObjectMapper JSON = new ObjectMapper();
@@ -341,6 +343,50 @@ class CodexCall2OccurrenceContractTest {
             assertThat(page.path("members"))
                 .extracting(member -> member.path("operation").asText())
                 .containsExactlyInAnyOrder("read", "activate");
+          }
+        });
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"read", "activate"})
+  void duplicateSkillOperationDoesNotHideTheOtherOperation(String duplicated) throws Exception {
+    String retained = "read".equals(duplicated) ? "activate" : "read";
+    String clock = "recorded_utc";
+    String date = "2026-12-01T10:00:";
+    long zero = java.time.Instant.parse(date + "00Z").toEpochMilli();
+    String events =
+        skill("/synthetic/operation-isolation/SKILL.md")
+            + nativeUsage(1)
+            + resourceCapture("skill", retained, 3, clock, date + "00.500Z", date + "01.250Z")
+            + declare("synthetic-mcp", "synthetic-mcp-declaration", "mcp__synthetic__lookup")
+            + nativeUsage(2)
+            + resourceCapture("mcp", "execute", 6, clock, date + "00.700Z", date + "01.700Z")
+            + resourceCapture("skill", duplicated, 3, clock, date + "01.300Z", date + "01.400Z")
+            + resourceCapture("skill", duplicated, 3, clock, date + "01.400Z", date + "01.500Z");
+    exercise(
+        events,
+        (http, uploaded, other) -> {
+          for (String base : List.of(SCANNED, uploaded)) {
+            String window = base + "/evidence/timeline?fromMs=" + zero + "&toMs=" + (zero + 2500);
+            var group = http.get(window + "&resourceKind=skill");
+            assertThat(group.path("observedObservations").intValue()).isEqualTo(1);
+            assertThat(group.path("ambiguousObservations").intValue()).isEqualTo(1);
+            assertThat(group.path("unboundObservations").intValue()).isZero();
+            assertThat(group.path("members")).hasSize(1);
+            var member = group.at("/members/0");
+            assertThat(member.path("operation").asText()).isEqualTo(retained);
+            assertThat(member.at("/timing/exclusiveMs").longValue()).isEqualTo(200);
+            var source = http.get(member.at("/resource/sourcePath").asText());
+            assertThat(source.at("/source/eventIndex").intValue()).isEqualTo(3);
+            var capture = http.get(member.at("/timing/sourcePaths/0").asText());
+            assertThat(capture.path("eventIndex").intValue()).isEqualTo(5);
+            assertThat(capture.path("phase").asText()).isEqualTo(retained);
+            var mcp = http.get(window + "&resourceKind=mcp").at("/members/0");
+            assertThat(mcp.at("/timing/exclusiveMs").longValue()).isEqualTo(450);
+            String first = member.at("/timing/activity/activityId").asText();
+            String second = mcp.at("/timing/activity/activityId").asText();
+            var comparison = http.get(window + "&first=" + first + "&second=" + second);
+            assertThat(comparison.at("/comparison/overlapMs").longValue()).isEqualTo(550);
           }
         });
   }

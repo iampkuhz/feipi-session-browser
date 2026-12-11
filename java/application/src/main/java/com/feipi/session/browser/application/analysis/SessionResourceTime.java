@@ -11,9 +11,11 @@ import com.feipi.session.browser.domain.normalized.NormalizedSessionContent;
 import com.feipi.session.browser.domain.source.SourceReadingEvidence;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 
 /** 选中资源组全窗口聚合；仅消费同一冻结流中的显式采集绑定。 */
 public final class SessionResourceTime {
@@ -158,27 +160,33 @@ public final class SessionResourceTime {
         var captures = input.captures.getOrDefault(item.getKey(), List.of());
         if (captures.isEmpty()) continue;
         var sources = item.getValue();
-        String kind = item.getKey().kind();
-        if (sources.size() != 1 || !distinctOperations(kind, captures)) {
+        if (sources.size() != 1) {
           uncertain.addAll(sources);
           continue;
         }
         var origin = sources.getFirst();
-        for (var capture : captures) {
-          if (capture.belongs(kind, origin.resource()))
-            members.add(member(cohort, origin, capture));
+        String kind = origin.resource().kind();
+        boolean ambiguous = false;
+        for (var candidates : captureGroups(origin.resource(), captures)) {
+          if (candidates.size() > 1) {
+            ambiguous = true;
+          } else if (candidates.getFirst().belongs(kind, origin.resource())) {
+            members.add(member(cohort, origin, candidates.getFirst()));
+          }
         }
+        if (ambiguous) uncertain.add(origin);
       }
     }
     return new Binding(members, uncertain);
   }
 
-  private static boolean distinctOperations(String kind, List<Capture> captures) {
-    return captures.size() == 1
-        || "skill".equals(kind)
-            && captures.size() == 2
-            && captures.stream().anyMatch(capture -> "read".equals(capture.operation()))
-            && captures.stream().anyMatch(capture -> "activate".equals(capture.operation()));
+  private static Collection<List<Capture>> captureGroups(
+      ActivitySource resource, List<Capture> captures) {
+    if (!"skill".equals(resource.kind())) return List.of(captures);
+    return captures.stream()
+        .filter(capture -> capture.belongs(resource.kind(), resource))
+        .collect(Collectors.groupingBy(Capture::operation, LinkedHashMap::new, Collectors.toList()))
+        .values();
   }
 
   private static Member member(ExecutionTime.Cohort cohort, MemberSource origin, Capture capture) {
@@ -329,7 +337,7 @@ public final class SessionResourceTime {
    * @param exclusiveMs 同层资源池中已确认的排它时长，不受分组或分页限制
    * @param observedObservations 所选作用域的已观察来源总数
    * @param unboundObservations 没有任何可唯一绑定操作的来源总数
-   * @param ambiguousObservations 存在冲突采集绑定的来源数
+   * @param ambiguousObservations 存在冲突绑定的来源数，同一来源可同时有已绑定操作
    * @param limited 所在同层资源池未能完整读取
    */
   public record View(
