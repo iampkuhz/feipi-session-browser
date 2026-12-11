@@ -111,7 +111,25 @@ final class ImportPayloadCatalog {
     return true;
   }
 
+  /** Codex 原事件仍可读；只有适配器签发的同源结果才进入工具结果目录。 */
+  static void addCodexResults(
+      Map<String, SourceUnitCatalogEntry> catalog,
+      Map<String, SourceUnitCatalogEntry> normalized,
+      String logicalPath)
+      throws IOException {
+    for (var entry : normalized.values()) {
+      if (entry.unitKey().startsWith("tool-result:") && logicalPath.equals(entry.originPath())) {
+        put(catalog, entry);
+      }
+    }
+  }
+
   static Map<String, SourceUnitCatalogEntry> read(Path file, String logicalPath)
+      throws IOException {
+    return read(file, logicalPath, false);
+  }
+
+  static Map<String, SourceUnitCatalogEntry> read(Path file, String logicalPath, boolean codex)
       throws IOException {
     Map<String, SourceUnitCatalogEntry> catalog = new LinkedHashMap<>();
     try (var lines = Files.newBufferedReader(file)) {
@@ -134,7 +152,7 @@ final class ImportPayloadCatalog {
         boolean hasNestedResult = false;
         for (var located : contentBlocks(event).entrySet()) {
           JsonNode block = located.getValue();
-          if ("tool_result".equals(block.path("type").asText())) {
+          if (!codex && "tool_result".equals(block.path("type").asText())) {
             hasNestedResult = true;
             String id =
                 block
@@ -145,7 +163,7 @@ final class ImportPayloadCatalog {
             declaration(catalog, key + "/tool" + located.getKey(), logicalPath, index, block);
           }
         }
-        if (!hasNestedResult && "tool_result".equals(event.path("type").asText())) {
+        if (!codex && !hasNestedResult && "tool_result".equals(event.path("type").asText())) {
           String id = event.path("tool_use_id").asText(event.path("call_id").asText());
           result(catalog, key + "/result", logicalPath, index, id, event);
         }
@@ -153,8 +171,9 @@ final class ImportPayloadCatalog {
         if (List.of("function_call", "custom_tool_call").contains(payload.path("type").asText())) {
           declaration(catalog, key + "/tool", logicalPath, index, payload);
         }
-        if (List.of("function_call_output", "custom_tool_call_output")
-            .contains(payload.path("type").asText())) {
+        if (!codex
+            && List.of("function_call_output", "custom_tool_call_output")
+                .contains(payload.path("type").asText())) {
           put(
               catalog,
               entry(

@@ -571,7 +571,7 @@ class SessionExecutionInputsTest {
     collector.observe(unit(List.of(firstCall(base)), firstTools(base), Map.of(), List.of()));
     collector.resolve();
     for (var tool : firstTools(base))
-      collector.add(SessionApiHandler.toolSummary(tool, null, false, null), false);
+      collector.add(SessionApiHandler.toolSummary(tool, null, false, null, null), false);
     assertThat(collector.maximum(List.of("main", "", "exec_command"), 3, 3, 0, 0, "5")).isNull();
   }
 
@@ -981,7 +981,7 @@ class SessionExecutionInputsTest {
     for (var tool : tools)
       collector.add(
           SessionApiHandler.toolSummary(
-              tool, new ToolInputPreview.Summary("wrong-bare-id-preview", ""), false, null),
+              tool, new ToolInputPreview.Summary("wrong-bare-id-preview", ""), false, null, null),
           true);
     return collector.maximum(
         List.of("main", "", "exec_command"), tools.size(), tools.size(), 0, 0, "5");

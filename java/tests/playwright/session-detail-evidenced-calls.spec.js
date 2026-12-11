@@ -44,6 +44,60 @@ async function upload(request, baseURL) {
   return (await response.json()).detail_url;
 }
 
+test('Codex output presence explains missing results without creating a result occurrence', async ({ page, request, baseURL }) => {
+  const event = (type, payload) => ({ type, timestamp, payload });
+  const declare = (id, type = 'function_call') => event('response_item', {
+    type, call_id: id, name: 'synthetic_' + id,
+    ...(type === 'function_call' ? { arguments: '{}' } : { input: 'synthetic command' }),
+  });
+  const result = (id, output, type = 'function_call_output') => event('response_item', { type, call_id: id, output });
+  const responseId = 'resp_synthetic_output_presence';
+  const records = [
+    event('session_meta', { id: sourceId, cwd: '/synthetic/presence', source: 'cli', model_provider: 'openai' }),
+    event('turn_context', { model: 'synthetic-model', turn_id: 'synthetic-presence' }),
+    event('response_item', { type: 'message', role: 'user', content: [{ type: 'input_text', text: question }] }),
+    result('later', null), declare('later'),
+    declare('empty'), declare('explicit'), declare('omitted', 'custom_tool_call'),
+    declare('ambiguous'), declare('ambiguous'), declare('conflict'), declare('unobserved'),
+    event('token_usage_record', { response_id: responseId, turn_id: 'synthetic-presence',
+      usage: { input_tokens: 50, output_tokens: 14 } }),
+    result('empty', null), result('empty', ''), result('explicit', null), result('omitted', undefined, 'custom_tool_call_output'),
+    result('ambiguous', null), result('conflict', null), result('conflict', undefined),
+  ];
+  const headers = { Origin: new URL(baseURL).origin };
+  const uploaded = await request.post('/api/imports', { headers, multipart: {
+    source: 'codex', file: { name: 'synthetic-output-presence.jsonl', mimeType: 'application/x-ndjson',
+      buffer: Buffer.from(records.map(JSON.stringify).join('\n') + '\n') },
+  } });
+  expect(uploaded.status(), await uploaded.text()).toBe(201);
+  const { detail_url: detail } = await uploaded.json();
+  const api = '/api' + detail;
+  try {
+    for (const [id, expected] of [['empty', undefined], ['explicit', 'explicit_null'], ['omitted', 'omitted'],
+      ['conflict', undefined], ['later', undefined], ['unobserved', undefined]]) {
+      const result = await request.get(`${api}/payload/tool:result:${id}?view=local_results`);
+      expect(result.status()).toBe(200);
+      const { payload, localResults } = await result.json();
+      expect(payload.outputPresence, id).toBe(expected);
+      expect(payload.status).toBe(id === 'empty' ? 'available' : 'missing');
+      expect(payload.content).toBe('');
+      expect(localResults.items).toHaveLength(id === 'empty' ? 1 : 0);
+    }
+    await page.goto(detail);
+    const row = page.getByRole('table', { name: '模型调用清单' }).getByRole('row').filter({ hasText: responseId });
+    await row.getByRole('button', { name: 'Response', exact: true }).click();
+    const modal = page.getByRole('dialog');
+    const explicit = modal.getByText('源记录的 output 为 null', { exact: true });
+    const omitted = modal.getByText('源记录未提供 output 字段', { exact: true });
+    await expect(explicit).toHaveCount(1);
+    await expect(omitted).toHaveCount(1);
+    await expect(modal.locator('[data-payload-id^="tool:result:"]')).toHaveCount(1);
+    await expect(modal.locator('[data-payload-id="tool:result:empty"]')).toBeVisible();
+  } finally {
+    expect((await request.delete(api, { headers })).status()).toBe(204);
+  }
+});
+
 test('observed responses drive the detail list and open directional evidence and local tool results', async ({ page, request, baseURL }) => {
   const detail = await upload(request, baseURL);
   expect(detail).toMatch(/^\/imports\//);

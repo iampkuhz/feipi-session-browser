@@ -19,10 +19,12 @@ import java.util.Set;
  * 展示内容按归一化 call 身份取值，不与 raw 日志的另一套 round 序列按位置对齐。
  *
  * @param summary 当前轮可见输入、工具操作或响应文本摘要
- * @param time 当前轮次首个已记录的调用时间
+ * @param time 兼容旧客户端的时间文本，优先使用任务开始时间
+ * @param callTimestamp 当前轮次首个可信调用时间，缺测为空
  * @param userInput 当前轮次是否包含可见用户输入
  */
-record RoundContentProjection(String summary, String time, boolean userInput) {
+record RoundContentProjection(
+    String summary, String time, Instant callTimestamp, boolean userInput) {
   private static final DateTimeFormatter TIME =
       DateTimeFormatter.ofPattern("HH:mm:ss").withZone(ZoneId.of("Asia/Shanghai"));
 
@@ -58,11 +60,11 @@ record RoundContentProjection(String summary, String time, boolean userInput) {
     String assistant = "";
     String compaction = "";
     String user = "";
-    String time = "";
+    Instant callTimestamp = null;
     ContentRoundIndex.SideTask sideTask = null;
     for (var call : artifact.calls()) {
       if (!ids.contains(call.callId())) continue;
-      if (time.isEmpty()) time = displayTime(previews.timestamp(call));
+      if (callTimestamp == null) callTimestamp = parseTimestamp(previews.timestamp(call));
       if (sideTask == null) sideTask = ContentRoundIndex.sideTask(call).orElse(null);
       if (assistant.isEmpty()) assistant = previews.text(call, false);
       if (compaction.isEmpty()) compaction = compactionSummary(call);
@@ -79,7 +81,10 @@ record RoundContentProjection(String summary, String time, boolean userInput) {
     if (summary.codePointCount(0, summary.length()) > 240)
       summary = summary.substring(0, summary.offsetByCodePoints(0, 240)) + "…";
     return new RoundContentProjection(
-        summary.isBlank() ? "内容未记录" : summary, withTaskTime(time, sideTask), !user.isEmpty());
+        summary.isBlank() ? "内容未记录" : summary,
+        withTaskTime(callTimestamp, sideTask),
+        callTimestamp,
+        !user.isEmpty());
   }
 
   static String compactionSummary(NormalizedCall call) {
@@ -100,10 +105,10 @@ record RoundContentProjection(String summary, String time, boolean userInput) {
         : current;
   }
 
-  static String withTaskTime(String fallback, ContentRoundIndex.SideTask task) {
-    if (task == null) return fallback;
-    String started = displayTime(task.startedAt());
-    return started.isEmpty() ? fallback : started;
+  static String withTaskTime(Instant callTimestamp, ContentRoundIndex.SideTask task) {
+    Instant started = task == null ? null : parseTimestamp(task.startedAt());
+    Instant timestamp = started == null ? callTimestamp : started;
+    return timestamp == null ? "" : TIME.format(timestamp);
   }
 
   static Map<String, Object> withTask(Map<String, Object> parity, ContentRoundIndex.SideTask task) {
@@ -115,12 +120,12 @@ record RoundContentProjection(String summary, String time, boolean userInput) {
     return result;
   }
 
-  static String displayTime(String timestamp) {
-    if (timestamp.isBlank()) return "";
+  static Instant parseTimestamp(String timestamp) {
+    if (timestamp.isBlank()) return null;
     try {
-      return TIME.format(Instant.parse(timestamp));
+      return Instant.parse(timestamp);
     } catch (DateTimeParseException ignored) {
-      return "";
+      return null;
     }
   }
 }

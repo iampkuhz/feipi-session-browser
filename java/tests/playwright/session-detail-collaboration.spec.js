@@ -711,7 +711,7 @@ test('collaboration attention actual unique tool multiple recorded results', asy
 });
 
 
-test('local result inclusion keeps unitemized wait report first-visible without inventing relations', async ({ page, request, baseURL }) => {
+test('local result inclusion shows a recorded wait result and preserves the unitemized fallback without adding links', async ({ page, request, baseURL }) => {
   const imported = await upload(request, baseURL, 'codex', codexSource(1));
   const api = '/api/imports/' + imported.import_id;
   const expected = JSON.stringify({ status: { 'worker-0': { completed: 'Synthetic report, not permanent status' } } });
@@ -721,7 +721,11 @@ test('local result inclusion keeps unitemized wait report first-visible without 
     const body = await response.json();
     expect(body.payload.status).toBe('available');
     expect(body.payload.text).toBe(expected);
-    expect(body.localResults.items).toEqual([]);
+    expect(body.localResults.items).toHaveLength(1);
+    const [occurrence] = body.localResults.items;
+    expect(occurrence.occurrence).not.toBe('');
+    expect(occurrence).toMatchObject({ identity: 'confirmed', content: { state: 'available', text: expected },
+      targetPreview: { identity: 'confirmed', coverage: 'complete', targets: [] } });
     await page.goto(imported.detail_url);
     await page.evaluate(() => {
       window.syntheticResultCopies = [];
@@ -734,6 +738,26 @@ test('local result inclusion keeps unitemized wait report first-visible without 
     await openEvidence(result);
     await result.click();
     const modal = page.locator('dialog.payload-modal');
+    const typed = modal.locator('[data-local-result]');
+    await expect(typed.locator('pre')).toHaveText(expected);
+    await expect(typed).toContainText('本地未记录包含此结果的输入。');
+    await expect(typed.locator('[data-local-target]')).toHaveCount(0);
+    await page.keyboard.press('Escape');
+
+    // 独立结果无法分项时，原文仍可读。截断后不可把包装猜成完整输出。
+    let truncated = false;
+    const partial = JSON.stringify({ output: 'synthetic recorded partial', note: 'synthetic truncation marker' });
+    await page.route('**/payload/tool%3Aresult%3Await-0?view=local_results', async route => {
+      const originalResponse = await route.fetch();
+      const projected = await originalResponse.json();
+      projected.localResults.items = [];
+      if (truncated) {
+        projected.payload.text = partial;
+        projected.payload.truncated = true;
+      }
+      await route.fulfill({ response: originalResponse, json: projected });
+    });
+    await result.click();
     const unitemized = modal.locator('[data-unitemized-tool-output]');
     await expect(unitemized).toBeVisible();
     await expect(unitemized).toContainText('包含关系未确认');
@@ -745,15 +769,7 @@ test('local result inclusion keeps unitemized wait report first-visible without 
     await modal.getByRole('button', { name: 'Copy', exact: true }).click();
     expect(await page.evaluate(() => window.syntheticResultCopies)).toEqual([expected]);
     await page.keyboard.press('Escape');
-    // 截断包装只能展示当前安全原文，不能当成完整 output 解包。
-    const partial = JSON.stringify({ output: 'synthetic recorded partial', note: 'synthetic truncation marker' });
-    await page.route('**/payload/tool%3Aresult%3Await-0?view=local_results', async route => {
-      const originalResponse = await route.fetch();
-      const projected = await originalResponse.json();
-      projected.payload.text = partial;
-      projected.payload.truncated = true;
-      await route.fulfill({ response: originalResponse, json: projected });
-    });
+    truncated = true;
     await result.click();
     await expect(unitemized).toContainText('已截断；包含关系未确认');
     await expect(unitemized.locator('pre')).toHaveText(partial);

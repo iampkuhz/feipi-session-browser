@@ -198,6 +198,7 @@ class SessionContextLabelsTest {
             Optional.empty()),
         null,
         false,
+        null,
         null);
   }
 

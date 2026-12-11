@@ -18,6 +18,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
@@ -45,7 +46,7 @@ public final class CallBuilder {
       EventClassifier.ClassifiedEvents classified,
       List<? extends SourceRecord> originals,
       List<NormalizationEngine.ToolBinding> bindings) {
-    return buildCalls(records, classified, originals, bindings, null);
+    return buildCalls(records, classified, originals, bindings, null, Set.of());
   }
 
   static List<NormalizedCall> buildCalls(
@@ -53,18 +54,15 @@ public final class CallBuilder {
       EventClassifier.ClassifiedEvents classified,
       List<? extends SourceRecord> originals,
       List<NormalizationEngine.ToolBinding> bindings,
-      List<CallSourceUnitBuilder.Occurrence> independent) {
+      List<CallSourceUnitBuilder.Occurrence> independent,
+      Set<Long> unboundResults) {
     CallBuildContext context = CallBuildContext.create(records, classified.assistantMessages());
-    var assigned = CallSourceUnitBuilder.buildAssigned(records, CallBuilder::recordScopeKey);
+    var assigned =
+        CallSourceUnitBuilder.buildAssigned(records, CallBuilder::recordScopeKey, unboundResults);
     if (independent != null) independent.addAll(assigned.independent());
     var calls = new ArrayList<NormalizedCall>();
     for (int index = 0; index < context.frames().size(); index++) {
-      var call =
-          buildCall(
-              context,
-              classified.toolResults(),
-              context.frames().get(index),
-              assigned.calls().get(index));
+      var call = buildCall(context, context.frames().get(index), assigned.calls().get(index));
       calls.add(call);
       if (bindings == null) continue;
       for (var unit : call.sourceUnits()) {
@@ -102,9 +100,17 @@ public final class CallBuilder {
       List<? extends SourceRecord> records,
       EventClassifier.ClassifiedEvents classified,
       List<NormalizedCall> calls) {
+    return buildToolExecutions(records, classified, calls, Set.of());
+  }
+
+  static List<NormalizedToolExecution> buildToolExecutions(
+      List<? extends SourceRecord> records,
+      EventClassifier.ClassifiedEvents classified,
+      List<NormalizedCall> calls,
+      Set<Long> unboundResults) {
     ExecutionContext context =
-        ExecutionContext.create(records, classified.assistantMessages(), calls);
-    Map<String, String> toolErrors = buildToolErrorMap(classified.toolResults());
+        ExecutionContext.create(records, classified.assistantMessages(), calls, unboundResults);
+    Map<String, String> toolErrors = buildToolErrorMap(records, unboundResults);
     var collaboration = new CollaborationActions();
     records.forEach(collaboration::accept);
     var actors = new java.util.HashMap<String, Optional<String>>();
@@ -129,10 +135,7 @@ public final class CallBuilder {
   }
 
   private static NormalizedCall buildCall(
-      CallBuildContext context,
-      List<SourceRecord> toolResults,
-      AssistantCallFrame frame,
-      List<Map<String, Object>> sourceUnits) {
+      CallBuildContext context, AssistantCallFrame frame, List<Map<String, Object>> sourceUnits) {
     SourceRecord record = frame.record();
     NormalizedCallUsage usage = TokenAccountant.extractUsage(record);
 
@@ -263,12 +266,18 @@ public final class CallBuilder {
   /**
    * 从工具结果记录构建 toolCallId → error 映射。
    *
-   * @param toolResults 工具结果记录列表
+   * @param records 来源记录列表
+   * @param unboundResults 缺少唯一声明身份的原生结果位置
    * @return 工具调用标识到错误信息的映射
    */
-  private static Map<String, String> buildToolErrorMap(List<SourceRecord> toolResults) {
+  private static Map<String, String> buildToolErrorMap(
+      List<? extends SourceRecord> records, Set<Long> unboundResults) {
     Map<String, String> errors = new LinkedHashMap<>();
-    for (SourceRecord record : toolResults) {
+    for (int index = 0; index < records.size(); index++) {
+      var record = records.get(index);
+      if (record == null
+          || !"tool_result".equals(record.eventType())
+          || unboundResults.contains((long) index)) continue;
       record
           .toolUseId()
           .filter(id -> record.toolError().isPresent())
@@ -278,15 +287,17 @@ public final class CallBuilder {
   }
 
   private static Map<String, String> mapToolResultConsumers(
-      List<? extends SourceRecord> records, List<String> callIds) {
-    var occurrences = mapToolResultOccurrences(records, callIds, CallBuilder::recordScopeKey);
+      List<? extends SourceRecord> records, List<String> callIds, Set<Long> unboundResults) {
+    var occurrences =
+        mapToolResultOccurrences(records, callIds, CallBuilder::recordScopeKey, unboundResults);
     Map<String, String> summary = new LinkedHashMap<>();
     var conflicts = new HashSet<String>();
     for (int ordinal = 0; ordinal < records.size(); ordinal++) {
       var record = records.get(ordinal);
       if (record != null
           && "tool_result".equals(record.eventType())
-          && record.toolUseId().isPresent())
+          && record.toolUseId().isPresent()
+          && !unboundResults.contains((long) ordinal))
         mergeResultConsumer(
             summary, conflicts, record.toolUseId().get(), occurrences.get((long) ordinal));
     }
@@ -305,7 +316,8 @@ public final class CallBuilder {
   static Map<Long, String> mapToolResultOccurrences(
       List<? extends SourceRecord> records,
       List<String> callIds,
-      java.util.function.Function<SourceRecord, String> scopeKey) {
+      java.util.function.Function<SourceRecord, String> scopeKey,
+      Set<Long> unboundResults) {
     Map<Long, String> map = new LinkedHashMap<>();
     if (callIds.isEmpty()) {
       return map;
@@ -326,7 +338,8 @@ public final class CallBuilder {
       if ("assistant".equals(record.eventType())) {
         nextIndices.put(scope, Math.min(nextAssistantIndex + 1, scopeCalls.size()));
       } else if ("tool_result".equals(record.eventType())
-          && nextAssistantIndex < scopeCalls.size()) {
+          && nextAssistantIndex < scopeCalls.size()
+          && !unboundResults.contains(ordinal)) {
         record
             .toolUseId()
             .ifPresent(
@@ -564,14 +577,11 @@ public final class CallBuilder {
    * 表示 CallBuildContext 数据。
    *
    * @param frames assistant 调用帧列表。
-   * @param toolResultConsumers tool result 消费者映射。
    * @param declaredTools 已确定声明归属的工具标识，包含独立 tool_use 记录。
    */
   private record CallBuildContext(
       /* assistant 调用帧列表 */
       @NotNull List<AssistantCallFrame> frames,
-      /* tool result 消费者映射 */
-      @NotNull Map<String, String> toolResultConsumers,
       /* 已确定声明归属的工具标识 */
       @NotNull Map<String, List<String>> declaredTools) {
 
@@ -584,14 +594,11 @@ public final class CallBuilder {
       declarations.forEach(
           (id, owner) ->
               declaredTools.computeIfAbsent(owner, ignored -> new ArrayList<>()).add(id));
-      return new CallBuildContext(
-          frames, mapToolResultConsumers(records, callIds(frames)), declaredTools);
+      return new CallBuildContext(frames, declaredTools);
     }
 
     public CallBuildContext {
-      ValidationSupport.validateCanonicalConstructor(
-          CallBuildContext.class, frames, toolResultConsumers, declaredTools);
-      toolResultConsumers = Map.copyOf(toolResultConsumers);
+      ValidationSupport.validateCanonicalConstructor(CallBuildContext.class, frames, declaredTools);
       declaredTools = Map.copyOf(declaredTools);
     }
 
@@ -681,7 +688,8 @@ public final class CallBuilder {
     private static ExecutionContext create(
         List<? extends SourceRecord> records,
         List<SourceRecord> assistantMessages,
-        List<NormalizedCall> calls) {
+        List<NormalizedCall> calls,
+        Set<Long> unboundResults) {
       List<String> callIds = calls.stream().map(NormalizedCall::callId).toList();
       List<AssistantCallFrame> frames =
           IntStream.range(0, assistantMessages.size())
@@ -690,7 +698,7 @@ public final class CallBuilder {
       List<String> consumerCallIds = callIds.isEmpty() ? CallBuildContext.callIds(frames) : callIds;
       return new ExecutionContext(
           frames,
-          mapToolResultConsumers(records, consumerCallIds),
+          mapToolResultConsumers(records, consumerCallIds, unboundResults),
           mapToolDeclarations(records, consumerCallIds));
     }
 

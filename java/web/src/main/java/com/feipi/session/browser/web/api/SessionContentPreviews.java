@@ -14,6 +14,7 @@ import com.feipi.session.browser.domain.normalized.NormalizedSequenceChunk;
 import com.feipi.session.browser.domain.normalized.NormalizedSessionContent;
 import com.feipi.session.browser.domain.normalized.NormalizedToolExecution;
 import com.feipi.session.browser.domain.normalized.SourceUnitRefRange;
+import com.feipi.session.browser.domain.source.CodexToolOutputPresence;
 import com.feipi.session.browser.query.api.SensitiveFieldPolicy;
 import java.io.IOException;
 import java.time.Instant;
@@ -36,7 +37,8 @@ final class SessionContentPreviews {
       List.of("tool_call_id", "tool_use_id", "call_id");
   private static final JsonFactory RESULT_READER =
       new JsonFactory().enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION);
-  private final boolean codex;
+  private final NormalizedAgent agent;
+  private final Map<?, ?> outputPresence;
   private final Map<String, Entry> entries = new HashMap<>();
   private final Map<String, List<NormalizedSequenceChunk>> sequences = new HashMap<>();
   private final Map<String, ToolInputPreview.Summary> tools = new HashMap<>();
@@ -57,8 +59,14 @@ final class SessionContentPreviews {
   private final Map<String, Candidate> candidates = new HashMap<>();
   private boolean candidateBudgetExceeded;
 
-  private SessionContentPreviews(boolean codex) {
-    this.codex = codex;
+  private SessionContentPreviews(NormalizedSessionContent content) {
+    agent = content.header().agent();
+    Object presence = content.header().session().get(CodexToolOutputPresence.METADATA_KEY);
+    outputPresence = isCodex() && presence instanceof Map<?, ?> map ? map : Map.of();
+  }
+
+  private boolean isCodex() {
+    return agent == NormalizedAgent.CODEX;
   }
 
   static SessionContentPreviews readArtifact(
@@ -76,7 +84,8 @@ final class SessionContentPreviews {
 
   static SessionContentPreviews read(NormalizedSessionContent content, String resultToolId)
       throws IOException {
-    var result = new SessionContentPreviews(content.header().agent() == NormalizedAgent.CODEX);
+    var result = new SessionContentPreviews(content);
+    boolean codex = result.isCodex();
     var pendingToolDates = new ArrayList<PendingToolDates>();
     var independent =
         new ToolInputContents.IndependentInputs<ToolInputPreview.Summary>(
@@ -141,9 +150,9 @@ final class SessionContentPreviews {
               new Entry(
                   request,
                   PayloadCallContentExtractor.catalogPreview(
-                      value, Optional.empty(), request, result.codex),
+                      value, Optional.empty(), request, codex),
                   PayloadCallContentExtractor.catalogPreview(
-                      value, Optional.of(role), request, result.codex),
+                      value, Optional.of(role), request, codex),
                   request ? "" : value.timestamp().orElse(""),
                   PayloadCallContentExtractor.hasCatalogPayload(value),
                   List.copyOf(catalogTools.keySet())));
@@ -213,6 +222,22 @@ final class SessionContentPreviews {
     return resultIds.containsKey(id);
   }
 
+  String resultOutputPresence(String id) {
+    if (outputPresence.isEmpty() || hasToolResult(id) || conflicts.contains(id)) return null;
+    String owner = declarations.get(id);
+    var execution = collaborationTools.get(id);
+    return owner != null
+            && !conflicts.contains("call:" + owner)
+            && execution != null
+            && declaredBy(owner, origins.get(owner), execution)
+        ? CodexToolOutputPresence.knownValue(outputPresence.get(id))
+        : null;
+  }
+
+  String resultOutputPresence(NormalizedCall call, String id) {
+    return call.callId().equals(declarations.get(id)) ? resultOutputPresence(id) : null;
+  }
+
   /** 只对当前响应的唯一声明开放链接；拒绝跨调用重用以及执行上下文冲突。 */
   List<ApiResponses.ResponseToolEvidence> responseTools(NormalizedCall call) {
     if (conflicts.contains("call:" + call.callId())) return List.of();
@@ -236,7 +261,12 @@ final class SessionContentPreviews {
       String preview = summary == null ? "" : summary.preview();
       result.add(
           new ApiResponses.ResponseToolEvidence(
-              id, name, preview, !preview.isBlank(), Boolean.TRUE.equals(resultIds.get(id))));
+              id,
+              name,
+              preview,
+              !preview.isBlank(),
+              Boolean.TRUE.equals(resultIds.get(id)),
+              resultOutputPresence(id)));
     }
     return List.copyOf(result);
   }
@@ -288,10 +318,9 @@ final class SessionContentPreviews {
   }
 
   boolean hasPayload(NormalizedCall call, boolean request) {
-    if (request && codex && CallReadingEvidence.hasObservedInputUsage(call)) return true;
-    if (!request
-        && (!call.response().toolCallIds().isEmpty()
-            || codex && CallReadingEvidence.hasObservedResponse(call))) return true;
+    if (request && isCodex() && CallReadingEvidence.hasObservedInputUsage(call)) return true;
+    if (!request && (!call.response().toolCallIds().isEmpty() || hasReportedResponse(call)))
+      return true;
     String role = request ? "user" : "assistant";
     for (var range : call.sourceUnitRefRanges()) {
       if (range.role().filter(value -> !role.equalsIgnoreCase(value)).isPresent()) continue;
@@ -301,6 +330,15 @@ final class SessionContentPreviews {
       }
     }
     return PayloadCallContentExtractor.hasInlinePayload(call, request);
+  }
+
+  private boolean hasReportedResponse(NormalizedCall call) {
+    return switch (agent) {
+      case CLAUDE_CODE ->
+          "provider_reported".equals(call.usageSource().get("outputTokenPrecision"));
+      case CODEX -> CallReadingEvidence.hasObservedResponse(call);
+      default -> false;
+    };
   }
 
   private void observeResult(Object value, String type, String label) {
@@ -426,7 +464,7 @@ final class SessionContentPreviews {
     }
     return latest
         ? PayloadCallContentExtractor.latestInlineAssistantPreview(call)
-        : PayloadCallContentExtractor.inlinePreview(call, request, request && codex);
+        : PayloadCallContentExtractor.inlinePreview(call, request, request && isCodex());
   }
 
   /** 请求可携带历史上下文；摘要只使用本轮首次出现的稳定用户引用，不按文本猜测去重。 */
@@ -446,7 +484,7 @@ final class SessionContentPreviews {
       }
     }
     if (hasReferencedText) return preview;
-    String inline = PayloadCallContentExtractor.inlinePreview(call, true, codex);
+    String inline = PayloadCallContentExtractor.inlinePreview(call, true, isCodex());
     return SessionDetailParityAnalyzer.isVisibleUserInput(inline) ? inline : "";
   }
 

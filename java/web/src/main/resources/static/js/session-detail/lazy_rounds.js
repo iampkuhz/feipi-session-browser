@@ -447,8 +447,10 @@
         + '<span class="sd-tool-tokens"></span><span class="sd-tool-actions">'
         + (tool.resultObserved === true && tool.toolCallId
           ? contentPayloadButton('tool:result:' + tool.toolCallId, 'tool_result', (tool.name || 'Tool') + ' · Result', 'Result', '') : '')
-        + '</span></div><details class="sd-tool-payload-pair" data-tool-payload-pair data-tool-id="' + escapeRoundHtml(tool.toolCallId || '') + '" data-result-observed="' + (tool.resultObserved === true) + '">'
-        + '<summary>工具原文' + (tool.resultObserved !== true ? ' · 无结果' : '') + '</summary>' + toolObservationHtml(tool) + '<div class="sd-tool-payload-grid"></div></details></section></div>';
+        + '</span></div><details class="sd-tool-payload-pair" data-tool-payload-pair data-tool-id="' + escapeRoundHtml(tool.toolCallId || '') + '" data-result-observed="' + (tool.resultObserved === true)
+        + '" data-output-presence="' + escapeRoundHtml(tool.outputPresence || '') + '">'
+        + '<summary>工具原文' + (tool.resultObserved !== true ? ' · ' + missingToolOutputLabel(tool.outputPresence, '无结果') : '')
+        + '</summary>' + toolObservationHtml(tool) + '<div class="sd-tool-payload-grid"></div></details></section></div>';
     }).join('');
   }
 
@@ -465,7 +467,7 @@
       section.append(title, body);
       grid.appendChild(section);
       if (side === 'result' && details.getAttribute('data-result-observed') === 'false') {
-        body.textContent = '结果未记录';
+        body.textContent = missingToolOutputLabel(details.dataset.outputPresence, '结果未记录');
         return;
       }
       function load() {
