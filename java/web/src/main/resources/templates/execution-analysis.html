@@ -1,0 +1,87 @@
+{% extends "base.html" %}
+{% set hide_sidebar_extra = true %}
+{% set hide_payload_modal = true %}
+{% block title %}执行分析 - Feipi Session Browser{% endblock %}
+{% block shell_class %}no-inspector{% endblock %}
+{% block breadcrumb %}
+<a href="{{ detail_path }}" data-analysis-detail>Session Detail</a><span class="sep">/</span><b>执行分析</b>
+{% endblock %}
+{% block head_extra %}
+<link rel="stylesheet" href="/static/css/execution-analysis.css">
+{% endblock %}
+{% block script_extra %}
+<script type="module" src="/static/js/execution-analysis/main.js"></script>
+{% endblock %}
+{% block content %}
+<section class="ea" data-execution-workspace data-api="{{ api_base }}">
+  <div data-analysis>
+    <header class="ea-heading">
+      <div><p>会话 / 执行证据</p><h1>执行分析</h1><p data-topic>正在读取会话主题…</p></div>
+      <a class="btn" href="/{% if active_page == 'imports' %}imports{% else %}sessions{% endif %}" data-analysis-list>返回 {% if active_page == 'imports' %}导入分析{% else %}Sessions{% endif %}</a>
+    </header>
+    <p data-analysis-status role="status"></p>
+    <button class="btn" type="button" data-refresh hidden>重新定位当前会话</button>
+    <div class="ea-layout">
+      <div class="ea-stack">
+        <section class="ea-card" aria-labelledby="ea-timeline-label">
+          <h2 id="ea-timeline-label">Agent 时间线</h2>
+          <p>每道使用同一时间窗与比例。点没有可确认的耗时；重叠不等于等待。</p>
+          <form data-time-form class="ea-controls">
+            <label>开始（UTC）<input name="from" type="datetime-local" step=".001" required></label>
+            <label>结束（UTC，不含）<input name="to" type="datetime-local" step=".001" required></label>
+            <button class="btn" type="submit">应用时间窗</button>
+            <button class="btn" type="button" data-time-step="-1">前一窗</button>
+            <button class="btn" type="button" data-time-step="1">后一窗</button>
+          </form>
+          <div class="ea-controls">
+            <label>Agent 道<select data-scope><option value="main">主会话</option></select></label>
+            <label>并列 Agent 道<select data-second-scope><option value="">不并列</option></select></label>
+          </div>
+          <div data-time-view class="ea-stack"></div>
+        </section>
+        <section class="ea-card" aria-labelledby="ea-cluster-label">
+          <h2 id="ea-cluster-label">执行聚类与 Token</h2>
+          <p>调用序号窗独立于时间窗；聚类只筛选已加载的来源，不改变用量分母。</p>
+          <form data-ledger-form class="ea-controls">
+            <label>起始调用<input name="first" type="number" min="1" step="1" value="1" required></label>
+            <label>结束调用（不含）<input name="last" type="number" min="2" step="1" value="101" required></label>
+            <button class="btn" type="submit">应用调用窗</button>
+            <button class="btn" type="button" data-ledger-step="-1">前一批</button>
+            <button class="btn" type="button" data-ledger-step="1">后一批</button>
+          </form>
+          <div data-ledger-summary></div>
+          <div class="ea-controls">
+            <label>聚类<select data-cluster><option value="">全部类型</option></select></label>
+            <label>上下文<select data-cluster-scope><option value="">全部上下文</option></select></label>
+          </div>
+          <div data-cluster-view></div>
+        </section>
+        <section class="ea-card" aria-labelledby="ea-search-label">
+          <h2 id="ea-search-label">检索原文证据</h2>
+          <p>只查当前调用窗；检索词不进入链接或浏览器存储。</p>
+          <form data-search-form class="ea-controls">
+            <label>正文词<input type="search" name="needle" maxlength="256" autocomplete="off" required></label>
+            <label>字段<select name="field">
+              <option value="">全部</option><option value="REQUEST">Request</option>
+              <option value="RESPONSE">Response</option><option value="TOOL_RESULT">工具结果</option>
+            </select></label>
+            <button type="submit" class="btn">搜索</button>
+          </form>
+          <div data-search-view></div>
+        </section>
+      </div>
+      <aside class="ea-card ea-inspector" aria-labelledby="ea-inspector-label">
+        <h2 id="ea-inspector-label" tabindex="-1">选中项 · 关系与证据</h2>
+        <div data-selection><p>选择时间线活动、调用、资源或检索命中。</p></div>
+        <div data-comparison></div>
+      </aside>
+    </div>
+  </div>
+  <section class="ea-card" data-reader hidden aria-labelledby="ea-reader-label">
+    <button class="btn" type="button" data-reader-back>返回分析位置</button>
+    <h2 id="ea-reader-label" tabindex="-1">证据阅读</h2>
+    <a data-reader-link hidden>当前证据深链（仅此本机快照）</a>
+    <div data-reader-body aria-live="polite"></div>
+  </section>
+</section>
+{% endblock %}

@@ -1051,3 +1051,14 @@
     setupTokenRoundTooltips();
     hydrateSessionDetailApis();
   });
+
+document.addEventListener('DOMContentLoaded', function () {
+  var link = document.querySelector('[data-execution-analysis]');
+  if (!link) return;
+  var current = new URLSearchParams(window.location.search);
+  var target = new URL(link.href);
+  ['back', 'call', 'execution', 'round', 'subagent', 'subagentround', 'subagent_round'].forEach(function (key) {
+    if (current.has(key)) target.searchParams.set(key, current.get(key));
+  });
+  link.href = target.pathname + target.search;
+});

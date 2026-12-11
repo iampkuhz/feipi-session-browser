@@ -5,7 +5,7 @@
 {% set active_page = 'imports' %}
 {% endif %}
 
-{% block title %}{% if imported_analysis is defined and imported_analysis %}导入会话{% else %}Session Detail{% endif %} - Agent Run Profiler{% endblock %}
+{% block title %}{% if imported_analysis is defined and imported_analysis %}导入会话{% else %}Session Detail{% endif %} - Feipi Session Browser{% endblock %}
 {% block shell_class %}no-inspector session-detail-page sd-shell{% endblock %}
 
 {% block main_attrs %}data-trace-page{% endblock %}
@@ -180,6 +180,9 @@
 
 <section class="sd-trace-panel" data-trace-panel aria-labelledby="sd-execution-title">
     <h2 id="sd-execution-title" class="sd-trace-title">执行过程</h2>
+    {% if session_url is defined and (export_mhtml is not defined or not export_mhtml) %}
+    <a class="sd-btn sd-btn--secondary sd-btn--sm" data-execution-analysis href="{{ session_url }}/analysis">执行分析</a>
+    {% endif %}
     <div data-session-timing-explanation></div>
     <div class="se-judgment" data-execution-judgment hidden>
         <div data-collaboration-attention hidden></div>

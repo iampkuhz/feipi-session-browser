@@ -493,7 +493,7 @@ class WebRouteContractTest {
               var response = client.get(path);
               String body = response.body().string();
               assertThat(body).as("title on %s", path).contains("<title>");
-              assertThat(body).as("title content on %s", path).contains("Agent Run Profiler");
+              assertThat(body).as("title content on %s", path).contains("Feipi Session Browser");
             }
           });
     }
