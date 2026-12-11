@@ -15,6 +15,13 @@ import java.util.Set;
 final class SessionCollaborationProjection {
   private SessionCollaborationProjection() {}
 
+  private static String safeSourceLocator(String locator) {
+    if (!locator.startsWith("/")) return locator;
+    int mark = locator.lastIndexOf("#event[");
+    String position = mark < 0 ? "" : locator.substring(mark);
+    return position.matches("#event\\[\\d+\\](?:\\[\\d+\\])?") ? "本机记录" + position : "本机记录";
+  }
+
   static String context(NormalizedCall call) {
     return SessionContextLabels.context(call);
   }
@@ -188,7 +195,7 @@ final class SessionCollaborationProjection {
                   row.put("toolName", tool.name());
                   row.put("callId", tool.declaredByCallId());
                   row.put("callIndex", origin == null ? 0 : origin.index());
-                  row.put("sourceLocator", action.sourceLocator());
+                  row.put("sourceLocator", safeSourceLocator(action.sourceLocator()));
                   row.put(
                       "reason",
                       action.targetId().isEmpty() && !target.isEmpty()
@@ -196,6 +203,15 @@ final class SessionCollaborationProjection {
                           : action.reason());
                   row.put("actorIdentityReason", action.actorIdentityReason());
                   row.put("reportedStatus", action.reportedStatus().orElse(""));
+                  // 仅明确的本地等待结果可报告完成确认；不推断等待时段或实际模型消费。
+                  if ("wait".equals(action.kind())
+                      && "result_report".equals(action.phase())
+                      && "explicit_report".equals(action.reason())
+                      && action.reportedStatus().filter("completed"::equals).isPresent()
+                      && included
+                      && !actor.equals(target)) {
+                    row.put("joinObservation", "reported_target_completed");
+                  }
                   row.put("consumer", tool.resultConsumedByCallId().orElse(""));
                   row.put("childIncluded", included);
                   row.put(

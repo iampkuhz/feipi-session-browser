@@ -166,39 +166,9 @@ class LocalToolResultProjectionTest {
   }
 
   @Test
-  void conflictsDuplicatesAndCrossContextCannotSelectFirstOrLastIdentity() throws Exception {
-    var cross = call(2, List.of(key(1)), List.of());
-    var subagent =
-        new NormalizedCall(
-            cross.callId(),
-            cross.callIndex(),
-            cross.callKey(),
-            CallScope.SUBAGENT,
-            Optional.of("c1"),
-            Optional.of("parent"),
-            Optional.empty(),
-            "synthetic",
-            Optional.empty(),
-            NormalizedCallUsage.empty(),
-            NormalizedCallRequest.empty(),
-            NormalizedCallResponse.empty(),
-            cross.sourceUnitRefRanges(),
-            List.of(),
-            Map.of(),
-            Map.of(),
-            Optional.of("child"),
-            Optional.empty());
-    for (String mutation : List.of("text", "tool", "call", "context", "catalog")) {
-      var calls =
-          new ArrayList<>(
-              List.of(
-                  owner(),
-                  call(
-                      2,
-                      List.of(key(1)),
-                      mutation.equals("text") ? List.of(inline(key(1), "CONFLICT")) : List.of())));
-      if (mutation.equals("call")) calls.add(calls.getLast());
-      if (mutation.equals("context")) calls.set(1, subagent);
+  void ambiguousProducerOrOccurrenceCannotSelectFirstOrLastIdentity() throws Exception {
+    for (String mutation : List.of("tool", "catalog")) {
+      var calls = List.of(owner(), call(2, List.of(key(1)), List.of()));
       var tools =
           mutation.equals("tool") ? List.of(tool("c1"), tool("unknown")) : List.of(tool("c1"));
       var base =
@@ -226,6 +196,84 @@ class LocalToolResultProjectionTest {
       assertThat(relations.targets()).as(mutation).isEmpty();
       assertThat(relations.coverage()).as(mutation).isEqualTo("unknown");
     }
+  }
+
+  @Test
+  void badRequestPartsAndScopedTargetsPreserveSeparatelyVerifiedReferences() throws Exception {
+    for (String mutation : List.of("inline", "repeated_inline", "context", "duplicate")) {
+      var calls =
+          new ArrayList<>(
+              List.of(
+                  owner(),
+                  call(
+                      2,
+                      mutation.equals("repeated_inline")
+                          ? List.of(key(1), key(1))
+                          : List.of(key(1)),
+                      mutation.endsWith("inline")
+                          ? List.of(inline(key(1), "CONFLICT"))
+                          : List.of()),
+                  call(3, List.of(key(1)), List.of())));
+      if (mutation.equals("context")) calls.set(1, subagent(calls.get(1)));
+      if (mutation.equals("duplicate")) calls.add(call(4, List.of(key(1)), List.of()));
+      var base = artifact(calls, List.of(tool("c1")), List.of(entry(1, "VALUE")), Map.of());
+      var content = NormalizedSessionContent.fromArtifact(base);
+      if (mutation.equals("duplicate")) {
+        calls.set(3, calls.get(1));
+        content =
+            replay(
+                content, List.of(unit(0, calls, base.toolExecutions(), base.sourceUnitCatalog())));
+      }
+      var reader = LocalToolResultProjection.build(content);
+      var occurrence =
+          reader
+              .read("tool:result:t", 0, 20, null, PayloadVisibility.FULL)
+              .occurrences()
+              .getFirst();
+      assertThat(occurrence.identity()).as(mutation).isEqualTo("confirmed");
+      var relations = reader.relations(occurrence.occurrenceId(), 0, 20, null);
+      assertThat(relations.coverage()).as(mutation).isEqualTo("partial");
+      assertThat(relations.targets())
+          .as(mutation)
+          .extracting(PayloadLookup.ResultTarget::callId)
+          .containsExactly("c3");
+      String payload = mutation.equals("context") ? "sa:req:c2" : "main:req:c2";
+      var rejected =
+          reader.read(payload, 0, 20, null, PayloadVisibility.FULL).references().getFirst();
+      assertThat(rejected.occurrenceId()).isEmpty();
+      assertThatThrownBy(
+              () -> reader.read(payload, 0, 20, rejected.referenceId(), PayloadVisibility.FULL))
+          .isInstanceOf(IllegalArgumentException.class);
+    }
+  }
+
+  @Test
+  void searchReadsUniqueOccurrencesInOneBodyPassAndReportsTruncation() throws Exception {
+    var base =
+        artifact(
+            List.of(owner(), call(2, List.of(key(1), key(1), key(2)), List.of())),
+            List.of(tool("c1")),
+            List.of(entry(1, "VALUE"), entry(2, "VALUE")),
+            Map.of());
+    var opens = new AtomicInteger();
+    var reader =
+        LocalToolResultProjection.build(
+            counted(NormalizedSessionContent.fromArtifact(base), opens));
+    assertThat(opens.get()).isEqualTo(2);
+    var full = reader.searchResults(java.util.Set.of("t"), 2, "VALUE"::equals);
+    assertThat(opens.get()).isEqualTo(3);
+    assertThat(full.complete()).isTrue();
+    assertThat(full.results())
+        .hasSize(2)
+        .extracting(LocalToolResultProjection.SearchResult::occurrenceId)
+        .doesNotHaveDuplicates();
+    assertThat(full.results())
+        .extracting(LocalToolResultProjection.SearchResult::matched)
+        .containsExactly(true, true);
+    var capped = reader.searchResults(java.util.Set.of("t"), 1, "VALUE"::equals);
+    assertThat(opens.get()).isEqualTo(4);
+    assertThat(capped.complete()).isFalse();
+    assertThat(capped.results()).containsExactly(full.results().getFirst());
   }
 
   @Test

@@ -14,6 +14,7 @@ import java.util.OptionalLong;
  * @param modelDurationMs 显式模型执行时长，缺失与零不同
  * @param toolDurationMs 显式工具执行时长，缺失与零不同
  * @param eventId 用于重复写出事件去重的源标识
+ * @param invalidBoundary 是否存在无法确认时钟的明确端点值
  */
 public record SourceTiming(
     String kind,
@@ -23,7 +24,30 @@ public record SourceTiming(
     OptionalLong durationMs,
     OptionalLong modelDurationMs,
     OptionalLong toolDurationMs,
-    String eventId) {
+    String eventId,
+    boolean invalidBoundary) {
+
+  /** 未记录不可信端点标志的调用方沿用可选端点语义。 */
+  public SourceTiming(
+      String kind,
+      String turnId,
+      Optional<String> startedAt,
+      Optional<String> completedAt,
+      OptionalLong durationMs,
+      OptionalLong modelDurationMs,
+      OptionalLong toolDurationMs,
+      String eventId) {
+    this(
+        kind,
+        turnId,
+        startedAt,
+        completedAt,
+        durationMs,
+        modelDurationMs,
+        toolDurationMs,
+        eventId,
+        false);
+  }
 
   /** 缺失字段保持空值，不将未上报变为零。 */
   public SourceTiming {

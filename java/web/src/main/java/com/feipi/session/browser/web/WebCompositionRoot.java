@@ -19,6 +19,7 @@ import com.feipi.session.browser.web.api.SessionDetailApiHandler;
 import com.feipi.session.browser.web.api.SessionsApiHandler;
 import com.feipi.session.browser.web.export.ExportHandler;
 import com.feipi.session.browser.web.page.DashboardPage;
+import com.feipi.session.browser.web.page.ExecutionAnalysisPage;
 import com.feipi.session.browser.web.page.GlossaryPage;
 import com.feipi.session.browser.web.page.ImportedSessionPage;
 import com.feipi.session.browser.web.page.ProjectsPage;
@@ -189,6 +190,8 @@ public final class WebCompositionRoot {
     ProjectsPage projectsPage = new ProjectsPage(queryRoot, templates);
     SessionsPage sessionsPage = new SessionsPage(queryRoot, templates);
     SessionDetailPage sessionDetailPage = new SessionDetailPage(queryRoot, templates);
+    ExecutionAnalysisPage analysisPage =
+        new ExecutionAnalysisPage(queryRoot.sessionDetail(), templates);
     GlossaryPage glossaryPage = new GlossaryPage(templates);
 
     IndexSnapshotGuard pageSnapshot = new IndexSnapshotGuard(queryRoot::publishedGeneration);
@@ -211,6 +214,8 @@ public final class WebCompositionRoot {
               String sessionIdParam = ctx.pathParam("sessionId");
               sessionDetailPage.handle(ctx, agentParam, sessionIdParam);
             }));
+    javalinConfig.routes.get(
+        "/sessions/{agent}/{sessionId}/analysis", pageSnapshot.wrapPage(analysisPage::personal));
     javalinConfig.routes.get("/glossary", glossaryPage::handle);
 
     if (imports != null) {
@@ -219,9 +224,13 @@ public final class WebCompositionRoot {
       ImportedSessionApiHandler importApi = new ImportedSessionApiHandler(imports);
       javalinConfig.routes.get("/imports", importPage::handleIndex);
       javalinConfig.routes.get("/imports/{importId}", importPage::handleDetail);
+      javalinConfig.routes.get(
+          "/imports/{importId}/analysis", ctx -> analysisPage.imported(ctx, imports));
       javalinConfig.routes.post("/api/imports", importApi::handleCreate);
       javalinConfig.routes.delete("/api/imports/{importId}", importApi::handleDelete);
       javalinConfig.routes.get("/api/imports/{importId}/*", importApi::handleResource);
+      javalinConfig.routes.post(
+          "/api/imports/{importId}/evidence/search", importApi::handleEvidenceSearch);
     }
 
     // JSON API 路由
@@ -350,6 +359,15 @@ public final class WebCompositionRoot {
         SessionApiHandler.forPersonalSessions(apiService, configuredCodexTraceRoot());
     SessionApiRouter apiRouter = new SessionApiRouter(apiHandler);
 
+    javalinConfig.routes.post(
+        "/api/sessions/{agent}/{sessionId}/evidence/search",
+        snapshot.wrap(sessionDetailApiHandler::handleEvidenceSearch));
+    javalinConfig.routes.get(
+        "/api/sessions/{agent}/{sessionId}/evidence/ledger",
+        snapshot.wrap(sessionDetailApiHandler::handleEvidenceLedger));
+    javalinConfig.routes.get(
+        "/api/sessions/{agent}/{sessionId}/evidence/timeline",
+        snapshot.wrap(sessionDetailApiHandler::handleEvidenceTimeline));
     javalinConfig.routes.get("/api/sessions/*", snapshot.wrap(apiRouter::route));
     javalinConfig.routes.get(
         "/api/*",

@@ -152,7 +152,7 @@ class QoderUsageProvenanceTest {
     Path file =
         write(
             """
-            {"type":"assistant","message":{"id":"cached","stop_reason":"end_turn","usage":{"prompt_tokens":30,"completion_tokens":10,"prompt_tokens_details":{"cached_tokens":20},"completion_tokens_details":{"reasoning_tokens":7}}}}
+            {"type":"assistant","message":{"id":"cached","stop_reason":"end_turn","usage":{"prompt_tokens":30,"completion_tokens":15,"prompt_tokens_details":{"cached_tokens":20},"completion_tokens_details":{"reasoning_tokens":9}}}}
             {"type":"assistant","message":{"id":"zero","stop_reason":"end_turn","usage":{"prompt_tokens":0,"completion_tokens":0,"prompt_tokens_details":{"cached_tokens":0}}}}
             """);
     QoderSourceAdapter adapter = new QoderSourceAdapter();
@@ -168,11 +168,15 @@ class QoderUsageProvenanceTest {
       var cached = result.records().getFirst().usage();
       assertThat(cached.inputTokens()).isEqualTo(10);
       assertThat(cached.cacheReadInputTokens()).isEqualTo(20);
-      assertThat(cached.outputTokens()).isEqualTo(10);
-      assertThat(cached.total()).isEqualTo(40);
+      assertThat(cached.outputTokens()).isEqualTo(15);
+      assertThat(cached.total()).isEqualTo(45);
+      assertThat(cached.provenance())
+          .containsEntry("qoderReasoningOutputTokens", "9")
+          .containsEntry("providerInputTokens", "30");
       var zero = result.records().getLast().usage();
       assertThat(zero.total()).isZero();
       assertThat(zero.hasMeasurement()).isTrue();
+      assertThat(zero.provenance()).doesNotContainKey("qoderReasoningOutputTokens");
     }
   }
 

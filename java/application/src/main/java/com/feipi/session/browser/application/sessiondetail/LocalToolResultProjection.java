@@ -10,6 +10,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashMap;
@@ -19,6 +20,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.function.Function;
+import java.util.function.Predicate;
 
 /** 当前不可变内容读取器的惰性局部投影；只保存有界身份和位置，不保存正文。 */
 final class LocalToolResultProjection {
@@ -26,6 +29,7 @@ final class LocalToolResultProjection {
   private static final int MAX_REFS = 65_536;
   private static final long MAX_METADATA = 4_194_304;
   private final NormalizedSessionContent content;
+  private final OutboundResultEvidence.Scan outbound = new OutboundResultEvidence.Scan();
   private final Map<String, Call> calls = new HashMap<>();
   private final Map<String, String> payloadCalls = new HashMap<>();
   private final Map<String, List<Candidate>> toolOccurrences = new HashMap<>();
@@ -130,6 +134,7 @@ final class LocalToolResultProjection {
               value.payload(),
               Integer.toString(value.recordIndex()),
               value.scope())) return;
+          outbound.target(call);
           if (calls.putIfAbsent(call.callId(), value) != null) duplicateCalls.add(call.callId());
           payloadCalls.put(value.payload(), value.id());
         }
@@ -173,6 +178,7 @@ final class LocalToolResultProjection {
           var source = entry.payload() instanceof Map<?, ?> map ? map : Map.of();
           String tool = PayloadCallContentExtractor.toolResultId(source);
           if (!strings(tool)) return;
+          outbound.entry(entry, source);
           boolean result = PayloadCallContentExtractor.isToolResult(entry.unitType());
           boolean request = "request".equals(entry.direction().getValue());
           String text = result ? PayloadCallContentExtractor.catalogEntryText(entry) : "";
@@ -213,7 +219,9 @@ final class LocalToolResultProjection {
           int callOrdinal = ordinal++;
           var list = inputs.computeIfAbsent(call.callId(), ignored -> new ArrayList<>());
           long position = 0;
-          var explicit = new HashMap<String, List<Reference>>();
+          var explicit = new HashMap<String, ArrayDeque<Reference>>();
+          var repeatedParts = new HashSet<String>();
+          var unresolvedParts = new HashSet<String>();
           for (var range : call.sourceUnitRefRanges()) {
             if (!referenceBudget()) return;
             if (!range.refs().isEmpty() || range.sequence().isEmpty()) {
@@ -239,6 +247,10 @@ final class LocalToolResultProjection {
               }
             }
           }
+          explicit.forEach(
+              (key, refs) -> {
+                if (refs.size() > 1) repeatedParts.add(key);
+              });
           for (int index = 0; index < call.sourceUnits().size(); index++) {
             var source = call.sourceUnits().get(index);
             if (!referenceBudget()) return;
@@ -254,6 +266,7 @@ final class LocalToolResultProjection {
             if (!request) continue;
             String identityKey = key.isEmpty() ? "inline:" + callOrdinal + ":" + index : key;
             var candidate = key.isEmpty() ? null : occurrences.get("source:" + identityKey);
+            boolean conflict = false;
             if (candidate == null) {
               if (key.isEmpty() && !strings(identityKey)) return;
               candidate =
@@ -273,15 +286,30 @@ final class LocalToolResultProjection {
             } else if (!candidate.tool.equals(tool)
                 || !candidate.digest.equals(digest(text))
                 || candidate.present != hasText(source)) {
-              candidate.ambiguous = true;
+              conflict = true;
+              if (candidate.catalogKey.isEmpty()) candidate.ambiguous = true;
             }
             // 同一 call 中 catalog/inline 镜像只抵消相同次数，额外重复仍保留。
             var mirrors = explicit.get(identityKey);
-            if (mirrors != null && !mirrors.isEmpty()) mirrors.removeFirst();
+            Reference reference;
+            if (mirrors != null && !mirrors.isEmpty()) reference = mirrors.removeFirst();
             else {
-              var reference = new Reference(call.callId(), position++, candidate);
+              reference = new Reference(call.callId(), position++, candidate);
               if (!strings(reference.id)) return;
               list.add(reference);
+            }
+            if (conflict) {
+              if (repeatedParts.contains(identityKey)) {
+                unresolvedParts.add(identityKey);
+                candidate.ambiguousMirror = true;
+              }
+              reject(reference, "conflicting_request_part");
+            }
+          }
+          if (!unresolvedParts.isEmpty()) {
+            for (var reference : list) {
+              if (unresolvedParts.contains(reference.candidate.key))
+                reject(reference, "conflicting_request_part");
             }
           }
         }
@@ -294,14 +322,23 @@ final class LocalToolResultProjection {
       for (var reference : list) {
         var tool = tools.get(reference.candidate.tool);
         var call = calls.get(reference.call);
-        if (duplicateCalls.contains(reference.call)
-            || (tool != null
-                && !expectedContext(tool).isEmpty()
-                && !expectedContext(tool).equals(call.context()))) {
-          reference.candidate.ambiguous = true;
+        if (duplicateCalls.contains(reference.call)) reject(reference, "ambiguous_request");
+        else if (tool != null
+            && !expectedContext(tool).isEmpty()
+            && !expectedContext(tool).equals(call.context())) {
+          reject(reference, "request_scope_conflict");
         }
       }
     }
+    for (var candidate : occurrences.values()) {
+      if (candidate.ambiguousMirror && candidate.references.stream().allMatch(ref -> ref.rejected))
+        candidate.ambiguous = true;
+    }
+  }
+
+  private void reject(Reference reference, String cause) {
+    reference.rejected = true;
+    if (reason.isEmpty()) reason = cause;
   }
 
   private static long sourceOrder(SourceUnitCatalogEntry entry) {
@@ -329,7 +366,7 @@ final class LocalToolResultProjection {
       String key,
       long position,
       List<Reference> list,
-      Map<String, List<Reference>> explicit) {
+      Map<String, ArrayDeque<Reference>> explicit) {
     if (!strings(key)) return;
     var candidate = catalog.get(key);
     if (candidate == null) {
@@ -344,7 +381,20 @@ final class LocalToolResultProjection {
     var reference = new Reference(call.callId(), position, candidate);
     if (!strings(reference.id)) return;
     list.add(reference);
-    explicit.computeIfAbsent(key, ignored -> new ArrayList<>()).add(reference);
+    explicit.computeIfAbsent(key, ignored -> new ArrayDeque<>()).add(reference);
+  }
+
+  OutboundResultEvidence.Result outboundEvidence(String id) {
+    var result = occurrenceIds.get(id);
+    if (result == null
+        || !"confirmed".equals(identity(result))
+        || !result.present
+        || result.catalogKey.isEmpty()) return OutboundResultEvidence.Result.unknown();
+    var tool = tools.get(result.tool);
+    var owner = calls.get(tool.owner());
+    if (owner == null || owner.fullScope().isBlank())
+      return OutboundResultEvidence.Result.unknown();
+    return outbound.finish(owner.fullScope(), result.tool, result.catalogKey);
   }
 
   boolean belongsToPayload(String payload, String occurrenceId) {
@@ -395,7 +445,7 @@ final class LocalToolResultProjection {
       int found = -1;
       for (int i = 0; i < selected.size(); i++) {
         String id = tool ? selected.get(i).id : references.get(i).id;
-        if (id.equals(target)) {
+        if (id.equals(target) && (tool || confirmed(references.get(i)))) {
           found = i;
           break;
         }
@@ -444,6 +494,63 @@ final class LocalToolResultProjection {
     }
     return new PayloadLookup.LocalResults(
         items, refs, start, end < selected.size() ? (long) end : null, coverage(), reason);
+  }
+
+  /**
+   * 可核对的工具结果正文命中候选。
+   *
+   * @param toolId 精确工具执行身份
+   * @param occurrenceId 精确结果 occurrence 句柄
+   * @param order 原始结果位置顺序
+   * @param matched 是否命中，搜索不保留正文
+   */
+  record SearchResult(String toolId, String occurrenceId, long order, boolean matched) {}
+
+  /**
+   * 工具结果查询窗口。
+   *
+   * @param results 在当前范围内可核对的结果候选
+   * @param complete 是否完整覆盖所选范围
+   */
+  record SearchWindow(List<SearchResult> results, boolean complete) {}
+
+  SearchWindow searchResults(Set<String> toolIds, int limit, Predicate<String> matches)
+      throws IOException {
+    if (limit < 1 || limit > MAX_ITEMS) throw new IllegalArgumentException("Invalid search limit");
+    var selected = new ArrayList<Candidate>();
+    boolean complete = qualified && reason.isEmpty();
+    for (var toolId : new TreeSet<>(toolIds)) {
+      for (var candidate : toolOccurrences.getOrDefault(toolId, List.of())) {
+        if (!"confirmed".equals(identity(candidate))) {
+          complete = false;
+        } else if (selected.size() < limit) {
+          selected.add(candidate);
+        } else {
+          complete = false;
+        }
+      }
+    }
+    var contents =
+        readContents(
+            selected,
+            null,
+            text ->
+                new PayloadLookup.ResultContent(
+                    matches.test(text) ? "matched" : "checked", "", false));
+    complete &=
+        contents.size() == selected.size()
+            && contents.values().stream().noneMatch(item -> "missing".equals(item.state()));
+    return new SearchWindow(
+        selected.stream()
+            .map(
+                candidate ->
+                    new SearchResult(
+                        candidate.tool,
+                        candidate.id,
+                        candidate.order,
+                        "matched".equals(contents.getOrDefault(candidate.id, missing()).state())))
+            .toList(),
+        complete);
   }
 
   PayloadLookup.LocalResultRelations relations(
@@ -604,7 +711,8 @@ final class LocalToolResultProjection {
   private boolean confirmed(Reference reference) {
     var call = calls.get(reference.call);
     var tool = tools.get(reference.candidate.tool);
-    return identity(reference.candidate).equals("confirmed")
+    return !reference.rejected
+        && identity(reference.candidate).equals("confirmed")
         && call != null
         && !duplicateCalls.contains(reference.call)
         && expectedContext(tool).equals(call.context());
@@ -623,6 +731,18 @@ final class LocalToolResultProjection {
   private Map<String, PayloadLookup.ResultContent> readContents(
       List<Candidate> page, PayloadVisibility visibility, ExportPayloadLookup bulk)
       throws IOException {
+    var policy = SensitiveFieldPolicy.fromVisibility(visibility);
+    return readContents(
+        page,
+        bulk,
+        text -> new PayloadLookup.ResultContent("available", policy.applyMasking(text), false));
+  }
+
+  private Map<String, PayloadLookup.ResultContent> readContents(
+      List<Candidate> page,
+      ExportPayloadLookup bulk,
+      Function<String, PayloadLookup.ResultContent> atRead)
+      throws IOException {
     var selected = new HashMap<String, List<Candidate>>();
     var inline = new HashMap<Integer, List<Candidate>>();
     var unique = new LinkedHashMap<String, Candidate>();
@@ -635,7 +755,6 @@ final class LocalToolResultProjection {
     }
     var result = new HashMap<String, PayloadLookup.ResultContent>();
     if (page.isEmpty()) return result;
-    var policy = SensitiveFieldPolicy.fromVisibility(visibility);
     if (bulk != null) {
       for (var candidate : unique.values()) {
         putContent(
@@ -643,7 +762,7 @@ final class LocalToolResultProjection {
             candidate,
             bulk.localResultText(
                 candidate.catalogKey, candidate.callOrdinal, candidate.sourceIndex),
-            policy);
+            atRead);
       }
       return result;
     }
@@ -654,7 +773,7 @@ final class LocalToolResultProjection {
         for (var entry : unit.sourceUnitCatalog().values()) {
           for (var candidate : selected.getOrDefault(entry.unitKey(), List.of())) {
             String text = PayloadCallContentExtractor.catalogEntryText(entry);
-            putContent(result, candidate, text, policy);
+            putContent(result, candidate, text, atRead);
           }
         }
         for (var call : unit.calls()) {
@@ -662,7 +781,7 @@ final class LocalToolResultProjection {
             String text =
                 PayloadCallContentExtractor.resolveInline(
                     List.of(call.sourceUnits().get(candidate.sourceIndex)), null, null, null);
-            putContent(result, candidate, text, policy);
+            putContent(result, candidate, text, atRead);
           }
           ordinal++;
         }
@@ -675,14 +794,12 @@ final class LocalToolResultProjection {
       Map<String, PayloadLookup.ResultContent> result,
       Candidate candidate,
       String text,
-      SensitiveFieldPolicy policy) {
+      Function<String, PayloadLookup.ResultContent> atRead) {
     // 冻结来源核验失败不能任选首条/末条正文。
     if (candidate.ambiguous || !candidate.present || !candidate.digest.equals(digest(text))) {
       result.put(candidate.id, missing());
     } else {
-      result.put(
-          candidate.id,
-          new PayloadLookup.ResultContent("available", policy.applyMasking(text), false));
+      result.put(candidate.id, atRead.apply(text));
     }
   }
 
@@ -743,6 +860,7 @@ final class LocalToolResultProjection {
     private final List<Reference> references = new ArrayList<>();
     private boolean anchored = true;
     private boolean ambiguous;
+    private boolean ambiguousMirror;
 
     private Candidate(
         String key,
@@ -774,8 +892,10 @@ final class LocalToolResultProjection {
    * @param payload 精确请求载荷标识
    * @param recordIndex 来自当前调用的本地模型记录编号
    * @param scope 来自当前调用枚举的安全作用域
+   * @param fullScope 已辨识的完整范围，未知子作用域为空
    */
-  private record Call(String id, String context, String payload, int recordIndex, String scope) {
+  private record Call(
+      String id, String context, String payload, int recordIndex, String scope, String fullScope) {
     private static Call of(NormalizedCall call) {
       String prefix =
           call.scope() == com.feipi.session.browser.domain.enums.CallScope.MAIN ? "main" : "sa";
@@ -784,7 +904,10 @@ final class LocalToolResultProjection {
           LocalToolResultProjection.context(call),
           prefix + ":req:" + call.callId(),
           call.callIndex(),
-          call.scope().getValue());
+          call.scope().getValue(),
+          "main".equals(prefix)
+              ? "main"
+              : call.subagentId().map(value -> "subagent:" + value).orElse(""));
     }
   }
 
@@ -807,6 +930,7 @@ final class LocalToolResultProjection {
     private final String call;
     private final long position;
     private final Candidate candidate;
+    private boolean rejected;
 
     private Reference(String call, long position, Candidate candidate) {
       this.call = call;

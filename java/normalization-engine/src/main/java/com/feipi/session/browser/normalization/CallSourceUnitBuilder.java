@@ -1,5 +1,6 @@
 package com.feipi.session.browser.normalization;
 
+import com.feipi.session.browser.domain.source.SourceReadingEvidence;
 import com.feipi.session.browser.domain.source.SourceRecord;
 import com.feipi.session.browser.domain.source.SourceToolCall;
 import java.util.ArrayList;
@@ -158,6 +159,8 @@ final class CallSourceUnitBuilder {
     unit.put("id", tool.toolCallId());
     unit.put("name", tool.name());
     unit.put("input", tool.input());
+    unit.put("source_event_index", record.eventIndex());
+    if (tool.name().startsWith("mcp__")) putResourceStream(unit, record);
     record
         .timestamp()
         .filter(value -> !value.isBlank())
@@ -176,32 +179,56 @@ final class CallSourceUnitBuilder {
 
   static void addReadingEvidence(List<Map<String, Object>> units, SourceRecord record) {
     for (var evidence : record.readingEvidence()) {
-      units.add(
-          Map.of(
-              "type",
-              "codex_context_" + evidence.kind(),
-              "role",
-              "context",
-              "text",
-              evidence.text()));
+      String kind = evidence.kind();
+      if (kind.startsWith("analysis_")) continue;
+      var unit = new LinkedHashMap<String, Object>();
+      String limitSuffix = ":" + SourceReadingEvidence.MCP_CATALOG_LIMITED;
+      if (kind.endsWith(limitSuffix)) {
+        // 完整性跟随原目录及其所属调用，不新增影响 part 坐标的单元。
+        kind = kind.substring(0, kind.length() - limitSuffix.length());
+        unit.put(SourceReadingEvidence.MCP_CATALOG_LIMITED, true);
+      }
+      unit.put("type", "codex_context_" + kind);
+      unit.put("role", "context");
+      unit.put("text", evidence.text());
+      // 只对当前原生记录提取的结构化线索投影事件位置，继承和重建数据没有该锚点。
+      if (List.of("base", "session", "developer", "system", "mcp_tool_catalog").contains(kind)) {
+        unit.put("source_event_index", record.eventIndex());
+        putResourceStream(unit, record);
+      }
+      units.add(Map.copyOf(unit));
     }
+  }
+
+  private static void putResourceStream(Map<String, Object> unit, SourceRecord record) {
+    ExecutionTimeSource.nativeStreamKey(record)
+        .ifPresent(key -> unit.put("source_stream_key", key));
   }
 
   private static Map<String, Object> addUnit(
       List<Map<String, Object>> units, SourceRecord record, String role, long ordinal) {
+    var assigned = recordUnit(record, role, ordinal);
+    units.add(assigned);
+    return assigned;
+  }
+
+  /** 普通和流式归一化共用同一记录定位。 */
+  static Map<String, Object> recordUnit(SourceRecord record, String role, long ordinal) {
     Map<String, Object> unit = new LinkedHashMap<>();
     if (ToolResultContents.isResult(record)) {
       unit.put("result_source_unit_key", ToolResultContents.sourceUnitKey(record, ordinal));
     }
+    unit.put("source_event_index", record.eventIndex());
     unit.put("type", record.eventType());
     unit.put("role", role);
     unit.put("text", record.content());
+    if ("user".equals(record.eventType())
+        && record.content().stripLeading().startsWith("# AGENTS.md instructions for "))
+      putResourceStream(unit, record);
     if (record.metaContext()) {
       unit.put("isMeta", true);
     }
     record.toolUseId().ifPresent(id -> unit.put("tool_call_id", id));
-    var assigned = Map.copyOf(unit);
-    units.add(assigned);
-    return assigned;
+    return Map.copyOf(unit);
   }
 }

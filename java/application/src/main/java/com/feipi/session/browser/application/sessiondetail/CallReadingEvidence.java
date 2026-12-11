@@ -1,8 +1,10 @@
 package com.feipi.session.browser.application.sessiondetail;
 
+import com.feipi.session.browser.application.analysis.ExecutionTokenLedger;
 import com.feipi.session.browser.domain.normalized.NormalizedAgent;
 import com.feipi.session.browser.domain.normalized.NormalizedCall;
 import com.feipi.session.browser.domain.normalized.NormalizedSessionContent;
+import com.feipi.session.browser.domain.source.SourceReadingEvidence;
 import com.feipi.session.browser.query.api.PayloadVisibility;
 import com.feipi.session.browser.query.api.SensitiveFieldPolicy;
 import java.io.IOException;
@@ -19,6 +21,8 @@ import java.util.regex.Pattern;
 public final class CallReadingEvidence {
   private static final String PREFIX = "codex_context_";
   private static final int MAX_REPLACEMENT_EXCERPTS = 8;
+  private static final int MAX_ACTIVITY_SOURCES = 100;
+  private static final int MAX_ACTIVITY_UNITS = 4096;
   private static final List<String> HISTORY_PARTS =
       List.of("instructions", "user", "assistant", "tool_input", "tool_result", "tool_definitions");
   private static final Pattern HOST_SKILLS =
@@ -31,14 +35,244 @@ public final class CallReadingEvidence {
 
   private static final Pattern REGISTRATION =
       Pattern.compile(
-          "(?m)^- ([A-Za-z0-9][A-Za-z0-9_-]*(?::[A-Za-z0-9][A-Za-z0-9_-]*)*): [^\\r\\n]* \\(file: [^\\r\\n]+\\)[ \\t]*$");
+          "(?m)^- ([A-Za-z0-9][A-Za-z0-9_-]*(?::[A-Za-z0-9][A-Za-z0-9_-]*)*): [^\\r\\n]* \\(file: ([^\\r\\n]+)\\)[ \\t]*$");
 
   private static final Pattern LOADED_SKILL =
       Pattern.compile(
           "\\A<skill>\\R<name>([A-Za-z0-9][A-Za-z0-9_-]*(?::[A-Za-z0-9][A-Za-z0-9_-]*)*)</name>\\R"
-              + "<path>[^<>\\r\\n]+</path>\\R([\\s\\S]+)\\R</skill>\\z");
+              + "<path>([^<>\\r\\n]+)</path>\\R([\\s\\S]+)\\R</skill>\\z");
 
   private CallReadingEvidence() {}
+
+  /** 只返回结构化线索的归一化位置；不解析当前文件或推断实际启用、读取和外发。 */
+  public static List<ResourceSignal> resourceSignals(NormalizedAgent agent, NormalizedCall call) {
+    var signals = new ArrayList<ResourceSignal>();
+    var declarations = Set.copyOf(call.response().toolCallIds());
+    for (int i = 0; i < call.sourceUnits().size() && signals.size() < 100; i++) {
+      var unit = call.sourceUnits().get(i);
+      var type = unit.get("type");
+      if ("tool_use".equals(type)
+          && declarations.contains(java.util.Objects.toString(unit.get("id"), ""))
+          && unit.get("name") instanceof String name
+          && name.startsWith("mcp__")) {
+        signals.add(new ResourceSignal("mcp", "declared_name_only", "response", i));
+      } else if (agent == NormalizedAgent.CODEX) {
+        resourceContext(unit, i).ifPresent(signals::add);
+      }
+    }
+    return List.copyOf(signals);
+  }
+
+  private static Optional<ResourceSignal> resourceContext(Map<String, Object> unit, int part) {
+    String type = String.valueOf(unit.get("type"));
+    String text = PayloadCallContentExtractor.extractTextValue(unit);
+    if (text.isBlank() || text.length() > 1_000_000) return Optional.empty();
+    if ((PREFIX + "developer").equals(type) && isLoadedSkill(LOADED_SKILL.matcher(text.strip()))) {
+      return Optional.of(new ResourceSignal("skill", "definition_in_context", "request", part));
+    }
+    if (List.of(PREFIX + "base", PREFIX + "session", PREFIX + "developer", PREFIX + "system")
+        .contains(type)) {
+      var catalog = HOST_SKILLS.matcher(text);
+      boolean declared =
+          catalog.find() && LIST.matcher(catalog.group()).find()
+              || (PREFIX + "base").equals(type)
+                  && BASE_SKILLS.matcher(text).find()
+                  && LIST.matcher(text).find();
+      if (declared)
+        return Optional.of(new ResourceSignal("skill", "catalog_in_context", "request", part));
+    }
+    if ("user".equals(type)
+        && "user".equals(unit.get("role"))
+        && !PayloadCallContentExtractor.projectInstructions(text).isEmpty()) {
+      return Optional.of(
+          new ResourceSignal("markdown", "instruction_envelope_only", "request", part));
+    }
+    return Optional.empty();
+  }
+
+  /** 返回结构化来源位置，不把名称、路径、指令包装或参数提升成执行/依赖。 摘要只暴露不透明资源标识，原文沿既有载荷入口按权限回读。 */
+  public static ActivitySources activitySources(NormalizedAgent agent, NormalizedCall call) {
+    var sources = new ArrayList<ActivitySource>();
+    var declarations = Set.copyOf(call.response().toolCallIds());
+    var units = call.sourceUnits();
+    String scope = call.subagentId().map(id -> "subagent:" + id).orElse(call.scope().getValue());
+    String prefix =
+        call.scope() == com.feipi.session.browser.domain.enums.CallScope.SUBAGENT ? "sa:" : "main:";
+    int scanSize = Math.min(units.size(), MAX_ACTIVITY_UNITS);
+    boolean limited = scanSize < units.size();
+    // 多确认一个符合条件的条目，恰好达到上限不等于截断。
+    for (int index = 0; index < scanSize && sources.size() <= MAX_ACTIVITY_SOURCES; index++) {
+      var unit = units.get(index);
+      if (agent == NormalizedAgent.CODEX
+          && Boolean.TRUE.equals(unit.get(SourceReadingEvidence.MCP_CATALOG_LIMITED))) {
+        limited = true;
+      }
+      if (!(unit.get("source_event_index") instanceof Integer event) || event < 0) continue;
+      Object type = unit.get("type");
+      String request = prefix + "req:" + call.callId();
+      if ("tool_use".equals(type)
+          && unit.get("id") instanceof String id
+          && declarations.contains(id)) {
+        String name = String.valueOf(unit.get("name"));
+        String kind = name.startsWith("mcp__") ? "mcp" : "tool";
+        sources.add(
+            new ActivitySource(
+                kind,
+                "declared_name_only",
+                scope,
+                event,
+                index,
+                0,
+                identity(kind, name),
+                "tool:input:" + id,
+                id));
+      } else if (agent == NormalizedAgent.CODEX) {
+        addContextSources(sources, unit, scope, event, index, request);
+      }
+    }
+    return new ActivitySources(
+        List.copyOf(sources.subList(0, Math.min(sources.size(), MAX_ACTIVITY_SOURCES))),
+        limited || sources.size() > MAX_ACTIVITY_SOURCES);
+  }
+
+  private static void addContextSources(
+      List<ActivitySource> sources,
+      Map<String, Object> unit,
+      String scope,
+      int event,
+      int part,
+      String payload) {
+    String text = PayloadCallContentExtractor.extractTextValue(unit);
+    if (text.isBlank() || text.length() > 1_000_000) return;
+    if ((PREFIX + "mcp_tool_catalog").equals(unit.get("type"))) {
+      sources.add(
+          new ActivitySource(
+              "mcp",
+              "advertised_definition",
+              scope,
+              event,
+              part,
+              0,
+              identity("mcp", text),
+              payload,
+              null));
+      return;
+    }
+    var signal = resourceContext(unit, part);
+    if (signal.isEmpty()) return;
+    switch (signal.get().observation()) {
+      case "catalog_in_context" -> {
+        var matches = REGISTRATION.matcher(text);
+        for (int item = 0; sources.size() <= MAX_ACTIVITY_SOURCES && matches.find(); item++) {
+          sources.add(
+              new ActivitySource(
+                  "skill",
+                  "catalog_in_context",
+                  scope,
+                  event,
+                  part,
+                  item,
+                  identity("skill", matches.group(2)),
+                  payload,
+                  null));
+        }
+      }
+      case "definition_in_context" -> {
+        var skill = LOADED_SKILL.matcher(text.strip());
+        if (isLoadedSkill(skill)) {
+          sources.add(
+              new ActivitySource(
+                  "skill",
+                  "definition_in_context",
+                  scope,
+                  event,
+                  part,
+                  0,
+                  identity("skill", skill.group(2)),
+                  payload,
+                  null));
+        }
+      }
+      case "instruction_envelope_only" -> {
+        String envelope = PayloadCallContentExtractor.projectInstructions(text);
+        String heading = envelope.lines().findFirst().orElse("");
+        if (heading.startsWith("# AGENTS.md instructions for ")) {
+          sources.add(
+              new ActivitySource(
+                  "markdown",
+                  "instruction_envelope_only",
+                  scope,
+                  event,
+                  part,
+                  0,
+                  identity("markdown", heading),
+                  payload,
+                  null));
+        }
+      }
+      default -> {}
+    }
+  }
+
+  private static String identity(String kind, String reference) {
+    try {
+      var digest = java.security.MessageDigest.getInstance("SHA-256");
+      return java.util.HexFormat.of()
+          .formatHex(
+              digest.digest(
+                  (kind + "\n" + reference).getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+    } catch (java.security.NoSuchAlgorithmException impossible) {
+      throw new IllegalStateException(impossible);
+    }
+  }
+
+  /**
+   * 单个调用的有界来源投影。
+   *
+   * @param items 保留原有顺序和位置的条目
+   * @param limited 有未返回的条目，或扫描预算外仍有单元而无法确认完整
+   */
+  public record ActivitySources(List<ActivitySource> items, boolean limited) {}
+
+  /**
+   * 调用拥有的可回读来源片段；资源身份不等同一次执行。
+   *
+   * @param kind 活动或资源类别
+   * @param observation 原生事件实际支持的观测层级
+   * @param scope 拥有记录的执行作用域
+   * @param eventIndex 原始日志的事件位置
+   * @param part 当前调用的来源单元位置
+   * @param fragment 同一来源单元内的目录条目位置
+   * @param resourceKey 不暴露原路径或名称的资源标识
+   * @param payloadId 既有的阅读入口标识
+   * @param toolId 工具声明身份，非工具来源为空
+   */
+  public record ActivitySource(
+      String kind,
+      String observation,
+      String scope,
+      int eventIndex,
+      int part,
+      int fragment,
+      String resourceKey,
+      String payloadId,
+      String toolId) {}
+
+  private static boolean isLoadedSkill(java.util.regex.Matcher envelope) {
+    return envelope.matches()
+        && !envelope.group(3).contains("<skill>")
+        && !envelope.group(3).contains("</skill>");
+  }
+
+  /**
+   * 来源可定位的三类资源线索，不带正文、文件路径或权限。
+   *
+   * @param kind 资源线索所属类别
+   * @param observation 明确观测类别，不扩大解释为资源执行
+   * @param direction 命中的请求或响应方向
+   * @param part 当前载荷内的归一化片段位置
+   */
+  public record ResourceSignal(String kind, String observation, String direction, int part) {}
 
   /** 判断调用是否具有逐响应计量证据，即使其可见助手正文缺失。 */
   public static boolean hasObservedResponse(NormalizedCall call) {
@@ -67,7 +301,8 @@ public final class CallReadingEvidence {
       PayloadVisibility visibility)
       throws IOException {
     String id = entry.payloadId();
-    if (content.header().agent() != NormalizedAgent.CODEX) return Optional.empty();
+    var agent = content.header().agent();
+    if (agent != NormalizedAgent.CODEX && agent != NormalizedAgent.QODER) return Optional.empty();
     String[] parts = id.split(":", 3);
     if (parts.length != 3 || !List.of("req", "resp").contains(parts[1])) return Optional.empty();
     boolean request = "req".equals(parts[1]);
@@ -78,6 +313,19 @@ public final class CallReadingEvidence {
           default -> null;
         };
     if (selected == null) return Optional.empty();
+    if (agent == NormalizedAgent.QODER) {
+      var direction =
+          request
+              ? ExecutionTokenLedger.Direction.REQUEST
+              : ExecutionTokenLedger.Direction.RESPONSE;
+      var tokens = ExecutionTokenLedger.readingTokens(agent, selected, direction);
+      if (tokens.isEmpty()) return Optional.empty();
+      var blocks =
+          entry.reading().stream()
+              .map(text -> new Block("conversation", text.label(), "current", text.text()))
+              .toList();
+      return Optional.of(new View(blocks, Map.of(), tokens, List.of()));
+    }
     String target = selected.callId();
     var replay = new Replay(request, SensitiveFieldPolicy.fromVisibility(visibility));
     try (var cursor = content.openCursor()) {
@@ -426,10 +674,8 @@ public final class CallReadingEvidence {
     private void developerInstructions(String text, String source) {
       if (sessionInstructions.contains(text.strip())) return;
       var envelope = LOADED_SKILL.matcher(text.strip());
-      if (envelope.matches()
-          && !envelope.group(2).contains("<skill>")
-          && !envelope.group(2).contains("</skill>")) {
-        add("loaded_skill", envelope.group(1), source, envelope.group(2));
+      if (isLoadedSkill(envelope)) {
+        add("loaded_skill", envelope.group(1), source, envelope.group(3));
       } else {
         instructions("Developer instructions", text, source, false);
       }

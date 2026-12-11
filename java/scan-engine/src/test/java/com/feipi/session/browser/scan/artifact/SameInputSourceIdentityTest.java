@@ -632,7 +632,9 @@ class SameInputSourceIdentityTest {
                   "name",
                   "exec_command",
                   "input",
-                  input));
+                  input,
+                  "source_event_index",
+                  1 + 4 * i));
       assertThat(declaration)
           .doesNotContainKeys("arguments", "call_id", "canonicalSourceLocator", "eventOrder");
       if (imported) {

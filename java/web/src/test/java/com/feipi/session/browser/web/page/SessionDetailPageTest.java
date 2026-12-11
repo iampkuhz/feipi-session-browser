@@ -122,7 +122,7 @@ class SessionDetailPageTest {
           String diagnostics = assertCurrentAppResponse(response);
           assertThat(response.code()).as(diagnostics).isEqualTo(200);
           String body = response.body().string();
-          assertThat(body).contains("Agent Run Profiler");
+          assertThat(body).contains("Feipi Session Browser");
           assertThat(body).contains("data-trace-page");
           assertThat(body).contains("sd-kpi");
           assertThat(body).contains("data-session-timing-value");

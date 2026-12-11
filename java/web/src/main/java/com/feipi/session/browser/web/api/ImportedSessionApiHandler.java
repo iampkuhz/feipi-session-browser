@@ -167,8 +167,15 @@ public final class ImportedSessionApiHandler {
       case "execution" -> details.handleExecution(ctx);
       case "collaboration" -> details.handleCollaboration(ctx);
       case "payloads" -> details.handlePayloads(ctx);
+      case "evidence/ledger" -> details.handleEvidenceLedger(ctx);
+      case "evidence/timeline" -> details.handleEvidenceTimeline(ctx);
       default -> router.routeResource(ctx, metadata.get().source().getValue(), id, suffix);
     }
+  }
+
+  /** 在当前导入生命周期内检索，不访问个人索引。 */
+  public void handleEvidenceSearch(Context ctx) {
+    details.handleEvidenceSearch(ctx);
   }
 
   /** 删除独立分析后同时清空其懒加载缓存，不能继续返回已释放内容。 */
@@ -207,7 +214,7 @@ public final class ImportedSessionApiHandler {
   }
 
   /** 不信任代理转发头。只对本机上传兼容浏览器遗漏的 Origin 端口。 */
-  private static boolean sameOrigin(Context ctx, boolean upload) {
+  static boolean sameOrigin(Context ctx, boolean upload) {
     String origin = ctx.header("Origin");
     if (origin == null) {
       return true;

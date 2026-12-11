@@ -49,7 +49,7 @@ final class SessionLocalResultPayload {
           new Operation(
               session,
               base,
-              (frozen == null ? "import" : frozen) + "|" + session.detail().cacheKey(),
+              qualifiedGeneration(frozen, session.detail().cacheKey()),
               session.detail().visibility().getValue(),
               limit,
               encode);
@@ -70,6 +70,31 @@ final class SessionLocalResultPayload {
       ApiSessionDetails.sendError(
           ctx, HttpStatus.BAD_REQUEST, "bad_request", "invalid local result query or handle");
     }
+  }
+
+  /** 将检索的已确证结果连回同代载荷，不另造句柄协议。 */
+  static String occurrenceLink(
+      String base, String generation, String cacheKey, String payload, String occurrence) {
+    String scope = signedScope(base, "standard", 20, "occurrence", payload, "");
+    return base
+        + "/payload/"
+        + ApiQueryParams.url(payload)
+        + "?view=local_results&occurrence="
+        + SessionContentCursor.seal(
+            scope, qualifiedGeneration(generation, cacheKey), List.of(occurrence));
+  }
+
+  private static String qualifiedGeneration(String frozen, String cacheKey) {
+    return (frozen == null ? "import" : frozen) + "|" + cacheKey;
+  }
+
+  private static String signedScope(
+      String base, String visibility, int limit, String kind, String payload, String occurrence) {
+    var value = new StringBuilder();
+    for (String part :
+        List.of(base, visibility, Integer.toString(limit), kind, payload, occurrence))
+      value.append(part.length()).append(':').append(part);
+    return value.toString();
   }
 
   private static int limit(String value) {
@@ -96,11 +121,7 @@ final class SessionLocalResultPayload {
       int limit,
       PayloadEncoder encode) {
     private String scope(String kind, String payload, String occurrence) {
-      var value = new StringBuilder();
-      for (String part :
-          List.of(base, visibility, Integer.toString(limit), kind, payload, occurrence))
-        value.append(part.length()).append(':').append(part);
-      return value.toString();
+      return signedScope(base, visibility, limit, kind, payload, occurrence);
     }
 
     private String seal(String kind, String payload, String occurrence, List<String> values) {
@@ -222,8 +243,24 @@ final class SessionLocalResultPayload {
         notFound(ctx);
         return;
       }
+      var outbound = reader.outboundResultEvidence(id);
       ctx.json(
-          new ApiResponses.LocalResultPayloadResponse(null, null, relationPage(payload, id, page)));
+          new ResultRelationsResponse(
+              null,
+              null,
+              relationPage(payload, id, page),
+              outbound.state(),
+              outbound.targets().stream()
+                  .map(
+                      item ->
+                          new OutboundTarget(
+                              base + "/payload/" + ApiQueryParams.url(item.requestPayloadId()),
+                              item.requestPayloadId(),
+                              item.callIndex(),
+                              item.scope(),
+                              item.part(),
+                              item.captureEvent()))
+                  .toList()));
     }
 
     private ApiResponses.LocalRelationsPage relationPage(
@@ -258,6 +295,40 @@ final class SessionLocalResultPayload {
           page.identity());
     }
   }
+
+  /**
+   * 将出站采集坐标与本地引用明确分开；不提供未捕获的正文。
+   *
+   * @param apiUrl 所属调用载荷的本地阅读入口
+   * @param requestPayloadId 所属调用载荷身份
+   * @param callIndex 目标调用的本地序号
+   * @param scope 目标 Request 的完整作用域
+   * @param part 已确认的出站部件位置
+   * @param captureEvent 出站采集事件序号
+   */
+  record OutboundTarget(
+      String apiUrl,
+      String requestPayloadId,
+      int callIndex,
+      String scope,
+      int part,
+      int captureEvent) {}
+
+  /**
+   * 保留既有关系页形状，并附独立出站资格。
+   *
+   * @param payload 只读关系页时为空的正文槽
+   * @param localResults 只读关系页时为空的结果列表槽
+   * @param relations 已核实的本地包含关系页
+   * @param outboundState 独立出站资格状态
+   * @param outbound 已核实的出站位置
+   */
+  record ResultRelationsResponse(
+      ApiResponses.PayloadResponse payload,
+      ApiResponses.LocalResultPage localResults,
+      ApiResponses.LocalRelationsPage relations,
+      String outboundState,
+      List<OutboundTarget> outbound) {}
 
   private static void notFound(Context ctx) {
     ApiSessionDetails.sendError(

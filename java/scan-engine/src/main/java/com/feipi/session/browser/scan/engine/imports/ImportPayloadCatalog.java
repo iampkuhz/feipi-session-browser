@@ -8,6 +8,7 @@ import com.feipi.session.browser.domain.normalized.ByteRange;
 import com.feipi.session.browser.domain.normalized.NormalizedConstants;
 import com.feipi.session.browser.domain.normalized.SourceUnitCatalogEntry;
 import com.feipi.session.browser.domain.normalized.SourceUnitDirection;
+import com.feipi.session.browser.domain.source.SourceReadingEvidence;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -89,10 +90,7 @@ final class ImportPayloadCatalog {
     recorded.forEach(
         (tool, raw) -> {
           var results = anchored.get(tool);
-          if (tool.isEmpty()
-              || raw.size() < 2
-              || results == null
-              || !sameResultSequence(raw, results)) return;
+          if (tool.isEmpty() || results == null || !sameResultSequence(raw, results)) return;
           raw.forEach(entry -> catalog.remove(entry.unitKey()));
           results.forEach(entry -> catalog.put(entry.unitKey(), entry));
         });
@@ -105,10 +103,17 @@ final class ImportPayloadCatalog {
     for (int i = 0; i < raw.size(); i++) {
       var original = raw.get(i);
       var result = anchored.get(i);
-      if (original.eventOrder() != result.eventOrder() || !original.text().equals(result.text()))
-        return false;
+      if (original.eventOrder() != result.eventOrder()
+          || rawResultPart(original.canonicalSourceLocator()) != result.partIndex()
+          || !original.text().equals(result.text())) return false;
     }
     return true;
+  }
+
+  private static int rawResultPart(String locator) {
+    var part = java.util.regex.Pattern.compile("/(?:content|parts)/(\\d+)$").matcher(locator);
+    if (part.find()) return Integer.parseInt(part.group(1));
+    return locator.endsWith("/result") || locator.endsWith("/result/payload") ? 0 : -1;
   }
 
   /** Codex 原事件仍可读；只有适配器签发的同源结果才进入工具结果目录。 */
@@ -121,6 +126,22 @@ final class ImportPayloadCatalog {
       if (entry.unitKey().startsWith("tool-result:") && logicalPath.equals(entry.originPath())) {
         put(catalog, entry);
       }
+    }
+  }
+
+  /** 只保留共享归一化为本次导入签发的同流计时及采集锚。 */
+  static void addExecutionEvidence(
+      Map<String, SourceUnitCatalogEntry> catalog,
+      Map<String, SourceUnitCatalogEntry> normalized,
+      String logicalPath)
+      throws IOException {
+    for (var entry : normalized.values()) {
+      if (logicalPath.equals(entry.originPath())
+          && List.of(
+                  "execution_task_time",
+                  SourceReadingEvidence.ANALYSIS_RESOURCE_INTERVAL,
+                  SourceReadingEvidence.ANALYSIS_OUTBOUND_PART)
+              .contains(entry.candidate())) put(catalog, entry);
     }
   }
 

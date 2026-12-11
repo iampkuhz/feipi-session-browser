@@ -10,6 +10,7 @@ import com.feipi.session.browser.source.common.ToolFailureClassifier;
 import com.feipi.session.browser.source.spi.Candidate;
 import com.feipi.session.browser.source.spi.SourceAdapter;
 import com.feipi.session.browser.source.spi.SourceDiagnostic;
+import com.feipi.session.browser.source.spi.SourceId;
 import com.feipi.session.browser.source.spi.SourceResult;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -136,7 +137,8 @@ public final class JsonCandidateParser {
         if (JsonRecordTypes.ignoredMetadata(eventType)) continue;
         diagnosticCollector.collect(event, eventIndex, eventType, locator, diagnostics);
         List<SourceRecord> eventRecords =
-            JsonSourceRecordMapper.toSourceRecords(locator, eventIndex, event, eventType);
+            JsonSourceRecordMapper.toSourceRecords(
+                locator, eventIndex, event, eventType, candidate.sourceId() == SourceId.QODER);
         for (SourceRecord record : eventRecords) {
           record = enrichToolResultError(record, toolNamesById);
           records.add(record);

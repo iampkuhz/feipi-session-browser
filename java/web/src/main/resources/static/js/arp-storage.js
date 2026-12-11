@@ -1,4 +1,4 @@
-/* 中文说明：维护当前前端样式或交互约束，原注释作为代码上下文保留：`* * arp-storage.js — localStorage wrapper for Agent Run Profiler. * * Loaded in <head> before other scripts so window.arpStorage is * available to any page that needs it.` */
+/* 中文说明：维护当前前端样式或交互约束，原注释作为代码上下文保留：`* * arp-storage.js — localStorage wrapper for Feipi Session Browser. * * Loaded in <head> before other scripts so window.arpStorage is * available to any page that needs it.` */
 (function() {
     'use strict';
     var STORAGE_PREFIX = 'arp_';

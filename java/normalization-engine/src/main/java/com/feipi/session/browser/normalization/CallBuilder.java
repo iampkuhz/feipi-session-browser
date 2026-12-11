@@ -154,7 +154,7 @@ public final class CallBuilder {
         new NormalizedCallResponse(context.declaredTools().getOrDefault(frame.callId(), List.of())),
         List.of(),
         sourceUnits,
-        TokenAccountant.callEvidence(record),
+        ExecutionTimeSource.callEvidence(record),
         new LinkedHashMap<String, Object>(TokenAccountant.usageProvenance(record.usage())),
         frame.subagentId(),
         frame.parentToolName());

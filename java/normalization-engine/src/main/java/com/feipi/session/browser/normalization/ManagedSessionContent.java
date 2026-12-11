@@ -66,16 +66,7 @@ final class ManagedSessionContent implements NormalizedSessionContent {
         units.add(CallSourceUnitBuilder.toolUnit(record, record.toolCalls().get(ref.toolIndex())));
         continue;
       }
-      Map<String, Object> unit = new LinkedHashMap<>();
-      if (ToolResultContents.isResult(record)) {
-        unit.put("result_source_unit_key", ToolResultContents.sourceUnitKey(record, ref.ordinal()));
-      }
-      unit.put("type", record.eventType());
-      unit.put("role", ref.role());
-      unit.put("text", record.content());
-      if (record.metaContext()) unit.put("isMeta", true);
-      record.toolUseId().ifPresent(id -> unit.put("tool_call_id", id));
-      units.add(Map.copyOf(unit));
+      units.add(CallSourceUnitBuilder.recordUnit(record, ref.role(), ref.ordinal()));
     }
     return new NormalizedCall(
         frame.id,
@@ -170,6 +161,7 @@ final class ManagedSessionContent implements NormalizedSessionContent {
     private int fileIndex;
     private int observedIndex;
     private int resultIndex;
+    private int executionTimeIndex;
     private int independentIndex;
     private final Iterator<Map.Entry<String, SourceUnitCatalogEntry>> catalog =
         plan.catalog.entrySet().iterator();
@@ -187,6 +179,7 @@ final class ManagedSessionContent implements NormalizedSessionContent {
           || fileIndex < plan.sourceFiles.size()
           || observedIndex < plan.observedInputs.size()
           || resultIndex < plan.resultOrdinals.size()
+          || executionTimeIndex < plan.executionTimeOrdinals.size()
           || independentIndex < plan.independentInputs.size()
           || catalog.hasNext();
     }
@@ -260,6 +253,18 @@ final class ManagedSessionContent implements NormalizedSessionContent {
             List.of(),
             List.of(),
             Map.of(value.unitKey(), value),
+            List.of());
+      }
+      if (executionTimeIndex < plan.executionTimeOrdinals.size()) {
+        long ordinal = plan.executionTimeOrdinals.get(executionTimeIndex++);
+        var time = ExecutionTimeSource.entry(read(ordinal), ordinal);
+        return new NormalizedContentUnit(
+            unitIndex++,
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(),
+            Map.of(time.unitKey(), time),
             List.of());
       }
       if (independentIndex < plan.independentInputs.size()) {

@@ -560,6 +560,8 @@
     var agentLabel = row.agent === 'claude_code' ? 'Claude Code' : (row.agent === 'codex' ? 'Codex' : 'Qoder');
     var branch = row.gitBranch || '';
     var rounds = DataTable.sessionRounds(row);
+    var detailUrl = new URL(row.detailUrl, window.location.origin);
+    var analysisUrl = detailUrl.pathname + '/analysis' + detailUrl.search;
     tr.className = 'sessions-row';
     tr.setAttribute('data-action', 'row');
     tr.dataset.sessionKey = row.sessionKey || '';
@@ -581,7 +583,8 @@
       '<td class="col-session"><div class="title-main"><a class="session-link" href="', escapeHtml(row.detailUrl), '" title="', escapeHtml(title), '" data-action="open-session" data-session-link>',
       escapeHtml(title), '</a></div><div class="title-sub mono"><span class="mono" title="', escapeHtml(row.sessionId || ''), '">', escapeHtml((row.sessionId || '').slice(0, 12)), '</span>',
       branch ? '<span class="session-branch" title="' + escapeHtml(branch) + '">· ' + escapeHtml(branch) + '</span>' : '',
-      '</div></td>',
+      '</div><a class="link-muted" href="', escapeHtml(analysisUrl),
+      '" data-action="open-analysis" aria-label="执行分析：', escapeHtml(title), '">执行分析</a></td>',
       '<td class="col-project"><div class="project-cell"><span class="project-name"><a href="', escapeHtml(row.projectUrl || '#'), '" class="link-muted" data-project="', escapeHtml(row.projectKey || ''), '" title="', escapeHtml(row.cwd || ''), '">',
       escapeHtml(projectLabel), '</a></span></div></td>',
       '<td class="col-agent"><span class="badge ', agentClass, ' badge--has-dot" data-tooltip="', escapeHtml(agentLabel), '" role="status"><span class="badge-dot badge-dot--', agentDotClass, '" aria-hidden="true"></span>', agentText, '</span></td>',

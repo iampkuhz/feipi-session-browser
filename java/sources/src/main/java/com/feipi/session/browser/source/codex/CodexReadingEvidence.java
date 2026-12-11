@@ -3,10 +3,16 @@ package com.feipi.session.browser.source.codex;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.feipi.session.browser.domain.source.SourceReadingEvidence;
 import com.feipi.session.browser.domain.source.SourceRecord;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.regex.Pattern;
 
 /** 源事件上有明确角色或字段的阅读证据；不保存压缩的整份 replacement_history。 */
 final class CodexReadingEvidence {
+  private static final int MAX_CATALOG_POSITIONS = 100;
+  private static final Pattern MCP_TOOL_NAME =
+      Pattern.compile("mcp__[A-Za-z0-9_.-]{1,100}__[A-Za-z0-9_.-]{1,120}");
+
   private CodexReadingEvidence() {}
 
   static void collect(JsonNode event, SourceRecord owner, List<SourceReadingEvidence> evidence) {
@@ -49,10 +55,17 @@ final class CodexReadingEvidence {
           usage(last.isObject() ? last : payload.path("last_token_usage"), owner, evidence);
         }
       }
+      case "feipi_resource_interval_v1", "feipi_outbound_part_v1" ->
+          CodexAnalysisCapture.collect(event, evidence);
       case "compacted" -> compaction(payload, evidence);
       case "response_item" -> {
         String type = payload.path("type").asText();
         String role = payload.path("role").asText();
+        if ("function_call_output".equals(type) || "custom_tool_call_output".equals(type)) {
+          var id = payload.path("id");
+          if (id.isTextual() && id.textValue().matches("[A-Za-z0-9_.:+-]{1,256}"))
+            add(evidence, SourceReadingEvidence.ANALYSIS_NATIVE_RESULT, id.textValue());
+        }
         if ("additional_tools".equals(type) && "developer".equals(role)) {
           toolDefinitions(payload.path("tools"), evidence, "additional_tools");
         }
@@ -176,9 +189,27 @@ final class CodexReadingEvidence {
 
   private static void toolDefinitions(
       JsonNode tools, List<SourceReadingEvidence> evidence, String kind) {
-    if ((tools.isArray() || tools.isObject()) && !tools.isEmpty()) {
-      add(evidence, kind, tools.toPrettyString());
+    if (!(tools.isArray() || tools.isObject()) || tools.isEmpty()) return;
+    // 保留原目录前缀；只查证后缀是否确实漏掉广告，不扩充单元或改变已返回的位置。
+    var names = new ArrayList<String>();
+    boolean limited = false;
+    if (tools.isArray()) {
+      int position = 0;
+      for (var tool : tools) {
+        position++;
+        var name = tool.path("name").asText("");
+        if (!MCP_TOOL_NAME.matcher(name).matches()) continue;
+        if (position > MAX_CATALOG_POSITIONS) {
+          limited = true;
+          break;
+        }
+        names.add(name);
+      }
     }
+    String sourceKind = limited ? kind + ":" + SourceReadingEvidence.MCP_CATALOG_LIMITED : kind;
+    add(evidence, sourceKind, tools.toPrettyString());
+    // 这是客户端记录的工具清单，不证明实际执行或服务端的 tools/list。
+    names.forEach(name -> add(evidence, "mcp_tool_catalog", name));
   }
 
   private static void add(List<SourceReadingEvidence> evidence, String kind, String value) {

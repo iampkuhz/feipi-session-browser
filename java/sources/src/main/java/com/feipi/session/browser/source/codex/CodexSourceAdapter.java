@@ -104,7 +104,8 @@ public final class CodexSourceAdapter implements SourceAdapter {
 
   @Override
   public RecordKind classifyRecord(String type, String role, String messageRole) {
-    if ("compacted".equals(type)) return RecordKind.AUXILIARY;
+    if (List.of("compacted", "feipi_resource_interval_v1", "feipi_outbound_part_v1").contains(type))
+      return RecordKind.AUXILIARY;
     return JsonRecordTypes.classify(sourceId(), type, role, messageRole);
   }
 

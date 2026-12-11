@@ -56,8 +56,17 @@ class ManagedNormalizationMemoryTest {
     var expected =
         List.of(
             List.of(
-                Map.of("type", "user", "role", "user", "text", "same body"),
-                Map.of("type", "assistant", "role", "assistant", "text", "same body"),
+                Map.of(
+                    "type", "user", "role", "user", "text", "same body", "source_event_index", 0),
+                Map.of(
+                    "type",
+                    "assistant",
+                    "role",
+                    "assistant",
+                    "text",
+                    "same body",
+                    "source_event_index",
+                    2),
                 Map.of(
                     "type",
                     "tool_use",
@@ -70,14 +79,56 @@ class ManagedNormalizationMemoryTest {
                     "name",
                     "synthetic-tool",
                     "input",
-                    "{}"),
-                Map.of("type", "response_item", "role", "assistant", "text", "late response")),
+                    "{}",
+                    "source_event_index",
+                    5),
+                Map.of(
+                    "type",
+                    "response_item",
+                    "role",
+                    "assistant",
+                    "text",
+                    "late response",
+                    "source_event_index",
+                    4)),
             List.of(
-                Map.of("type", "user", "role", "user", "text", "child question"),
-                Map.of("type", "assistant", "role", "assistant", "text", "child answer")),
+                Map.of(
+                    "type",
+                    "user",
+                    "role",
+                    "user",
+                    "text",
+                    "child question",
+                    "source_event_index",
+                    1),
+                Map.of(
+                    "type",
+                    "assistant",
+                    "role",
+                    "assistant",
+                    "text",
+                    "child answer",
+                    "source_event_index",
+                    3)),
             List.of(
-                Map.of("type", "user", "role", "user", "text", "next question"),
-                Map.of("type", "assistant", "role", "assistant", "text", "final answer")));
+                Map.of(
+                    "type",
+                    "user",
+                    "role",
+                    "user",
+                    "text",
+                    "next question",
+                    "source_event_index",
+                    7),
+                Map.of(
+                    "type",
+                    "assistant",
+                    "role",
+                    "assistant",
+                    "text",
+                    "final answer",
+                    "source_event_index",
+                    8)));
     // 完整比较小输入的 canonical 内容，避免重复正文被去重或 EOF 回填丢失。
     for (int pass = 0; pass < 2; pass++) {
       assertThat(CallSourceUnitBuilder.build(input, SourceRecord::locator)).isEqualTo(expected);

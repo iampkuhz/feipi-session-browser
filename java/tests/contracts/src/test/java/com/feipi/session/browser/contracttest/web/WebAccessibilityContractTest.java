@@ -139,7 +139,7 @@ class WebAccessibilityContractTest {
           (testApp, client) -> {
             var response = client.get("/dashboard");
             String body = response.body().string();
-            assertThat(body).contains("Agent Run Profiler");
+            assertThat(body).contains("Feipi Session Browser");
           });
     }
   }

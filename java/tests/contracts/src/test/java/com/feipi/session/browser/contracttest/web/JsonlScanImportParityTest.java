@@ -2,6 +2,7 @@ package com.feipi.session.browser.contracttest.web;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.feipi.session.browser.application.imports.ImportedSessionUseCase;
 import com.feipi.session.browser.application.sessiondetail.SessionContentReader;
@@ -22,6 +23,11 @@ import com.feipi.session.browser.testsupport.sqlite.SqliteTestHelper;
 import com.feipi.session.browser.web.WebCompositionRoot;
 import com.feipi.session.browser.web.WebConfig;
 import io.javalin.testtools.JavalinTest;
+import java.net.ProxySelector;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.DriverManager;
@@ -98,6 +104,25 @@ class JsonlScanImportParityTest {
     } else if (!agent.equals("codex")) {
       transcript =
           "{\"type\":\"runtime-config\",\"content\":\"synthetic ignored config\"}\n" + transcript;
+    }
+    if ("claude_code".equals(scenario)) {
+      transcript =
+          transcript
+              .replace(
+                  "\"file_path\":\"synthetic.txt\"}}",
+                  """
+                  "file_path":"/synthetic/fixtures/observed/SKILL.md"}},\
+                  {"type":"tool_use","id":"markdown","name":"Read","input":{"file_path":"/synthetic/fixtures/shared.md"}},\
+                  {"type":"tool_use","id":"failed","name":"Read","input":{"file_path":"/synthetic/fixtures/failed/SKILL.md"}},\
+                  {"type":"tool_use","id":"missing","name":"Read","input":{"file_path":"/synthetic/fixtures/missing/SKILL.md"}}\
+                  """)
+              .replace(
+                  "\"content\":\"Synthetic tool output\"}",
+                  """
+                  "content":"Synthetic tool output"},\
+                  {"type":"tool_result","tool_use_id":"markdown","content":"Synthetic Markdown"},\
+                  {"type":"tool_result","tool_use_id":"failed","is_error":true,"content":"Synthetic failure"}\
+                  """);
     }
     Files.writeString(sourceFile, transcript);
     if (usageRevision) {
@@ -319,6 +344,20 @@ class JsonlScanImportParityTest {
                   List.of(
                       "/api/sessions/" + agent + "/" + SESSION,
                       "/api/imports/" + imported.metadata().importId())) {
+                if (List.of("claude_code", "codex", "qoder").contains(scenario)) {
+                  assertEvidenceSearch(app.port(), base);
+                  var ledgerResponse = client.get(base + "/evidence/ledger?fromCall=1&toCall=2");
+                  assertThat(ledgerResponse.code()).isEqualTo(200);
+                  var ledger = JSON.readTree(ledgerResponse.body().string());
+                  assertThat(ledger.path("records")).hasSize(1);
+                  if ("claude_code".equals(scenario)) {
+                    assertSkillReadEvidence(client, ledger);
+                  }
+                  if (!"codex".equals(agent)) {
+                    assertThat(ledger.path("confirmedResponses").isNull()).isTrue();
+                    assertThat(ledger.path("logicalRecords").asInt()).isEqualTo(1);
+                  }
+                }
                 var response = client.get(base + "/rounds");
                 assertThat(response.code()).isEqualTo(200);
                 var round = JSON.readTree(response.body().string()).at("/rounds/0");
@@ -395,6 +434,69 @@ class JsonlScanImportParityTest {
                 }
               }
             });
+      }
+    }
+  }
+
+  private static void assertSkillReadEvidence(
+      io.javalin.testtools.HttpClient client, JsonNode ledger) throws Exception {
+    var links = ledger.path("sourceLinks");
+    assertThat(links).hasSize(4);
+    for (var link : links) {
+      var response = client.get(link.path("sourcePath").asText());
+      assertThat(response.code()).isEqualTo(200);
+      var detail = JSON.readTree(response.body().string());
+      assertThat(detail.toString()).doesNotContain("/synthetic/fixtures/");
+      String tool = detail.at("/source/toolId").asText();
+      var observed = detail.path("toolObservation");
+      if ("tool1".equals(tool)) {
+        assertThat(observed.path("skillObservation").asText()).isEqualTo("read_result_observed");
+        assertThat(observed.path("skillKey").asText()).matches("[a-f0-9]{64}");
+        var result = client.get(observed.at("/occurrences/0").asText());
+        assertThat(result.code()).isEqualTo(200);
+      } else {
+        assertThat(observed.path("skillObservation").isNull()).isTrue();
+        assertThat(observed.path("skillKey").isNull()).isTrue();
+      }
+      var markdown = observed.path("markdownObservation");
+      if (List.of("markdown", "tool1").contains(tool)) {
+        assertThat(markdown.asText()).isEqualTo("read_result_observed");
+      } else {
+        assertThat(markdown.isNull()).isTrue();
+      }
+    }
+  }
+
+  private static void assertEvidenceSearch(int port, String base) throws Exception {
+    try (var http = HttpClient.newBuilder().proxy(ProxySelector.of(null)).build()) {
+      for (String field : List.of("REQUEST", "RESPONSE")) {
+        String word =
+            "REQUEST".equals(field) ? "Synthetic scan content" : "Synthetic scan assistant";
+        var payload =
+            JSON.createObjectNode()
+                .put("needle", word)
+                .put("fromCall", 1)
+                .put("toCall", 2)
+                .put("limit", 20);
+        payload.putArray("fields").add(field);
+        var request =
+            HttpRequest.newBuilder(
+                    URI.create("http://127.0.0.1:" + port + base + "/evidence/search"))
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(payload.toString()))
+                .build();
+        var response = http.send(request, HttpResponse.BodyHandlers.ofString());
+        assertThat(response.statusCode()).as("%s", response.body()).isEqualTo(200);
+        assertThat(response.headers().firstValue("Cache-Control")).contains("no-store");
+        assertThat(response.body()).doesNotContain(word);
+        var page = JSON.readTree(response.body());
+        assertThat(page.path("scope").asText()).isEqualTo(base);
+        assertThat(page.path("matched").asInt()).isEqualTo(1);
+        var anchor = page.at("/hits/0/anchor");
+        assertThat(anchor.path("field").asText()).isEqualTo(field);
+        assertThat(anchor.path("sourceRecord").isIntegralNumber()).isTrue();
+        assertThat(anchor.path("callIndex").asInt()).isEqualTo(1);
+        assertThat(anchor.path("callId").asText()).isNotBlank();
       }
     }
   }
