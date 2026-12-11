@@ -85,6 +85,8 @@ def _framework_test_paths(repo_root: Path, changed_files: tuple[str, ...]) -> tu
             suites.add(f'scripts/tests/{parts[2]}')
         elif parts[:3] == ('scripts', 'gates', 'presentation') and path.endswith('.py'):
             suites.update(('scripts/tests/gates', 'root'))
+        elif path == 'scripts/gates/evidence/receipt_reader.py':
+            suites.update(('scripts/tests/checks', 'scripts/tests/gates', 'root'))
         elif (
             parts[:3] == ('scripts', 'gates', 'checks')
             and len(parts) >= 5
