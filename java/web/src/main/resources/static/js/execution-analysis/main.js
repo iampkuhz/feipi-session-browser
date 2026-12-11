@@ -10,14 +10,11 @@ const root = $('[data-execution-workspace]');
 const base = root.dataset.api;
 const api = bindApi(base, document.body.dataset.indexGeneration);
 const detailLink = $('[data-analysis-detail]');
-const listLink = $('[data-analysis-list]');
 const analysis = new URL(location.href);
 const previous = new URL(detailLink.href);
 const oldKeys = ['back', 'call', 'execution', 'round', 'subagent', 'subagentround', 'subagent_round'];
 for (const key of oldKeys) if (analysis.searchParams.has(key)) previous.searchParams.set(key, analysis.searchParams.get(key));
 detailLink.href = previous.href;
-const back = analysis.searchParams.get('back');
-if (back?.startsWith('/sessions?')) listLink.href = back;
 
 const status = $('[data-analysis-status]');
 const refresh = $('[data-refresh]');

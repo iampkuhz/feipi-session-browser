@@ -17,7 +17,7 @@
   <div data-analysis>
     <header class="ea-heading">
       <div><p>会话 / 执行证据</p><h1>执行分析</h1><p data-topic>正在读取会话主题…</p></div>
-      <a class="btn" href="/{% if active_page == 'imports' %}imports{% else %}sessions{% endif %}" data-analysis-list>返回 {% if active_page == 'imports' %}导入分析{% else %}Sessions{% endif %}</a>
+      <a class="btn" href="{{ list_path }}" data-analysis-list>返回 {% if active_page == 'imports' %}导入分析{% else %}Sessions{% endif %}</a>
     </header>
     <p data-analysis-status role="status"></p>
     <button class="btn" type="button" data-refresh hidden>重新定位当前会话</button>

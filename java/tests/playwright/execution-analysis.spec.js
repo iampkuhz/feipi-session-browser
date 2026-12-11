@@ -74,6 +74,7 @@ test('search keeps equal results separate and browser back restores the filtered
     await page.goto(detail + '?round=1&subagent=synthetic-alias&subagent_round=2');
     await page.getByRole('link', { name: '执行分析', exact: true }).click();
     await expect(page.getByRole('heading', { name: '执行分析', exact: true })).toBeVisible();
+    await expect(page.getByRole('link', { name: '返回 导入分析' })).toHaveAttribute('href', '/imports');
     await expect(page.getByRole('link', { name: 'Session Detail' })).toHaveAttribute('href',
       new URL(detail + '?round=1&subagent=synthetic-alias&subagent_round=2', baseURL).href);
     await time(page, 0, 1000);
@@ -184,9 +185,11 @@ test('long bounded timeline and ledger preserve versioned original positions; tr
   });
 });
 
+const sessionsFilter = '/sessions?agent=claude_code&q=hifi-viz-session-001';
+const analysisPath = '/sessions/claude_code/hifi-viz-session-001/analysis';
+
 test('Sessions opens the independent view without discarding the legacy link or list filters', async ({ page }) => {
-  const filter = '/sessions?agent=claude_code&q=hifi-viz-session-001';
-  await page.goto(filter);
+  await page.goto(sessionsFilter);
   const row = page.getByRole('row').filter({ hasText: 'hifi-viz-ses' });
   await expect(row.locator('[data-session-link]')).toHaveAttribute('href', /\/sessions\/claude_code\/hifi-viz-session-001\?/);
   await row.getByRole('link', { name: /^执行分析：/ }).click();
@@ -195,6 +198,40 @@ test('Sessions opens the independent view without discarding the legacy link or 
   await page.getByRole('link', { name: '返回 Sessions' }).click();
   expect(new URL(page.url()).searchParams.get('q')).toBe('hifi-viz-session-001');
   expect(new URL(page.url()).searchParams.get('agent')).toBe('claude_code');
+});
+
+test('analysis returns to the filtered Sessions list before its script runs', async ({ page }) => {
+  const script = '**/static/js/execution-analysis/main.js';
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  await page.route(script, async route => {
+    await held;
+    await route.abort().catch(() => {}); // 点击离开后，浏览器可能已取消该请求。
+  });
+  try {
+    await Promise.all([
+      page.waitForRequest(script),
+      page.goto(analysisPath + '?back=' + encodeURIComponent(sessionsFilter), { waitUntil: 'commit' }),
+    ]);
+    const back = page.getByRole('link', { name: '返回 Sessions' });
+    await expect(back).toBeVisible();
+    expect(await back.getAttribute('href')).toBe(sessionsFilter);
+    await back.click();
+    await expect(page).toHaveURL(url => url.pathname + url.search === sessionsFilter);
+  } finally {
+    release();
+  }
+});
+
+test('analysis falls back to Sessions when the return target is missing or invalid', async ({ page }) => {
+  const back = page.getByRole('link', { name: '返回 Sessions' });
+  for (const target of [null, 'https://example.invalid/sessions', '//example.invalid/sessions',
+    '/sessions/other?q=synthetic', '/sessions?q=synthetic#fragment', '/sessions?q=%ZZ']) {
+    await page.goto(analysisPath + (target === null ? '' : '?back=' + encodeURIComponent(target)));
+    await expect(back, 'return target: ' + target).toHaveAttribute('href', '/sessions');
+  }
+  await back.click();
+  await expect(page).toHaveURL(url => url.pathname === '/sessions' && !url.search && !url.hash);
 });
 
 test('two Agent lanes use equal scales and compare only API-verified intervals', async ({ page, request, baseURL }, info) => {

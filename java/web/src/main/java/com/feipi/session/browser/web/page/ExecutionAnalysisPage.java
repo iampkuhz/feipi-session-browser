@@ -42,7 +42,9 @@ public final class ExecutionAnalysisPage {
 
   private void render(Context ctx, String detailPath, boolean imported) {
     var model = new HashMap<String, Object>();
+    String listPath = imported ? "/imports" : QueryParams.sessionsReturnUrl(ctx.queryParam("back"));
     model.put("active_page", imported ? "imports" : "sessions");
+    model.put("list_path", listPath.isEmpty() ? "/sessions" : listPath);
     model.put("detail_path", detailPath);
     model.put("api_base", "/api" + detailPath);
     model.put(

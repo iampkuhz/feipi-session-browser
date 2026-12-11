@@ -11,6 +11,7 @@ import com.feipi.session.browser.query.api.SessionListFilter;
 import com.feipi.session.browser.query.api.Sort;
 import com.feipi.session.browser.query.api.TitleFilter;
 import io.javalin.http.BadRequestResponse;
+import java.net.URI;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
@@ -100,6 +101,24 @@ public final class QueryParams {
                             .replace("+", "%20"))
             .collect(Collectors.joining("&"));
     return query.isEmpty() ? "/sessions" : "/sessions?" + query;
+  }
+
+  /** 仅接受列表本身及其查询参数，无有效回跳时返回空串。 */
+  static String sessionsReturnUrl(String value) {
+    if (value == null) return "";
+    URI target;
+    try {
+      target = URI.create(value);
+    } catch (IllegalArgumentException ignored) {
+      return "";
+    }
+    return value.startsWith("/sessions")
+            && target.getScheme() == null
+            && target.getRawAuthority() == null
+            && "/sessions".equals(target.getRawPath())
+            && target.getRawFragment() == null
+        ? value
+        : "";
   }
 
   /**
