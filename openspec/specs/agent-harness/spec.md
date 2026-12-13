@@ -32,8 +32,18 @@ Stop、SessionEnd、post-tool 或其他自动事件 SHALL NOT stage、commit、m
 
 - **Given** 当前分支包含已验证或待验证修改
 - **When** Agent 停止或 Session 结束
-- **Then** 修改 SHALL 保留在当前分支
-- **And** commit、integration 与发布 SHALL 只在明确任务或用户授权下执行
+- **Then** 自动事件 SHALL 保留工作区和 Git 状态
+
+### Requirement: 已授权实施后的默认 Git 交付
+
+已授权实施的仓库改动 SHALL 由交付责任方在验证通过后精确提交、推送到目标远端并推进目标主干。交付 SHALL 按[开发文档](../../../docs/development/README.md#git-交付)执行，默认目标为 `origin/main`；明确指定的停点和各角色写入边界 SHALL 生效。
+
+#### Scenario: 提交并推进目标主干
+
+- **Given** 已授权的改动通过适用验证，且任务未指定更早的交付停点
+- **When** 交付责任方提交并推送候选
+- **Then** 交付责任方 SHALL 核对远端候选，推进项目适用的 PR、CI、审查和独立复验，通过后合入并回读目标主干
+- **And** 正式发行 SHALL 沿用明确授权和现有发布审批
 
 ### Requirement: 显式且按范围的质量验证
 
