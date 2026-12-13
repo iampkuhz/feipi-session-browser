@@ -42,8 +42,14 @@ Stop、SessionEnd、post-tool 或其他自动事件 SHALL NOT stage、commit、m
 
 - **Given** 已授权的改动通过适用验证，且任务未指定更早的交付停点
 - **When** 交付责任方提交并推送候选
-- **Then** 交付责任方 SHALL 核对远端候选，推进项目适用的 PR、CI、审查和独立复验，通过后合入并回读目标主干
+- **Then** 交付责任方 SHALL 核对适用 PR 的 base、head、试合并树及复验证据，通过 CI 和适用审查后按仓库规约合入并回读目标主干
 - **And** 正式发行 SHALL 沿用明确授权和现有发布审批
+
+#### Scenario: 本地交付停点
+
+- **Given** 工单明确只要求本地运行、提交或合并
+- **When** 到达该停点
+- **Then** 交付责任方 SHALL 记录本地目标和验收证据，并按整单验收条件交接，无需创建远端 PR
 
 ### Requirement: 显式且按范围的质量验证
 
