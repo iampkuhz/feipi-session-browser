@@ -29,7 +29,7 @@ Sessions 逐调用调查要求第 9 版索引。若源码开发实例仍指向�
 
 `java/gradle/VERSION` 是版本唯一真源。Quality 在同一个 macOS arm64 job 中选择并运行一档 Gate：一般文档和脚本变更走 incremental；Java、发布链变更及手动和 tag 运行走 full。Release 复用 Quality 的 full 路径：根 `check` 通过后只构建 `runtimeDistTar`，再解包启动并封存唯一候选。Java Quality 仅用于人工请求的专项报告。
 
-正式发布先把包含 `VERSION` 的发行提交合入远端 `main`，再从该提交创建并推送 `v<VERSION>` tag。不从未合入的分支发布。
+发行候选的代码按[Git 交付](../development/README.md#git-交付)推进。正式发布须明确授权，先把包含 `VERSION` 的发行提交合入远端 `main`，再从该提交创建并推送 `v<VERSION>` tag。
 Release 在构建前和人工审批后各从远端读取 `main`，确认 tag 的精确提交仍在 `main` 历史中。独立分支仍可手动运行 `publish=false` 验证候选，不创建 tag、draft 或 public Release。
 
 Quality 在封存候选的同一个 job 登记 artifact ID 与 SHA/run/attempt，不另排候选登记 runner。Release 审批页按[发布审阅规格](../../openspec/specs/github-release-pipeline/spec.md#requirement-精简发布审阅与统一-ci-运行时)显示候选身份、验收与审批状态，不展示 Gradle 调用表。发布构建成功时只上传候选；失败时保留已有 Gate 回执及可用的合成浏览器诊断。独立 Quality 仍保留 Gradle 摘要和 Gate 回执。三个工作流的 JavaScript Actions 统一使用声明 Node.js 24 的固定提交；Playwright 也显式使用 arm64 Node.js 24，不依赖 runner 默认版本。
@@ -53,4 +53,4 @@ Quality 在封存候选的同一个 job 登记 artifact ID 与 SHA/run/attempt�
 
 - `python3 scripts/release/release_pipeline_helpers.py prepare --dist-dir <Gradle 输出> --output-dir <新目录> <identity>`：仅在原生 macOS arm64 运行，失败不留下可消费候选。
 - `python3 scripts/release/release_pipeline_helpers.py verify-candidate --candidate-dir <目录> <identity>`：复核四文件、身份、字节、安全结构及实际启动凭据。
-- `scripts/release/create-release-candidate.sh verify`：只检查本地 VERSION、工作区和 tag，不构建；发布 Gate 在 GitHub 执行。只有明确授权才可创建 annotated tag、提交、推送或发布。
+- `scripts/release/create-release-candidate.sh verify`：只检查本地 VERSION、工作区和 tag，不构建；发布 Gate 在 GitHub 执行。创建或推送正式 annotated tag 与公开发布均遵循上文的发行授权和审批。
