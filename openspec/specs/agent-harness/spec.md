@@ -51,6 +51,20 @@ Stop、SessionEnd、post-tool 或其他自动事件 SHALL NOT stage、commit、m
 - **When** 到达该停点
 - **Then** 交付责任方 SHALL 记录本地目标和验收证据，并按整单验收条件交接，无需创建远端 PR
 
+#### Scenario: Multica 版本分支在合入后继续开发
+
+- **Given** 同版工单按[版本协作规约](../../../docs/development/multica.md)串行复用同一开发分支
+- **When** 旧 PR 已合入，但分支有后续提交或仍有其他 PR 使用
+- **Then** 协调席 SHALL 保留分支，在原回执记录原因、负责人和复查条件
+- **And** 仅已授权回收、已交付、可恢复原始 head 且闲置的临时引用才可逐项回收
+
+#### Scenario: Multica 一次唤醒后仍未交接
+
+- **Given** 唤醒已触发，执行位冲突使原卡仍待独立验收
+- **When** 协调席结束本轮 Run
+- **Then** 协调席 SHALL 留下有期限的复查入口和明确的接手席
+- **And** 恢复时 SHALL 复用已有接续，仅在条件齐备且无人接手、没有有效接续时换列一次
+
 ### Requirement: 显式且按范围的质量验证
 
 仓库 SHALL 通过 `python3 scripts/gates/cli.py` 提供统一 Gate 入口。普通局部变更 SHALL 用最邻近的原生检查获得反馈，不强制 OpenSpec、委派或先跑整套 Gate。内部命名和非 Java 维护文字的语言偏好由评审处理，不作为启发式门禁；版本契约及现有 Java、隐私、安全和测试规则 SHALL 保留。
