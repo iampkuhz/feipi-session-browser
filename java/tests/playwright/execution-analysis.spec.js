@@ -127,7 +127,7 @@ test('search keeps equal results separate and browser back restores the filtered
   });
 });
 
-test('long bounded timeline and ledger preserve versioned original positions; truncation differs from a complete empty window', async ({ page, request, baseURL }, info) => {
+function longWindowRecords() {
   const records = Array.from({ length: 103 }, (_, n) => task('task-' + n, n * 10, n * 10 + 8));
   const groups = [100, 100, 100, 100, 100, 12, 1, 101];
   for (const [group, count] of groups.entries()) {
@@ -139,7 +139,75 @@ test('long bounded timeline and ledger preserve versioned original positions; tr
   records.push(catalog('mcp-exact', 100, () => true), usage(10));
   records.push(catalog('mcp-truncated', 101, () => true), usage(11));
   for (let i = 12; i < 125; i++) records.push(usage(i));
-  await withImport(request, baseURL, records, async detail => {
+  return records;
+}
+
+for (const timing of ['before editing', 'between editing and applying', 'after applying']) {
+  test(`call window preserves the draft when metadata arrives ${timing}`, async ({ page, request, baseURL }) => {
+    await withImport(request, baseURL, longWindowRecords(), async detail => {
+      const meta = '**/meta';
+      const ledgerResponse = '**/evidence/ledger?**';
+      const { promise: held, resolve: release } = Promise.withResolvers();
+      await page.route(meta, async route => {
+        await held;
+        await route.continue();
+      });
+      const requests = [];
+      page.on('request', request => {
+        const url = new URL(request.url());
+        if (url.pathname.endsWith('/evidence/ledger')) {
+          requests.push([Number(url.searchParams.get('fromCall')), Number(url.searchParams.get('toCall'))]);
+        }
+      });
+      const first = page.getByLabel('起始调用');
+      const last = page.getByLabel('结束调用（不含）');
+      const summary = page.locator('[data-ledger-summary]');
+
+      async function finishMetadata(defaultWindow) {
+        // 参与者请求在初始化决定是否加载默认调用窗之后发出。
+        const participants = page.waitForRequest('**/collaboration?view=participants&**');
+        release();
+        await participants;
+        if (defaultWindow) {
+          await expect(summary).toContainText('当前窗来源导航已截断');
+          await expect(summary).toContainText('可回读来源 512');
+        }
+      }
+
+      try {
+        await Promise.all([page.waitForRequest(meta), page.goto(detail + '/analysis')]);
+        if (timing === 'before editing') {
+          await finishMetadata(true);
+          await expect(first).toHaveValue('1');
+          await expect(last).toHaveValue('101');
+        }
+        await last.fill('2');
+        if (timing === 'between editing and applying') await finishMetadata(true);
+        const endBeforeClick = await last.inputValue();
+        const response = page.waitForResponse(ledgerResponse);
+        await page.getByRole('button', { name: '应用调用窗' }).click();
+        const body = await (await response).json();
+        if (timing === 'after applying') await finishMetadata(false);
+
+        expect({ endBeforeClick, requests, links: body.sourceLinks.length, limited: body.sourceLinksLimited })
+          .toEqual({
+            endBeforeClick: '2',
+            requests: timing === 'after applying' ? [[1, 2]] : [[1, 101], [1, 2]],
+            links: 100,
+            limited: false,
+          });
+        await expect(last).toHaveValue('2');
+        await expect(summary).toContainText('当前窗未报告来源导航裁剪');
+        await expect(summary).toContainText('可回读来源 100');
+      } finally {
+        release();
+      }
+    });
+  });
+}
+
+test('long bounded timeline and ledger preserve versioned original positions; truncation differs from a complete empty window', async ({ page, request, baseURL }, info) => {
+  await withImport(request, baseURL, longWindowRecords(), async detail => {
     await page.goto(detail + '/analysis');
     await time(page, 0, 1200);
     await expect(page.getByText('有效区间 103', { exact: true })).toBeVisible();

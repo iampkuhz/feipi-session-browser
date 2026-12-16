@@ -104,10 +104,11 @@ final class ImportInputValidator {
         new InputStreamReader(Files.newInputStream(file), decoder), LINE_BUFFER_CHARS);
   }
 
-  /** 只在确有兼容元数据时生成分析副本，不让元数据字段进入解析器或原始事件目录。 */
+  /** 将过滤副本单独存放，让解析器只看到这一份分析文件，不读取原上传或已过滤元数据。 */
   private static Path filterMetadata(Path file, ImportLimits limits, Set<Integer> ignoredLines)
       throws IOException {
-    Path filtered = file.resolveSibling("analysis.jsonl");
+    Path filtered =
+        Files.createDirectory(file.resolveSibling("analysis")).resolve("analysis.jsonl");
     try (var reader = openReader(file);
         var writer = Files.newBufferedWriter(filtered, StandardCharsets.UTF_8)) {
       char[] buffer = new char[LINE_BUFFER_CHARS];

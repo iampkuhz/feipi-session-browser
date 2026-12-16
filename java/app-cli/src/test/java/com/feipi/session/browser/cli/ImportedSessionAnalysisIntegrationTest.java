@@ -175,6 +175,77 @@ class ImportedSessionAnalysisIntegrationTest {
   }
 
   @Test
+  void codexWorldStateDoesNotChangeUsageOrReachRawEventCatalog() throws Exception {
+    String worldState =
+        """
+        {"type":"world_state","session_id":"shared-session","payload":{"usage":{"output_tokens":999},"content":"Synthetic world state"}}
+        """;
+    String transcript = codexTranscript();
+    try (var service = service()) {
+      var baseline = service.create(input(transcript), "base.jsonl", NormalizedAgent.CODEX);
+      var imported =
+          service.create(
+              input(worldState + transcript), "world-state.jsonl", NormalizedAgent.CODEX);
+      assertThat(imported.sessionRow().totalTokens())
+          .isEqualTo(baseline.sessionRow().totalTokens());
+      assertThat(imported.artifact().calls())
+          .singleElement()
+          .satisfies(
+              call -> {
+                var expected = baseline.artifact().calls().getFirst();
+                assertThat(call.callId()).isEqualTo(expected.callId());
+                assertThat(call.usage()).isEqualTo(expected.usage());
+              });
+      assertThat(
+              imported.artifact().sourceUnitCatalog().values().stream()
+                  .filter(unit -> "import_raw_event".equals(unit.unitType()))
+                  .map(unit -> unit.payload())
+                  .toList())
+          .containsExactlyInAnyOrderElementsOf(transcript.lines().toList());
+    }
+  }
+
+  @Test
+  void codexWorldStateDoesNotRelaxImportValidation() throws Exception {
+    String worldState =
+        """
+        {"type":"world_state","session_id":"other","payload":{}}
+        """;
+    try (var service = service()) {
+      assertThatThrownBy(
+              () ->
+                  service.create(
+                      input(worldState + codexTranscript()), "mixed.jsonl", NormalizedAgent.CODEX))
+          .isInstanceOfSatisfying(
+              SessionImportException.class,
+              error -> assertThat(error.code()).isEqualTo("multiple_sessions"));
+      assertThatThrownBy(
+              () -> service.create(input(worldState), "state-only.jsonl", NormalizedAgent.CODEX))
+          .isInstanceOfSatisfying(
+              SessionImportException.class,
+              error -> assertThat(error.code()).isEqualTo("unsupported_format"));
+      for (var source : List.of(NormalizedAgent.CLAUDE_CODE, NormalizedAgent.QODER)) {
+        assertThatThrownBy(
+                () ->
+                    service.create(
+                        input(worldState + messageTranscript()), "wrong-source.jsonl", source))
+            .isInstanceOfSatisfying(
+                SessionImportException.class,
+                error -> assertThat(error.code()).isEqualTo("unsupported_format"));
+      }
+      assertThatThrownBy(
+              () ->
+                  service.create(
+                      input(codexTranscript() + "\n{\"type\":\"synthetic-unknown-state\"}"),
+                      "unknown.jsonl",
+                      NormalizedAgent.CODEX))
+          .isInstanceOfSatisfying(
+              SessionImportException.class,
+              error -> assertThat(error.code()).isEqualTo("unsupported_format"));
+    }
+  }
+
+  @Test
   void longStandaloneImportRetainsAllTranscriptAndToolEntriesUnderSeparateLimits()
       throws Exception {
     String filler = "{\"type\":\"progress\"}\n";

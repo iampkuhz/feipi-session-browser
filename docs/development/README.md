@@ -99,6 +99,12 @@ node java/tests/playwright/audit-session-static.cjs "$tools"
 
 Git、模拟 Node 子进程和浏览器同时变慢时，按 [Gate 执行环境诊断](../gates/gate-control-plane.md#执行环境诊断)核对共因。单项断言失败沿[修复闭环](#失败后的修复反馈)定位。
 
+## Git 交付
+
+- 先确定本轮交付目标和停点。明确只做本地运行、提交或合并时，记录实际 checkout、分支或产物及适用验证，在约定停点验收。跨 Run 须交接可取回的候选。默认远端主干为 `origin/main`，已授权改动通过[最终交付验证](#最终交付验证)后由交付责任方精确提交和推送。只读角色遵守原有写入边界。
+- 交付到远端主干时，创建或复用目标正确的 PR。用 PR 的实际 base、head 和试合并树匹配独立复验，取得适用的 Quality 和审查。变更后先复验受影响范围。默认使用 GitHub Merge commit，核对当前已验 head 后合入。回读远端，确认合入提交在目标主干可达且第二父提交是已验 head。
+- 用户指定仅推开发分支或停在 PR 时，按约定留证。门禁阻断时记录候选实际同步位置和缺项。Multica 的版本整合和四席交接按[版本协作](multica.md)。[正式发行](../release/README.md#发行流程)仍须明确授权并通过现有审批。
+
 ## 最终交付验证
 
 按 [AGENTS.md](../../AGENTS.md) 运行交付 Gate，不传 `--base` 或 selector。它覆盖 staged、unstaged、untracked 路径的**当前工作树内容**；不证明与工作树不同的部分暂存版本。

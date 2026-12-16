@@ -47,7 +47,8 @@ public final class JsonRecordTypes {
       return source == SourceId.CODEX ? RecordKind.FOREIGN : RecordKind.TRANSCRIPT;
     if (type.isEmpty() && MESSAGES.contains(role))
       return source == SourceId.QODER ? RecordKind.TRANSCRIPT : RecordKind.FOREIGN;
-    if (source == SourceId.CODEX) return RecordKind.UNKNOWN;
+    if (source == SourceId.CODEX)
+      return "world_state".equals(type) ? RecordKind.IGNORED_METADATA : RecordKind.UNKNOWN;
     if (ignoredMetadata(type)
         || source == SourceId.CLAUDE_CODE && CLAUDE_IMPORT_METADATA.contains(type))
       return RecordKind.IGNORED_METADATA;

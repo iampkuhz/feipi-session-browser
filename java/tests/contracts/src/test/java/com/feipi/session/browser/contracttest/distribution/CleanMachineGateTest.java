@@ -14,6 +14,10 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * 清洁机构建门禁测试。
@@ -149,16 +153,29 @@ class CleanMachineGateTest {
       assertThat(paths.pidFile()).isAbsolute();
     }
 
-    @Test
+    @ParameterizedTest
+    @ValueSource(strings = {"build-home", "gradle-home"})
+    @ResourceLock(Resources.SYSTEM_PROPERTIES)
     @DisplayName("PathResolver 默认路径不依赖项目目录结构")
-    void defaultPathsIndependentOfProjectStructure() {
-      Path dataDir = PathResolver.defaultDataDir();
-      assertThat(dataDir).isNotNull();
-      assertThat(dataDir.toString()).contains("feipi");
-      assertThat(dataDir.toString()).contains("session-browser");
-      // 默认路径不应包含 build、gradle 等项目目录标识
-      assertThat(dataDir.toString()).doesNotContain("build");
-      assertThat(dataDir.toString()).doesNotContain("gradle");
+    void defaultPathsIndependentOfProjectStructure(String homeName) throws IOException {
+      Path home = Files.createDirectory(tempDir.resolve(homeName)).toAbsolutePath().normalize();
+      String version = Files.readString(findProjectRoot().resolve("java/gradle/VERSION")).strip();
+      Path expectedDataDir =
+          home.resolve("Library/Application Support/feipi/session-browser/" + version);
+
+      String previousHome = System.setProperty("user.home", home.toString());
+      Path dataDir;
+      try {
+        dataDir = PathResolver.defaultDataDir();
+      } finally {
+        if (previousHome == null) {
+          System.clearProperty("user.home");
+        } else {
+          System.setProperty("user.home", previousHome);
+        }
+      }
+
+      assertThat(dataDir).isEqualTo(expectedDataDir);
     }
   }
 

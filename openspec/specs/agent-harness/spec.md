@@ -32,8 +32,38 @@ Stop、SessionEnd、post-tool 或其他自动事件 SHALL NOT stage、commit、m
 
 - **Given** 当前分支包含已验证或待验证修改
 - **When** Agent 停止或 Session 结束
-- **Then** 修改 SHALL 保留在当前分支
-- **And** commit、integration 与发布 SHALL 只在明确任务或用户授权下执行
+- **Then** 自动事件 SHALL 保留工作区和 Git 状态
+
+### Requirement: 已授权实施后的默认 Git 交付
+
+已授权实施的仓库改动 SHALL 由交付责任方在验证通过后精确提交、推送到目标远端并推进目标主干。交付 SHALL 按[开发文档](../../../docs/development/README.md#git-交付)执行，默认目标为 `origin/main`；明确指定的停点和各角色写入边界 SHALL 生效。
+
+#### Scenario: 提交并推进目标主干
+
+- **Given** 已授权的改动通过适用验证，且任务未指定更早的交付停点
+- **When** 交付责任方提交并推送候选
+- **Then** 交付责任方 SHALL 核对适用 PR 的 base、head、试合并树及复验证据，通过 CI 和适用审查后按仓库规约合入并回读目标主干
+- **And** 正式发行 SHALL 沿用明确授权和现有发布审批
+
+#### Scenario: 本地交付停点
+
+- **Given** 工单明确只要求本地运行、提交或合并
+- **When** 到达该停点
+- **Then** 交付责任方 SHALL 记录本地目标和验收证据，并按整单验收条件交接，无需创建远端 PR
+
+#### Scenario: Multica 版本分支在合入后继续开发
+
+- **Given** 同版工单按[版本协作规约](../../../docs/development/multica.md)串行复用同一开发分支
+- **When** 旧 PR 已合入，但分支有后续提交或仍有其他 PR 使用
+- **Then** 协调席 SHALL 保留分支，在原回执记录原因、负责人和复查条件
+- **And** 仅已授权回收、已交付、可恢复原始 head 且闲置的临时引用才可逐项回收
+
+#### Scenario: Multica 一次唤醒后仍未交接
+
+- **Given** 唤醒已触发，执行位冲突使原卡仍待独立验收
+- **When** 协调席结束本轮 Run
+- **Then** 协调席 SHALL 留下有期限的复查入口和明确的接手席
+- **And** 恢复时 SHALL 复用已有接续，仅在条件齐备且无人接手、没有有效接续时换列一次
 
 ### Requirement: 显式且按范围的质量验证
 

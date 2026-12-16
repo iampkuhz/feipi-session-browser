@@ -182,6 +182,16 @@ def test_playwright_uses_native_full_discovery(tmp_path: Path, monkeypatch) -> N
             ('scripts/gates/checks/agent/new_check.py',),
             ('checks', 'gates', 'test_added.py'),
         ),
+        (
+            'incremental',
+            ('scripts/gates/evidence/receipt_reader.py',),
+            ('checks', 'gates', 'test_added.py'),
+        ),
+        (
+            'incremental',
+            ('scripts/gates/evidence/receipt_reader.py', 'scripts/gates/evidence/receipt_store.py'),
+            ('.',),
+        ),
         ('full', (), ('.',)),
     ),
 )
