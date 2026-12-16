@@ -40,9 +40,11 @@
 
 ### 关联实际交付的卡
 
-新 PR 标题写主责卡的完整编号。多卡集成时，在原回执逐卡列出交付范围、已验提交、集成 head 和验证依据。核对每项确实进入该候选。仅作背景、等待后续补证或另行发行的卡不据此关联或结卡。
+建卡时由分析席确认主责卡、交付停点与理由，区分合入主干、仅交 PR 和无需 PR。实现席先查原卡、源分支和目标分支对应的已有 PR。创建超时先回读，返修沿用原 PR。新 PR 标题写主责卡可公开的完整编号。多卡集成时，在原回执逐卡列出交付范围、已验提交、集成 head 和验证依据。仅作背景、等待后续补证或另行发行的卡不据此关联或结卡。
 
-逐卡用 Multica CLI 的 `issue pull-requests` 确认 `auto_complete.issue_disabled` 为 `true`，再查 `pull_requests` 列表。对照 GitHub 核实仓库、PR 编号、目标分支和当前 head 完整 SHA。正文提到卡号不能证明关联成功。未同步时在原卡保留 GitHub 链接、完整 SHA、核验结果和同步缺口，继续已授权的交付，不依赖缺失的关联触发恢复。
+创建前逐卡用 `multica issue pull-requests <工单号> --output json` 确认 `auto_complete.issue_disabled` 为 `true`。创建后立即比对 `pull_requests` 列表和 GitHub，核实仓库、PR 链接、目标分支和当前 head 完整 SHA。正文提及、同名分支和历史 PR 均不能证明本次交付。候选变更后更新原记录并重验。
+
+若 `auto_link` 显示 `no_integration` 或 PR 尚未同步，在原卡静默回填链接、目标分支、完整 SHA 和缺口，读回后继续已授权的交付。仅在确认已同步、归属无误、未主动解绑且有补链授权时，使用 `multica issue pull-requests link <工单号> <PR链接>` 并回读。分别记录自动关联、手动补链和文字留证。未关联时不依赖 PR 事件恢复，已关联也须独立验收。
 
 ## 派工：只登记留在 Backlog，开工走原生状态
 
