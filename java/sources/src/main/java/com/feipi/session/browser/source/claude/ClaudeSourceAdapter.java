@@ -227,7 +227,7 @@ public final class ClaudeSourceAdapter implements SourceAdapter {
     private final java.util.Set<Path> owned = new LinkedHashSet<>();
     private final java.util.Set<String> independent = new LinkedHashSet<>();
     private final java.util.Set<String> history = new LinkedHashSet<>();
-    private final Map<String, Integer> counts = new HashMap<>();
+    private final Map<String, List<Path>> children = new HashMap<>();
 
     private final Map<String, List<String>> spellings =
         new java.util.TreeMap<>(String.CASE_INSENSITIVE_ORDER);
@@ -239,18 +239,26 @@ public final class ClaudeSourceAdapter implements SourceAdapter {
       for (String key : last.versions().keySet())
         spellings.computeIfAbsent(key, ignored -> new ArrayList<>()).add(key);
       for (var disc : discoveries) {
-        history.add(disc.entry().sessionId());
         if (!disc.hasFile()) continue;
         var files = subagentFiles(disc.transcriptPath());
         byParent.put(disc.transcriptPath(), files);
         for (Path file : files) {
-          owned.add(file);
-          counts.merge(id(file), 1, Integer::sum);
+          children.computeIfAbsent(stableKey(file), ignored -> new ArrayList<>()).add(file);
         }
       }
       for (var disc : discoveries) {
-        if (disc.hasFile() && !owned.contains(disc.transcriptPath()))
-          independent.add(disc.entry().sessionId());
+        if (!disc.hasFile()) continue;
+        Path file = disc.transcriptPath();
+        String identity = stableKey(file);
+        var matches = children.get(identity);
+        if (matches == null) continue;
+        // 拼写只筛出候选。历史若落在子件本身，只由父行发布；仍有另一份正文则保留独立键。
+        if (matches.stream().anyMatch(child -> sameFile(file, child))) {
+          owned.add(file);
+          history.add(identity);
+        } else {
+          independent.add(identity);
+        }
       }
     }
 
@@ -310,23 +318,37 @@ public final class ClaudeSourceAdapter implements SourceAdapter {
       for (Path file : files) {
         String id = id(file);
         String key = "claude_code:" + id;
-        if (independent.contains(id)) continue;
+        String identity = stableKey(file);
+        if (independent.contains(identity) || hasSeparateBody(file, key)) continue;
         // 历史索引可能缩减。只有父行确实计入过的键才延续缺件保护，不能将无关同名子件合并。
         var keys = new LinkedHashSet<String>();
-        if (history.contains(id)) keys.add(key);
+        if (history.contains(identity)) keys.add(key);
         for (String old : spellings.getOrDefault(key, List.of())) {
           if (matchesKey(file, old)) keys.add(old);
         }
         keys.addAll(previousKeys(file));
         if (keys.isEmpty()) continue;
-        if (counts.get(id) != 1) throw new IllegalStateException("Ambiguous Claude transcript");
-        keys.add(stableKey(file));
+        if (children.get(identity).size() != 1)
+          throw new IllegalStateException("Ambiguous Claude transcript");
+        keys.add(identity);
         for (String old : keys) {
           if (result.putIfAbsent(old, file.toAbsolutePath().normalize()) != null)
             throw new IllegalStateException("Ambiguous Claude transcript");
         }
       }
       return result;
+    }
+
+    /** 历史缩减不代表旧独立正文已移走。文件仍在时不能仅凭子件拼写认领它。 */
+    private boolean hasSeparateBody(Path file, String key) {
+      for (String old : spellings.getOrDefault(key, List.of())) {
+        Path previous = last.locations().get(old);
+        if (previous != null
+            && matchesKey(file, old)
+            && Files.isRegularFile(previous, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+            && !sameFile(previous, file)) return true;
+      }
+      return false;
     }
 
     private static boolean matchesKey(Path file, String key) {
@@ -336,10 +358,11 @@ public final class ClaudeSourceAdapter implements SourceAdapter {
 
     private static boolean sameFile(Path previous, Path current) {
       try {
-        return previous.toString().equalsIgnoreCase(current.toAbsolutePath().normalize().toString())
+        return Files.isRegularFile(previous, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+            && Files.isRegularFile(current, java.nio.file.LinkOption.NOFOLLOW_LINKS)
             && Files.isSameFile(previous, current);
       } catch (IOException unavailable) {
-        return false;
+        throw new java.io.UncheckedIOException(unavailable);
       }
     }
   }

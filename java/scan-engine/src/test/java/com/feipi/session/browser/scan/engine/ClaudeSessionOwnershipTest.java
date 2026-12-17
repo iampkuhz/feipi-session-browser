@@ -165,4 +165,86 @@ class ClaudeSessionOwnershipTest {
     put("A/subagents/B", 90);
     scan("live", false, false, "A:104:2");
   }
+
+  @Test
+  void separateBodyIsNotClaimedByAChildWithAnotherSpelling() throws Exception {
+    var direct = seed();
+    var child = put("A/subagents/b", 30);
+    assertThat(Files.isSameFile(direct, child)).isFalse();
+    scan("live", false, false, "A:44:2", "B:22:1");
+    scan("live", false, false, "A:44:2", "B:22:1");
+    put("A/subagents/b", 90);
+    scan("live", false, false, "A:104:2", "B:22:1");
+    scan("clean", true, false, "A:104:2", "B:22:1");
+    Files.delete(direct);
+    scan("live", false, false, "A:104:2");
+    put("B", 20);
+    scan("live", false, false, "A:104:2", "B:22:1");
+    scan("live", false, false, "A:104:2", "B:22:1");
+  }
+
+  @Test
+  void twoParentsCanKeepDistinctChildrenUntilTheyCompeteForAMissingBody() throws Exception {
+    var direct = seed();
+    put("C", 30);
+    Files.writeString(
+        root.resolve("history.jsonl"),
+        """
+        {"sessionId":"C","project":"example","display":"c","timestamp":1002}
+        """,
+        java.nio.file.StandardOpenOption.APPEND);
+    put("A/subagents/B", 40);
+    var other = put("C/subagents/b", 50);
+    scan("live", false, false, "A:54:2", "B:22:1", "C:84:2");
+    scan("clean", true, false, "A:54:2", "B:22:1", "C:84:2");
+    Files.delete(direct);
+    scan("live", false, true, "A:54:2", "B:22:1", "C:84:2");
+    Files.delete(other);
+    scan("live", false, false, "A:54:2", "C:32:1");
+    scan("rebuild", true, false, "A:54:2", "C:32:1");
+  }
+
+  @Test
+  void withdrawnHistoryCannotReassignAStillPresentIndependentBody() throws Exception {
+    var direct = seed();
+    var history = root.resolve("history.jsonl");
+    var original = Files.readString(history);
+    Files.writeString(history, Files.readAllLines(history).getFirst() + "\n");
+    put("A/subagents/b", 90);
+    scan("live", false, false, "A:104:2", "B:22:1");
+    Files.delete(direct);
+    scan("live", false, false, "A:104:2");
+    Files.writeString(history, original);
+    scan("live", false, false, "A:104:2");
+    scan("rebuild", true, false, "A:104:2");
+  }
+
+  @Test
+  void differentSpellingsOfTheSameSubagentDirectoryKeepOneOwner() throws Exception {
+    var direct = seed();
+    var actual =
+        Files.move(
+            direct,
+            Files.createDirectories(direct.resolveSibling("a/SUBAGENTS")).resolve("b.jsonl"));
+    assertThat(Files.isSameFile(actual, direct.resolveSibling("A/subagents/B.jsonl"))).isTrue();
+    scan("live", false, false, "A:34:2");
+    scan("clean", true, false, "A:34:2");
+    put("a/SUBAGENTS/b", 90);
+    scan("live", false, false, "A:104:2");
+  }
+
+  @Test
+  void linkedSpellingOfOneBodyIsNotAnIndependentSecondCall() throws Exception {
+    var direct = seed();
+    var link =
+        Files.createLink(
+            Files.createDirectories(direct.resolveSibling("A/subagents")).resolve("b.jsonl"),
+            direct);
+    scan("live", false, false, "A:34:2");
+    scan("clean", true, false, "A:34:2");
+    Files.delete(link);
+    put("A/subagents/b", 90);
+    scan("live", false, false, "A:104:2", "B:22:1");
+    scan("rebuild", true, false, "A:104:2", "B:22:1");
+  }
 }
