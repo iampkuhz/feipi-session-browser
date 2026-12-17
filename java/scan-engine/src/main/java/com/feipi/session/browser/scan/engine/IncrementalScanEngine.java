@@ -353,6 +353,7 @@ public final class IncrementalScanEngine {
         // 逐候选处理
         int progressCount = 0;
         int sourceSuccessCount = 0;
+        var merged = new LinkedHashMap<String, Path>();
         for (Candidate candidate : candidates.orderedItems()) {
           // 取消检查
           if (cancelToken != null) {
@@ -381,8 +382,9 @@ public final class IncrementalScanEngine {
             case RETRYABLE -> stateCounts[3]++;
           }
 
-          // UNCHANGED 不读写 artifact/DB
-          if (state == CandidateState.UNCHANGED && !rebuildTriggered) {
+          // 来源暂缺时保留原指纹与制品，下一轮重新发现。
+          if (state == CandidateState.RETRYABLE
+              || (state == CandidateState.UNCHANGED && !rebuildTriggered)) {
             progressCount++;
             if (progress != null) {
               progress.onCandidateProcessed(agentValue, progressCount, sourceCount);
@@ -411,6 +413,7 @@ public final class IncrementalScanEngine {
             case SUCCESS -> {
               successCount++;
               sourceSuccessCount++;
+              merged.putAll(result.mergedSessions());
               perSourceCount.merge(adapter.sourceId(), 1, Integer::sum);
               perSourceCountByValue.merge(agentValue, 1, Integer::sum);
             }
@@ -448,6 +451,25 @@ public final class IncrementalScanEngine {
           }
         }
 
+        if (!merged.isEmpty() && issues.isEmpty() && !scanFailed) {
+          // 只撤下有成功归并证据的原独立行。缺失、过滤和本轮仍为顶层的会话不在此列。
+          for (Candidate top : candidates.orderedItems()) merged.remove(top.sessionKey());
+          try {
+            for (var item : merged.entrySet()) {
+              var old = published.get(item.getKey());
+              if (old != null
+                  && old.agent().equals(agentValue)
+                  && (old.filePath().isEmpty()
+                      || Path.of(old.filePath()).normalize().equals(item.getValue()))) {
+                indexWriter.removeIndexedSession(item.getKey());
+              }
+            }
+          } catch (RuntimeException e) {
+            issues.add(
+                fatal.setupFailure(
+                    ScanIssue.ScanPhase.INDEX_WRITE, "SCAN_MERGED_SESSION_REMOVE_FAILED", e));
+          }
+        }
         if (progress != null) {
           progress.onSourceEnd(agentValue, sourceSuccessCount);
         }
@@ -466,6 +488,9 @@ public final class IncrementalScanEngine {
             new ScanIssue("", "codex", ScanIssue.ScanPhase.PARSE, "", "SCAN_NO_VALID_CANDIDATES"));
       }
       scanFailed = scanFailed || !issues.isEmpty() || errorCount > 0;
+
+      // 最后一项或最终刷新期间也可能收到取消。与父写入一起回滚已撤下的独立行。
+      if (cancelToken != null) cancelToken.throwIfCancelled();
 
       // 7. 完成 scan_log
       fatal.at("SCAN_LOG_FINISH", "");

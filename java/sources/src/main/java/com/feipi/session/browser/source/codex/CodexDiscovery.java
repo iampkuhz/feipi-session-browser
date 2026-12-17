@@ -126,7 +126,8 @@ public final class CodexDiscovery {
         rolloutFile = locateRolloutFile(rootPath, sessionId, files);
       }
       boolean hasFile = Files.isRegularFile(rolloutFile, java.nio.file.LinkOption.NOFOLLOW_LINKS);
-      if (threadInfo == null && hasFile && subagent.test(rolloutFile)) continue;
+      // threads 条目可能早于归属更正，已明确标记为子会话的正文不能再次成为顶层。
+      if (hasFile && subagent.test(rolloutFile)) continue;
       results.add(
           new CodexSessionDiscovery(sessionId, threadInfo, indexEntry, rolloutFile, hasFile));
     }

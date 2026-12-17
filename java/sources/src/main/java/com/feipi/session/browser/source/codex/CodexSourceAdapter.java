@@ -351,6 +351,8 @@ public final class CodexSourceAdapter implements SourceAdapter {
           if (!id.isBlank()) queue.add(Map.entry(id, entry.getValue() + 1));
         }
       }
+      // 旧版可能已经发布父正文却留下子会话的独立行。只让含子来源的旧快照重验一次。
+      if (visited.size() > 1) metadata.put("childOwnership", "merged-v1");
       metadata.put("childDiscovery", directory.issues.toString());
       return snapshots.capture(
           SourceId.CODEX, root.toAbsolutePath().normalize(), dependencies, metadata);
@@ -935,6 +937,7 @@ public final class CodexSourceAdapter implements SourceAdapter {
     try (var owner = new CodexRecordOwner()) {
       String locator = candidate.fingerprint().locator();
       int candidateCount;
+      ChildCollection context;
       try (var batch = CodexEventBatch.read(jsonlReader, filePath)) {
         JsonlReaderResult result = batch.result();
         if (result.retryable()) return retry(result.diagnostics());
@@ -962,7 +965,7 @@ public final class CodexSourceAdapter implements SourceAdapter {
           diagnostics.add(
               codexInfoDiagnostic("Ambiguous or truncated child discovery", code, locator));
         }
-        var context =
+        context =
             new ChildCollection(initialModel, cancellation, diagnostics, owner.spool, directory);
         List<Path> childRollouts =
             context.directory.children(parentThreadIdForParent(parentMeta, candidate.sessionKey()));
@@ -995,7 +998,8 @@ public final class CodexSourceAdapter implements SourceAdapter {
         context.visited.add(filePath.toAbsolutePath().normalize());
         candidateCount += appendChildren(filePath, childRollouts, spawnRelations, context, 1);
       }
-      return owner.finish(boundedDiagnostics(diagnostics), candidateCount, candidate);
+      return owner.finish(
+          boundedDiagnostics(diagnostics), candidateCount, candidate, context.merged);
     } catch (CancelledMapping e) {
       return new SourceResult.Skipped(List.of(), "解析已取消");
     } catch (CodexActivityRange.InvalidHistoryException e) {
@@ -1069,6 +1073,7 @@ public final class CodexSourceAdapter implements SourceAdapter {
                 context.directory.headers(descendants),
                 context.diagnostics,
                 child.toString());
+        long before = context.spool.recordCount();
         count +=
             appendParsedEvents(
                 range,
@@ -1081,6 +1086,10 @@ public final class CodexSourceAdapter implements SourceAdapter {
                 context.diagnostics,
                 context.spool,
                 List.of());
+        // 仅有 spawn 或文件头不代表采集完成。错误与身份冲突不能撤下先前记录。
+        if (context.spool.recordCount() > before) {
+          context.merged.put("codex:" + id, child.toAbsolutePath().normalize());
+        }
         count += appendChildren(child, descendants, childRelations, context, depth + 1);
       } catch (CodexActivityRange.InvalidHistoryException e) {
         if (!CodexActivityRange.PARENT_CONFLICT.equals(e.code())) throw e;
@@ -1108,6 +1117,7 @@ public final class CodexSourceAdapter implements SourceAdapter {
     final List<SourceDiagnostic> diagnostics;
     final CodexRecordSpool spool;
     final Set<Path> visited = new HashSet<>();
+    final Map<String, Path> merged = new LinkedHashMap<>();
     final long[] budget = {0, 0};
     final Directory directory;
 
@@ -1247,7 +1257,11 @@ public final class CodexSourceAdapter implements SourceAdapter {
     }
 
     private SourceResult.Success finish(
-        List<SourceDiagnostic> diagnostics, int count, Candidate candidate) throws IOException {
+        List<SourceDiagnostic> diagnostics,
+        int count,
+        Candidate candidate,
+        Map<String, Path> merged)
+        throws IOException {
       spool.seal();
       if (spool.recordCount() <= 1024 && spool.payloadBytes() <= 2L * 1024 * 1024) {
         List<SourceRecord> records = new ArrayList<>();
@@ -1259,7 +1273,8 @@ public final class CodexSourceAdapter implements SourceAdapter {
             count,
             records,
             candidate.fingerprint(),
-            candidate.fingerprint().locator());
+            candidate.fingerprint().locator(),
+            merged);
       }
       var success =
           SourceResult.Success.managed(
@@ -1267,7 +1282,8 @@ public final class CodexSourceAdapter implements SourceAdapter {
               count,
               spool,
               candidate.fingerprint(),
-              candidate.fingerprint().locator());
+              candidate.fingerprint().locator(),
+              merged);
       transferred = true;
       return success;
     }

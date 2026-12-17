@@ -20,7 +20,12 @@ final class FingerprintComparator {
       return CandidateState.CHANGED;
     }
 
-    if (FullScanEngine.isTranscriptMissing(candidate)) return CandidateState.CHANGED;
+    if (FullScanEngine.isTranscriptMissing(candidate)) {
+      // Codex 索引可能先于正文可用。暂时找不到文件不能把已发布的正文降级为空占位。
+      return candidate.sessionKey().startsWith("codex:")
+          ? CandidateState.RETRYABLE
+          : CandidateState.CHANGED;
+    }
     return CandidateMetadataFingerprint.changed(candidate, stored.candidateMetadataFingerprint())
         ? CandidateState.CHANGED
         : CandidateState.UNCHANGED;

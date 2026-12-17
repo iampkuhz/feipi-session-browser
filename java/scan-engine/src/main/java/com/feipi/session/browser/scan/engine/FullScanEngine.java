@@ -611,7 +611,8 @@ public final class FullScanEngine {
             CandidateOutcome.ERROR, ScanIssue.ScanPhase.INDEX_WRITE, exceptionMessage(e));
       }
 
-      return new CandidateResult(CandidateOutcome.SUCCESS, null, null);
+      return new CandidateResult(
+          CandidateOutcome.SUCCESS, null, null, "", success.mergedSessions());
 
     } catch (Exception e) {
       return new CandidateResult(
@@ -757,9 +758,19 @@ public final class FullScanEngine {
    * @param phase 处理阶段。
    * @param message 消息文本。
    * @param code 显式错误码，空字符串时使用阶段默认归类。
+   * @param mergedSessions 已成功写入父会话的子会话键及源路径
    */
   record CandidateResult(
-      CandidateOutcome outcome, ScanIssue.ScanPhase phase, String message, String code) {
+      CandidateOutcome outcome,
+      ScanIssue.ScanPhase phase,
+      String message,
+      String code,
+      Map<String, Path> mergedSessions) {
+    CandidateResult(
+        CandidateOutcome outcome, ScanIssue.ScanPhase phase, String message, String code) {
+      this(outcome, phase, message, code, Map.of());
+    }
+
     CandidateResult(CandidateOutcome outcome, ScanIssue.ScanPhase phase, String message) {
       this(outcome, phase, message, "");
     }
