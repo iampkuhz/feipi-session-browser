@@ -7,6 +7,8 @@ import com.feipi.session.browser.validation.ValidationSupport;
 import jakarta.validation.ConstraintViolationException;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
+import java.nio.file.Path;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -28,6 +30,8 @@ import java.util.Map;
  * @param sessionKey 会话唯一标识键，不得为空
  * @param projectKey 项目标识键，可为空字符串表示未分类
  * @param metadata 发现阶段附加的元数据，不可变，大小上限 100
+ * @param aliases 被当前来源唯一认领的旧会话键及其本轮文件位置
+ * @param copies 需要核实与主文件内容相同的同源副本
  */
 @DomainModel
 public record Candidate(
@@ -41,7 +45,22 @@ public record Candidate(
     @NotNull @CoreField String projectKey,
 
     /* 发现阶段附加的元数据，不可变，大小上限 100。 */
-    Map<String, String> metadata) {
+    Map<String, String> metadata,
+
+    /* 在写入成功前不能据此撤下任何旧行。 */
+    Map<String, Path> aliases,
+
+    /* 只有相同身份且字节一致才允许稳定选择一个位置。 */
+    List<Path> copies) {
+
+  /** 没有待核实别名的普通会话。 */
+  public Candidate(
+      SourceFingerprint fingerprint,
+      String sessionKey,
+      String projectKey,
+      Map<String, String> metadata) {
+    this(fingerprint, sessionKey, projectKey, metadata, Map.of(), List.of());
+  }
 
   /** 候选项元数据大小上限。 */
   private static final int MAX_METADATA_SIZE = 100;
@@ -53,10 +72,12 @@ public record Candidate(
    * @throws IllegalArgumentException 当会话键为空或元数据超限时
    */
   public Candidate {
+    aliases = Map.copyOf(aliases);
+    copies = List.copyOf(copies);
     metadata = ImmutableCopies.boundedMapOrEmpty(metadata, MAX_METADATA_SIZE, "metadata");
     try {
       ValidationSupport.validateCanonicalConstructor(
-          Candidate.class, fingerprint, sessionKey, projectKey, metadata);
+          Candidate.class, fingerprint, sessionKey, projectKey, metadata, aliases, copies);
     } catch (ConstraintViolationException e) {
       translateValidation(e);
     }

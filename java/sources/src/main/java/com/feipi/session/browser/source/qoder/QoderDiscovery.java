@@ -46,7 +46,7 @@ public final class QoderDiscovery {
   private static final Logger LOG = Logger.getLogger(QoderDiscovery.class.getName());
 
   /** 匹配 UUID 格式：8-4-4-4-12 十六进制。 */
-  private static final Pattern UUID_PATTERN =
+  static final Pattern UUID_PATTERN =
       Pattern.compile(
           "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$");
 
@@ -182,36 +182,30 @@ public final class QoderDiscovery {
    * @return 短 ID (lowercase) → 完整 UUID (lowercase) 的不可变映射
    */
   public static Map<String, String> buildCanonicalIdMap(QoderDiscoveryResult result) {
-    // 从 projects/ 收集完整 UUID
-    List<String> fullUuids = new ArrayList<>();
-    for (QoderDiscoveredSession s : result.sessions()) {
-      if (s.sourceKind() == SourceKind.PROJECTS && UUID_PATTERN.matcher(s.sessionId()).matches()) {
-        fullUuids.add(s.sessionId().toLowerCase(Locale.ROOT));
+    var uuids = new java.util.TreeSet<String>();
+    for (var session : result.sessions()) {
+      if (session.sourceKind() == SourceKind.PROJECTS
+          && UUID_PATTERN.matcher(session.sessionId()).matches()) {
+        uuids.add(session.sessionId().toLowerCase(Locale.ROOT));
       }
     }
-
-    // 从 cache/ 收集短 ID
-    List<String> shortIds = new ArrayList<>();
-    for (QoderDiscoveredSession s : result.sessions()) {
-      if (s.sourceKind() == SourceKind.CACHE && !UUID_PATTERN.matcher(s.sessionId()).matches()) {
-        shortIds.add(s.sessionId().toLowerCase(Locale.ROOT));
-      }
-    }
-
-    // 前缀匹配：仅唯一匹配时建立映射
     Map<String, String> canonicalMap = new LinkedHashMap<>();
-    for (String shortId : shortIds) {
-      List<String> matches = new ArrayList<>();
-      for (String uuid : fullUuids) {
-        if (uuid.startsWith(shortId)) {
-          matches.add(uuid);
-        }
-      }
-      if (matches.size() == 1) {
-        canonicalMap.put(shortId, matches.get(0));
-      }
+    for (var session : result.sessions()) {
+      if (session.sourceKind() != SourceKind.CACHE
+          || UUID_PATTERN.matcher(session.sessionId()).matches()) continue;
+      String key = session.sessionId().toLowerCase(Locale.ROOT);
+      String owner = uniquePrefix(uuids, key);
+      if (owner != null) canonicalMap.put(key, owner);
     }
     return Map.copyOf(canonicalMap);
+  }
+
+  /** 按字典序只需检查第一个可能匹配的 UUID 及其后继。 */
+  static String uniquePrefix(java.util.NavigableSet<String> uuids, String key) {
+    String match = uuids.ceiling(key);
+    if (match == null || !match.startsWith(key)) return null;
+    String next = uuids.higher(match);
+    return next != null && next.startsWith(key) ? null : match;
   }
 
   /**

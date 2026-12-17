@@ -335,7 +335,18 @@ public final class IncrementalScanEngine {
           String discoverPhase = "discover:" + agentValue;
           long phaseStart = System.nanoTime();
           if (progress != null) progress.onPhaseStart(discoverPhase);
-          candidates = adapter.discover(entry.rootPath());
+          candidates =
+              adapter.discover(
+                  entry.rootPath(),
+                  () -> {
+                    var locations = new LinkedHashMap<String, Path>();
+                    for (var old : published.values()) {
+                      if (old.agent().equals(agentValue) && !old.filePath().isEmpty()) {
+                        locations.put(old.sessionKey(), Path.of(old.filePath()).normalize());
+                      }
+                    }
+                    return Map.copyOf(locations);
+                  });
           if (progress != null)
             progress.onPhaseEnd(discoverPhase, (System.nanoTime() - phaseStart) / 1_000_000);
         } catch (Exception e) {
@@ -369,8 +380,9 @@ public final class IncrementalScanEngine {
           CandidateState state;
           if (stored == null) {
             state = CandidateState.NEW;
-          } else if (rebuildTriggered) {
-            // scan logic version 变化，全部视为 CHANGED
+          } else if (rebuildTriggered
+              || candidate.aliases().keySet().stream().anyMatch(published::containsKey)) {
+            // 旧库可能同时留下了权威记录和别名，必须在同一事务内核实并修正。
             state = CandidateState.CHANGED;
           } else {
             state = FingerprintComparator.compare(candidate, stored);

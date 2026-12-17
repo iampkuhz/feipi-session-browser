@@ -21,8 +21,9 @@ final class FingerprintComparator {
     }
 
     if (FullScanEngine.isTranscriptMissing(candidate)) {
-      // Codex 索引可能先于正文可用。暂时找不到文件不能把已发布的正文降级为空占位。
+      // 历史索引可能先于正文可用。暂时找不到文件不能把已发布的正文降级为空占位。
       return candidate.sessionKey().startsWith("codex:")
+              || candidate.sessionKey().startsWith("claude_code:")
           ? CandidateState.RETRYABLE
           : CandidateState.CHANGED;
     }

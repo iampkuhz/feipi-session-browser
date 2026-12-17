@@ -506,6 +506,15 @@ public final class FullScanEngine {
         code);
   }
 
+  /** 别名参与事务内撤下，只有确实合入的子会话才写入长期归属指纹。 */
+  private static Map<String, Path> replacements(Candidate candidate, SourceResult.Success success) {
+    if (candidate.aliases().isEmpty()) return success.mergedSessions();
+    if (success.mergedSessions().isEmpty()) return candidate.aliases();
+    var replacements = new LinkedHashMap<>(candidate.aliases());
+    replacements.putAll(success.mergedSessions());
+    return replacements;
+  }
+
   /** 在源 owner 仍有效时完成全部重放；源错误早退及任意阶段失败都由调用层关闭 owner。 */
   private static CandidateResult processParsedCandidate(
       Candidate candidate,
@@ -613,7 +622,7 @@ public final class FullScanEngine {
       }
 
       return new CandidateResult(
-          CandidateOutcome.SUCCESS, null, null, "", success.mergedSessions());
+          CandidateOutcome.SUCCESS, null, null, "", replacements(candidate, success));
 
     } catch (Exception e) {
       return new CandidateResult(

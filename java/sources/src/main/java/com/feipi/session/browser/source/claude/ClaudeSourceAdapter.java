@@ -135,33 +135,42 @@ public final class ClaudeSourceAdapter implements SourceAdapter {
    */
   @Override
   public BoundedStream<Candidate> discover(Path rootPath) {
+    return discover(rootPath, Map::of);
+  }
+
+  @Override
+  public BoundedStream<Candidate> discover(
+      Path rootPath, java.util.function.Supplier<Map<String, Path>> priorLocations) {
     Objects.requireNonNull(rootPath, "rootPath 不得为 null");
+    var prior = priorLocations.get();
 
     List<ClaudeSessionDiscovery> discoveries =
         ClaudeDiscovery.discoverSessionsWithHistory(rootPath);
     List<Candidate> candidates = new ArrayList<>(discoveries.size());
 
+    var ownership = new Sidecars(discoveries, prior);
     for (ClaudeSessionDiscovery disc : discoveries) {
+      if (ownership.owned.contains(disc.transcriptPath())) continue;
+      var files = ownership.byParent.getOrDefault(disc.transcriptPath(), List.of());
+      var aliases = ownership.aliases(disc, files, prior);
       try {
         String sessionKey = "claude_code:" + disc.entry().sessionId();
         String projectKey = disc.entry().project();
         Map<String, String> meta = new HashMap<>();
         SourceFingerprint fp;
         if (disc.hasFile()) {
-          var inputs =
-              SourceInputs.capture(
-                  sourceId(),
-                  disc.transcriptPath(),
-                  subagentFiles(disc.transcriptPath()),
-                  Map.of(
-                      "project",
-                      projectKey,
-                      "display",
-                      disc.entry().display(),
-                      "timestamp",
-                      Long.toString(disc.entry().timestamp())));
+          var attributes = new HashMap<String, String>();
+          attributes.put("project", projectKey);
+          attributes.put("display", disc.entry().display());
+          attributes.put("timestamp", Long.toString(disc.entry().timestamp()));
+          String children = ownership.historySidecars(aliases);
+          if (!children.isEmpty()) {
+            attributes.put("ownedSidecars", children);
+            meta.put("historySidecars", children);
+          }
+          var inputs = SourceInputs.capture(sourceId(), disc.transcriptPath(), files, attributes);
           var unchanged = inputs.unchanged(sessionKey, published);
-          if (unchanged.isPresent()) {
+          if (unchanged.isPresent() && aliases.keySet().stream().noneMatch(prior::containsKey)) {
             candidates.add(unchanged.get());
             continue;
           }
@@ -191,15 +200,16 @@ public final class ClaudeSourceAdapter implements SourceAdapter {
           putIfNotEmpty(meta, "cwd", transcriptMeta.cwd());
           putIfNotEmpty(meta, "model", transcriptMeta.model());
           putIfNotEmpty(meta, "git_branch", transcriptMeta.gitBranch());
-          ClaudeSubagentTotals subagents = inspectSubagents(disc.transcriptPath());
+          ClaudeSubagentTotals subagents = inspectSubagents(files);
           putSubagentMetadata(meta, subagents);
           meta.putAll(
               mergeTokenPrecision(transcriptMeta.tokenPrecision(), subagents.tokenPrecision()));
         }
 
-        Candidate candidate = new Candidate(fp, sessionKey, projectKey, Map.copyOf(meta));
+        Candidate candidate = new Candidate(fp, sessionKey, projectKey, meta, aliases, List.of());
         candidates.add(candidate);
       } catch (Exception e) {
+        if (!aliases.isEmpty()) throw new IllegalStateException("Claude ownership unavailable", e);
         LOG.log(Level.FINE, "跳过无法处理的会话: " + disc.entry().sessionId(), e);
       }
     }
@@ -207,6 +217,93 @@ public final class ClaudeSourceAdapter implements SourceAdapter {
     Comparator<Candidate> bySessionKey = Comparator.comparing(Candidate::sessionKey);
     return BoundedStream.of(
         candidates, SourceConstants.MAX_CANDIDATES_PER_DISCOVERY, Optional.of(bySessionKey));
+  }
+
+  /** 对同一份子件只发布父记录。另有独立正文时，文件名相同也不能撤掉独立行。 */
+  private static final class Sidecars {
+    private final Map<Path, List<Path>> byParent = new HashMap<>();
+    private final java.util.Set<Path> owned = new LinkedHashSet<>();
+    private final java.util.Set<String> independent = new LinkedHashSet<>();
+    private final java.util.Set<String> history = new LinkedHashSet<>();
+    private final Map<String, Integer> counts = new HashMap<>();
+
+    private final Map<String, List<String>> spellings =
+        new java.util.TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+
+    private Sidecars(List<ClaudeSessionDiscovery> discoveries, Map<String, Path> prior) {
+      for (String key : prior.keySet())
+        spellings.computeIfAbsent(key, ignored -> new ArrayList<>()).add(key);
+      for (var disc : discoveries) {
+        history.add(disc.entry().sessionId());
+        if (!disc.hasFile()) continue;
+        var files = subagentFiles(disc.transcriptPath());
+        byParent.put(disc.transcriptPath(), files);
+        for (Path file : files) {
+          owned.add(file);
+          counts.merge(id(file), 1, Integer::sum);
+        }
+      }
+      for (var disc : discoveries) {
+        if (disc.hasFile() && !owned.contains(disc.transcriptPath()))
+          independent.add(disc.entry().sessionId());
+      }
+    }
+
+    private static String id(Path file) {
+      String name = file.getFileName().toString();
+      return name.substring(0, name.length() - ClaudeConstants.SESSION_FILE_SUFFIX.length());
+    }
+
+    private String historySidecars(Map<String, Path> aliases) {
+      return String.join(
+          "\0",
+          aliases.keySet().stream()
+              .filter(k -> history.contains(k.substring("claude_code:".length())))
+              .toList());
+    }
+
+    private Map<String, Path> aliases(
+        ClaudeSessionDiscovery disc, List<Path> files, Map<String, Path> prior) {
+      var result = new LinkedHashMap<String, Path>();
+      if (disc.hasFile()) {
+        // 旧版在大小写不敏感的卷上可能为同一文件写入了不同拼写的两笔账。
+        String key = "claude_code:" + disc.entry().sessionId();
+        for (String old : spellings.getOrDefault(key, List.of())) {
+          if (!old.equals(key) && sameFile(prior.get(old), disc.transcriptPath()))
+            result.put(old, prior.get(old));
+        }
+      }
+      for (Path file : files) {
+        String id = id(file);
+        String key = "claude_code:" + id;
+        if (independent.contains(id) || (!history.contains(id) && !prior.containsKey(key)))
+          continue;
+        if (counts.get(id) != 1) throw new IllegalStateException("Ambiguous Claude transcript");
+        result.put(key, file.toAbsolutePath().normalize());
+      }
+      return result;
+    }
+
+    private static boolean sameFile(Path previous, Path current) {
+      try {
+        return previous.toString().equalsIgnoreCase(current.toAbsolutePath().normalize().toString())
+            && Files.isSameFile(previous, current);
+      } catch (IOException unavailable) {
+        return false;
+      }
+    }
+  }
+
+  @Override
+  public boolean confirmsMergedSessionMove(
+      Path root, String sessionKey, Path previous, Path current) {
+    // 只认可从同项目独立位置移到子件位置。原位缺失必须可证，拒绝跨项目同名替换。
+    Path project = current.getParent().getParent().getParent();
+    return project.startsWith(
+            root.toAbsolutePath().normalize().resolve(ClaudeConstants.PROJECTS_DIR))
+        && previous.equals(project.resolve(current.getFileName()))
+        && Files.notExists(previous, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+        && Files.isRegularFile(current, java.nio.file.LinkOption.NOFOLLOW_LINKS);
   }
 
   private void putSubagentMetadata(Map<String, String> meta, ClaudeSubagentTotals totals) {
@@ -317,8 +414,7 @@ public final class ClaudeSourceAdapter implements SourceAdapter {
     return text(JsonNodeReaders.objectChild(event, "metadata"), "git_branch");
   }
 
-  private ClaudeSubagentTotals inspectSubagents(Path transcriptPath) {
-    List<Path> files = subagentFiles(transcriptPath);
+  private ClaudeSubagentTotals inspectSubagents(List<Path> files) {
     if (files.isEmpty()) {
       return ClaudeSubagentTotals.empty();
     }
@@ -994,6 +1090,12 @@ public final class ClaudeSourceAdapter implements SourceAdapter {
                 ClaudeSourceAdapter::resolveAssistantUsage);
         if (sidecarResult instanceof SourceResult.Success) {
           try (var sidecarSuccess = (SourceResult.Success) sidecarResult) {
+            if (sidecarSuccess.records().stream()
+                    .allMatch(record -> "unknown".equals(record.eventType()))
+                && candidate.aliases().containsValue(sidecar.toAbsolutePath().normalize())) {
+              return new SourceResult.RetryableIncomplete(
+                  List.of(), "Empty Claude subagent transcript");
+            }
             diagnostics.addAll(sidecarSuccess.diagnostics());
             records.addAll(sidecarSuccess.records());
             candidateCount += sidecarSuccess.candidateCount();
@@ -1003,10 +1105,16 @@ public final class ClaudeSourceAdapter implements SourceAdapter {
         } else if (sidecarResult instanceof SourceResult.Fatal fatal) {
           originalFailure = fatal;
           return fatal;
+        } else {
+          return new SourceResult.RetryableIncomplete(List.of(), "Claude subagent unavailable");
         }
       }
+      var included = new LinkedHashMap<>(candidate.aliases());
+      included
+          .keySet()
+          .retainAll(List.of(candidate.metadata().getOrDefault("historySidecars", "").split("\0")));
       return new SourceResult.Success(
-          diagnostics, candidateCount, records, success.fingerprint(), success.locator());
+          diagnostics, candidateCount, records, success.fingerprint(), success.locator(), included);
     } catch (IOException close) {
       return originalFailure == null
           ? SourceResult.Fatal.ioFailure("SOURCE_RESOURCE_CLOSE_FAILED", close)

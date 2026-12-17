@@ -126,6 +126,12 @@ public interface SourceAdapter {
    */
   BoundedStream<Candidate> discover(Path rootPath);
 
+  /** 按需核对本来源上次发布的路径。全量与不涉及键变更的来源只按现有文件发现。 */
+  default BoundedStream<Candidate> discover(
+      Path rootPath, java.util.function.Supplier<Map<String, Path>> priorLocations) {
+    return discover(rootPath);
+  }
+
   /**
    * 为指定源文件生成指纹。
    *

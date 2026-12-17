@@ -81,8 +81,26 @@ public final class ClaudeDiscovery {
     Path projectsDir = rootPath.resolve(ClaudeConstants.PROJECTS_DIR);
     List<ClaudeSessionDiscovery> results = new ArrayList<>(history.size());
 
+    var seen = new java.util.HashSet<Path>();
     for (ClaudeHistoryEntry entry : history) {
       Path transcriptFile = locateTranscript(projectsDir, entry);
+      if (Files.isRegularFile(transcriptFile)) {
+        try {
+          // 大小写不敏感的卷上，以文件系统返回的真实拼写统一同一份历史记录。
+          Path real = transcriptFile.toRealPath();
+          if (real.toString()
+              .equalsIgnoreCase(transcriptFile.toAbsolutePath().normalize().toString())) {
+            transcriptFile = real;
+            if (!seen.add(real)) continue;
+            String name = real.getFileName().toString();
+            String id =
+                name.substring(0, name.length() - ClaudeConstants.SESSION_FILE_SUFFIX.length());
+            entry = new ClaudeHistoryEntry(id, entry.project(), entry.display(), entry.timestamp());
+          }
+        } catch (IOException failure) {
+          throw new java.io.UncheckedIOException(failure);
+        }
+      }
       boolean hasFile = Files.isRegularFile(transcriptFile);
       results.add(new ClaudeSessionDiscovery(entry, transcriptFile, hasFile));
     }
@@ -111,12 +129,15 @@ public final class ClaudeDiscovery {
 
     // 搜索所有项目目录（兼容会话在多个 project 中出现）
     try (var stream = Files.list(projectsDir)) {
-      for (Path projectDir : stream.filter(Files::isDirectory).sorted().toList()) {
+      var directories = stream.filter(Files::isDirectory).sorted().toList();
+      for (Path projectDir : directories) {
         Path found = projectDir.resolve(entry.sessionId() + ".jsonl");
         if (Files.isRegularFile(found)) {
           return found;
         }
-        // 检查子目录（subagent 文件）
+      }
+      // 所有项目的独立正文优先，不能让排序靠前的同名子件遮住另一份正文。
+      for (Path projectDir : directories) {
         Path subagentFound = findInSubdirs(projectDir, entry.sessionId() + ".jsonl");
         if (subagentFound != null) {
           return subagentFound;
