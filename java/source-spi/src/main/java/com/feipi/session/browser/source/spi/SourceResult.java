@@ -12,7 +12,9 @@ import jakarta.validation.constraints.PositiveOrZero;
 import java.io.IOException;
 import java.nio.file.AccessDeniedException;
 import java.nio.file.NoSuchFileException;
+import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -78,6 +80,7 @@ public sealed interface SourceResult
     private final SourceFingerprint fingerprint;
     private final String locator;
     private final SourceRecordSequence recordSequence;
+    private final Map<String, Path> mergedSessions;
     private boolean closed;
 
     /**
@@ -102,7 +105,18 @@ public sealed interface SourceResult
         List<SourceRecord> records,
         SourceFingerprint fingerprint,
         String locator) {
-      this(diagnostics, candidateCount, records, fingerprint, locator, null);
+      this(diagnostics, candidateCount, records, fingerprint, locator, Map.of());
+    }
+
+    /** 构造已实际收录其他独立会话正文的列表结果，保留会话键与源路径的对应关系。 */
+    public Success(
+        List<SourceDiagnostic> diagnostics,
+        int candidateCount,
+        List<SourceRecord> records,
+        SourceFingerprint fingerprint,
+        String locator,
+        Map<String, Path> mergedSessions) {
+      this(diagnostics, candidateCount, records, fingerprint, locator, null, mergedSessions);
     }
 
     /**
@@ -114,6 +128,7 @@ public sealed interface SourceResult
      * @param fingerprint 源指纹，可为 null
      * @param locator 源定位标识，可为 null
      * @param managedSequence 托管序列，null 表示使用旧列表
+     * @param mergedSessions 本次解析已归并的其他会话及其物理来源
      */
     private Success(
         List<SourceDiagnostic> diagnostics,
@@ -121,7 +136,9 @@ public sealed interface SourceResult
         List<SourceRecord> records,
         SourceFingerprint fingerprint,
         String locator,
-        SourceRecordSequence managedSequence) {
+        SourceRecordSequence managedSequence,
+        Map<String, Path> mergedSessions) {
+      this.mergedSessions = Map.copyOf(mergedSessions);
       Objects.requireNonNull(diagnostics, DIAGNOSTICS_NULL_MESSAGE);
       this.diagnostics = List.copyOf(diagnostics);
       if (this.diagnostics.size() > MAX_DIAGNOSTICS) {
@@ -157,13 +174,30 @@ public sealed interface SourceResult
         SourceRecordSequence sequence,
         SourceFingerprint fingerprint,
         String locator) {
+      return managed(diagnostics, candidateCount, sequence, fingerprint, locator, Map.of());
+    }
+
+    /** 构造带归并证据的托管结果，不打开或复制序列。 */
+    public static Success managed(
+        List<SourceDiagnostic> diagnostics,
+        int candidateCount,
+        SourceRecordSequence sequence,
+        SourceFingerprint fingerprint,
+        String locator,
+        Map<String, Path> mergedSessions) {
       return new Success(
           diagnostics,
           candidateCount,
           null,
           fingerprint,
           locator,
-          Objects.requireNonNull(sequence, "sequence"));
+          Objects.requireNonNull(sequence, "sequence"),
+          mergedSessions);
+    }
+
+    /** 已验证归属且实际纳入本结果的会话。仅发现路径或声明父关系不能作为归并凭据。 */
+    public Map<String, Path> mergedSessions() {
+      return mergedSessions;
     }
 
     /** 返回不可变诊断列表。 */
@@ -261,10 +295,10 @@ public sealed interface SourceResult
     }
 
     /**
-     * 比较旧五字段值；托管结果额外要求拥有相同的序列句柄。
+     * 比较原字段和归并证据，托管结果额外要求拥有相同的序列句柄。
      *
      * @param other 待比较对象
-     * @return 旧五字段相等且托管句柄一致时为真
+     * @return 字段、归并证据及托管句柄一致时为真
      */
     @Override
     public boolean equals(Object other) {
@@ -279,10 +313,11 @@ public sealed interface SourceResult
           && Objects.equals(records, that.records)
           && Objects.equals(fingerprint, that.fingerprint)
           && Objects.equals(locator, that.locator)
+          && mergedSessions.equals(that.mergedSessions)
           && (!hasManagedRecords() || recordSequence == that.recordSequence);
     }
 
-    /** 保持旧 record 从零开始的五字段哈希算法；关闭状态不影响值语义。 */
+    /** 无归并时保持旧哈希算法，关闭状态不影响值语义。 */
     @Override
     public int hashCode() {
       int hash = diagnostics.hashCode();
@@ -290,6 +325,7 @@ public sealed interface SourceResult
       hash = 31 * hash + Objects.hashCode(records);
       hash = 31 * hash + Objects.hashCode(fingerprint);
       hash = 31 * hash + Objects.hashCode(locator);
+      if (!mergedSessions.isEmpty()) hash = 31 * hash + mergedSessions.hashCode();
       return hasManagedRecords() ? 31 * hash + System.identityHashCode(recordSequence) : hash;
     }
 

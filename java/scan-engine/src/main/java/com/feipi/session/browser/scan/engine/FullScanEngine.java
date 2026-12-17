@@ -215,7 +215,8 @@ public final class FullScanEngine {
       boolean scanFailed = false;
 
       for (ScanConfig.SourceEntry entry : config.sourceEntries()) {
-        String agentValue = entry.adapter().sourceId().getValue();
+        var adapter = entry.adapter().forScan((key, version) -> false);
+        String agentValue = adapter.sourceId().getValue();
 
         // agent 过滤
         if (!config.isAgentAllowed(agentValue)) {
@@ -225,7 +226,7 @@ public final class FullScanEngine {
 
         fatal.at("ROOT_CHECK", agentValue);
         // 根目录安全检查
-        SourceRoot root = entry.adapter().checkRoot(entry.rootPath());
+        SourceRoot root = adapter.checkRoot(entry.rootPath());
         if (!root.isSafe()) {
           issues.add(
               new ScanIssue(
@@ -249,7 +250,7 @@ public final class FullScanEngine {
           String discoverPhase = "discover:" + agentValue;
           long phaseStart = System.nanoTime();
           if (progress != null) progress.onPhaseStart(discoverPhase);
-          candidates = entry.adapter().discover(entry.rootPath());
+          candidates = adapter.discover(entry.rootPath());
           if (progress != null)
             progress.onPhaseEnd(discoverPhase, (System.nanoTime() - phaseStart) / 1_000_000);
         } catch (Exception e) {
@@ -274,12 +275,12 @@ public final class FullScanEngine {
 
           // 零值指纹 → transcript/rollout 缺失 → 创建最小 index entry
           if (isTranscriptMissing(candidate)) {
-            result = processTranscriptMissingCandidate(candidate, entry.adapter(), indexWriter);
+            result = processTranscriptMissingCandidate(candidate, adapter, indexWriter);
           } else {
             result =
                 processCandidate(
                     candidate,
-                    entry.adapter(),
+                    adapter,
                     config,
                     indexWriter,
                     normalizationEngine,
@@ -291,7 +292,7 @@ public final class FullScanEngine {
             case SUCCESS -> {
               counters[1]++;
               sourceSuccessCount++;
-              perSourceCount.merge(entry.adapter().sourceId(), 1, Integer::sum);
+              perSourceCount.merge(adapter.sourceId(), 1, Integer::sum);
               perSourceCountByValue.merge(agentValue, 1, Integer::sum);
             }
             case SKIPPED -> skippedCount++;
@@ -505,6 +506,15 @@ public final class FullScanEngine {
         code);
   }
 
+  /** 别名参与事务内撤下，只有确实合入的子会话才写入长期归属指纹。 */
+  private static Map<String, Path> replacements(Candidate candidate, SourceResult.Success success) {
+    if (candidate.aliases().isEmpty()) return success.mergedSessions();
+    if (success.mergedSessions().isEmpty()) return candidate.aliases();
+    var replacements = new LinkedHashMap<>(candidate.aliases());
+    replacements.putAll(success.mergedSessions());
+    return replacements;
+  }
+
   /** 在源 owner 仍有效时完成全部重放；源错误早退及任意阶段失败都由调用层关闭 owner。 */
   private static CandidateResult processParsedCandidate(
       Candidate candidate,
@@ -550,7 +560,8 @@ public final class FullScanEngine {
       enrichedSession.put("project_key", candidate.projectKey());
       CandidateContentMetadata.apply(enrichedSession, candidate, adapter, content);
       enrichedSession.put(
-          "candidate_metadata_fingerprint", CandidateMetadataFingerprint.from(candidate));
+          "candidate_metadata_fingerprint",
+          CandidateMetadataFingerprint.published(candidate, success.mergedSessions().keySet()));
       putStringIfAbsent(enrichedSession, "started_at", candidate.metadata().get("started_at"));
       putStringIfAbsent(enrichedSession, "ended_at", candidate.metadata().get("ended_at"));
       var header = content.header();
@@ -610,7 +621,8 @@ public final class FullScanEngine {
             CandidateOutcome.ERROR, ScanIssue.ScanPhase.INDEX_WRITE, exceptionMessage(e));
       }
 
-      return new CandidateResult(CandidateOutcome.SUCCESS, null, null);
+      return new CandidateResult(
+          CandidateOutcome.SUCCESS, null, null, "", replacements(candidate, success));
 
     } catch (Exception e) {
       return new CandidateResult(
@@ -650,11 +662,12 @@ public final class FullScanEngine {
   /**
    * 判断候选项是否为 transcript 缺失（元数据驱动发现的 fallback 场景）。
    *
-   * <p>零值指纹（sizeBytes=0 且无 contentHash）表示发现阶段未找到物理源文件。
+   * <p>缺少输入快照的零值指纹（sizeBytes=0 且无 contentHash）表示发现阶段未找到物理源文件。
    */
   static boolean isTranscriptMissing(Candidate candidate) {
     return candidate.fingerprint().sizeBytes() == 0
-        && candidate.fingerprint().contentHash().isEmpty();
+        && candidate.fingerprint().contentHash().isEmpty()
+        && !candidate.metadata().containsKey(SourceAdapter.INPUT_VERSION);
   }
 
   /**
@@ -755,9 +768,19 @@ public final class FullScanEngine {
    * @param phase 处理阶段。
    * @param message 消息文本。
    * @param code 显式错误码，空字符串时使用阶段默认归类。
+   * @param mergedSessions 已成功写入父会话的子会话键及源路径
    */
   record CandidateResult(
-      CandidateOutcome outcome, ScanIssue.ScanPhase phase, String message, String code) {
+      CandidateOutcome outcome,
+      ScanIssue.ScanPhase phase,
+      String message,
+      String code,
+      Map<String, Path> mergedSessions) {
+    CandidateResult(
+        CandidateOutcome outcome, ScanIssue.ScanPhase phase, String message, String code) {
+      this(outcome, phase, message, code, Map.of());
+    }
+
     CandidateResult(CandidateOutcome outcome, ScanIssue.ScanPhase phase, String message) {
       this(outcome, phase, message, "");
     }

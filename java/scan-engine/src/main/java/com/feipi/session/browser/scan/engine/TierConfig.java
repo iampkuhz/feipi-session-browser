@@ -6,15 +6,15 @@ import jakarta.validation.constraints.Positive;
 /**
  * 分层扫描窗口配置。
  *
- * <p>定义单个扫描层级的时间窗口和调度间隔。hot 层级扫描最近活跃的会话， warm 层级扫描稍早但仍可能变化的会话。cold 会话由显式 full scan 负责。
+ * <p>定义单个扫描层级的时间窗口和调度间隔。保留 hot 和 warm 的调度节奏，已确认的变化不受历史时间限制。
  *
  * <p>不可变、线程安全。
  *
- * @param windowSeconds 层级窗口大小（秒），只扫描此时间范围内的会话
+ * @param windowSeconds 层级窗口大小（秒），不能用来排除已发现的新输入
  * @param intervalSeconds 层级扫描间隔（秒），两次扫描之间的最小等待时间
  */
 public record TierConfig(
-    /* 层级窗口大小（秒），只扫描此时间范围内的会话。 */
+    /* 层级窗口大小（秒），不能用来排除已发现的新输入。 */
     @Positive long windowSeconds,
 
     /* 层级扫描间隔（秒），两次扫描之间的最小等待时间。 */

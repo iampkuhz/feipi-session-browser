@@ -37,7 +37,7 @@ import java.util.regex.Pattern;
  *   <li>每条记录追踪起始/结束行号和字节范围
  *   <li>括号不匹配（类型错误、深度负数）产生专用诊断代码
  *   <li>达到 {@code maxRecords} 后返回明确的 {@code STOPPED_BY_LIMIT} 状态
- *   <li>读取前后检测文件 size/mtime，变化时返回 {@code RETRYABLE_INCOMPLETE}
+ *   <li>读取前后检测文件 文件身份与时间，变化时返回 {@code RETRYABLE_INCOMPLETE}
  *   <li>超大记录不无界累积行数，缓冲区和行数均有上限
  *   <li>诊断预览文本经过脱敏处理且有大小限制
  * </ul>
@@ -88,7 +88,7 @@ public final class JsonlReader {
   /**
    * 读取并解析指定路径的 JSONL 文件。
    *
-   * <p>逐行读取文件，跳过空行和 BOM，追踪 JSON 深度以支持美化打印和拼接对象。 解析前和解析后分别记录文件 size/mtime，如检测到文件在读取期间被修改， 返回 {@code
+   * <p>逐行读取文件，跳过空行和 BOM，追踪 JSON 深度以支持美化打印和拼接对象。 解析前和解析后分别记录文件 文件身份与时间，如检测到文件在读取期间被修改， 返回 {@code
    * RETRYABLE_INCOMPLETE} 诊断。解析结果包含成功的事件列表、诊断信息和统计数据。
    *
    * @param path JSONL 文件路径
@@ -109,13 +109,7 @@ public final class JsonlReader {
    */
   public JsonlReaderResult read(Path path, UnaryOperator<JsonNode> eventProjection)
       throws IOException {
-    return readInternal(
-        path,
-        eventProjection,
-        null,
-        Files.size(path),
-        Files.getLastModifiedTime(path).toMillis(),
-        null);
+    return readInternal(path, eventProjection, null, SourceFileState.read(path), null);
   }
 
   /** 逐对象写入调用方拥有的 sink，不在返回值中保留整批事件。 */
@@ -130,13 +124,7 @@ public final class JsonlReader {
     Objects.requireNonNull(eventProjection, "eventProjection 不得为 null");
     Objects.requireNonNull(sink, "sink 不得为 null");
     if (!sink.isEmpty()) throw new IllegalArgumentException("sink 必须为空");
-    return readInternal(
-        path,
-        eventProjection,
-        null,
-        Files.size(path),
-        Files.getLastModifiedTime(path).toMillis(),
-        sink);
+    return readInternal(path, eventProjection, null, SourceFileState.read(path), sink);
   }
 
   /**
@@ -151,10 +139,9 @@ public final class JsonlReader {
   public JsonlReaderResult readPreprojected(
       Path path, List<JsonlPreprojection.Rule> rules, UnaryOperator<JsonNode> eventProjection)
       throws IOException {
-    long sizeBefore = Files.size(path);
-    long mtimeBefore = Files.getLastModifiedTime(path).toMillis();
+    var before = SourceFileState.read(path);
     try (var projected = JsonlPreprojection.create(path, rules, config.maxBufferSize())) {
-      return readInternal(path, eventProjection, projected, sizeBefore, mtimeBefore, null);
+      return readInternal(path, eventProjection, projected, before, null);
     }
   }
 
@@ -176,10 +163,9 @@ public final class JsonlReader {
       throws IOException {
     Objects.requireNonNull(sink, "sink 不得为 null");
     if (!sink.isEmpty()) throw new IllegalArgumentException("sink 必须为空");
-    long sizeBefore = Files.size(path);
-    long mtimeBefore = Files.getLastModifiedTime(path).toMillis();
+    var before = SourceFileState.read(path);
     try (var projected = JsonlPreprojection.create(path, rules, config.maxBufferSize())) {
-      return readInternal(path, eventProjection, projected, sizeBefore, mtimeBefore, sink);
+      return readInternal(path, eventProjection, projected, before, sink);
     }
   }
 
@@ -187,8 +173,7 @@ public final class JsonlReader {
       Path path,
       UnaryOperator<JsonNode> eventProjection,
       JsonlPreprojection projected,
-      long sizeBefore,
-      long mtimeBefore,
+      SourceFileState before,
       List<JsonNode> sink)
       throws IOException {
     Objects.requireNonNull(path, "path 不得为 null");
@@ -213,7 +198,9 @@ public final class JsonlReader {
         BoundedPhysicalLineReader reader =
             new BoundedPhysicalLineReader(
                 new InputStreamReader(
-                    Files.newInputStream(projected == null ? path : projected.projected()),
+                    Files.newInputStream(
+                        projected == null ? path : projected.projected(),
+                        java.nio.file.LinkOption.NOFOLLOW_LINKS),
                     utf8ReportingDecoder()))) {
       BoundedPhysicalLineReader.Line physical;
       long byteOffset = 0;
@@ -422,9 +409,7 @@ public final class JsonlReader {
     }
 
     // 读取后快照：检测活跃写入
-    long sizeAfter = Files.size(path);
-    long mtimeAfter = Files.getLastModifiedTime(path).toMillis();
-    if (sizeAfter != sizeBefore || mtimeAfter != mtimeBefore) {
+    if (!before.stillCurrent(path)) {
       // 文件在读取期间被修改，数据可能不完整
       diagnostics.add(
           buildWarnDiagnostic(

@@ -62,6 +62,13 @@ public final class CodexDiscovery {
    * @return 按 sessionId 排序的会话发现结果列表
    */
   public static List<CodexSessionDiscovery> discoverSessionsWithMetadata(Path rootPath) {
+    if (rootPath == null) return List.of();
+    return discoverSessionsWithMetadata(
+        rootPath, CodexDiscovery::isSubagentRolloutFile, new RolloutFiles(rootPath, ignored -> ""));
+  }
+
+  static List<CodexSessionDiscovery> discoverSessionsWithMetadata(
+      Path rootPath, java.util.function.Predicate<Path> subagent, RolloutFiles rollouts) {
     if (rootPath == null || !Files.isDirectory(rootPath)) {
       return List.of();
     }
@@ -103,36 +110,16 @@ public final class CodexDiscovery {
       }
     }
 
-    // 第四步：过滤 index-only entries 中的 subagent sessions（与 Python 对齐）
-    Map<String, Map<String, String>> filteredIndexEntries = new LinkedHashMap<>();
-    for (String id : indexEntries.keySet()) {
-      if (excludedThreadIds.contains(id)) {
-        continue;
-      }
-      if (!topLevelThreads.containsKey(id)) {
-        // index-only entry：需要通过 rollout 文件的 session_meta 判断是否为 subagent
-        Path rolloutFile = locateRolloutFile(rootPath, id, null);
-        if (isSubagentRolloutFile(rolloutFile)) {
-          LOG.log(Level.FINE, "跳过 index-only subagent session: {0}", id);
-          continue;
-        }
-      }
-      filteredIndexEntries.put(id, indexEntries.get(id));
-    }
-
-    // 第五步：对每个会话定位 rollout 文件
+    // 只接受本轮来源实际枚举的路径。旧库可能保留归档前的位置，或指向源根之外。
     List<CodexSessionDiscovery> results = new ArrayList<>();
     for (String sessionId : allSessionIds) {
-      if (!filteredIndexEntries.containsKey(sessionId) && !topLevelThreads.containsKey(sessionId)) {
-        // 被 subagent 过滤掉的 index-only entry
-        continue;
-      }
       Map<String, String> threadInfo = topLevelThreads.get(sessionId);
-      Map<String, String> indexEntry = filteredIndexEntries.get(sessionId);
-
-      Path rolloutFile = locateRolloutFile(rootPath, sessionId, threadInfo);
-      boolean hasFile = Files.isRegularFile(rolloutFile);
-
+      Map<String, String> indexEntry = indexEntries.get(sessionId);
+      String path = threadInfo == null ? "" : threadInfo.getOrDefault("rollout_path", "");
+      Path rolloutFile = rollouts.locate(sessionId, path);
+      boolean hasFile = rollouts.files().contains(rolloutFile);
+      // threads 条目可能早于归属更正，已明确标记为子会话的正文不能再次成为顶层。
+      if (hasFile && subagent.test(rolloutFile)) continue;
       results.add(
           new CodexSessionDiscovery(sessionId, threadInfo, indexEntry, rolloutFile, hasFile));
     }
@@ -243,42 +230,8 @@ public final class CodexDiscovery {
     return entries;
   }
 
-  /**
-   * 定位 rollout 文件路径。
-   *
-   * <p>优先使用 threads.db 中的 rollout_path，否则在 sessions/ 目录树中搜索。
-   */
-  private static Path locateRolloutFile(
-      Path rootPath, String sessionId, Map<String, String> threadInfo) {
-    // 优先使用 threads.db 中的 rollout_path
-    if (threadInfo != null) {
-      String rolloutPath = threadInfo.getOrDefault("rollout_path", "");
-      if (!rolloutPath.isEmpty()) {
-        Path p = Path.of(rolloutPath);
-        if (Files.isRegularFile(p)) {
-          return p;
-        }
-      }
-    }
-
-    // 在 sessions/ 目录树中搜索
+  private static Path missingRollout(Path rootPath, String sessionId) {
     Path sessionsDir = rootPath.resolve(CodexConstants.SESSIONS_DIR);
-    if (Files.isDirectory(sessionsDir)) {
-      Path found = searchRolloutInDir(sessionsDir, sessionId);
-      if (found != null) {
-        return found;
-      }
-    }
-
-    // 在 archived_sessions/ 目录中搜索
-    Path archivedDir = rootPath.resolve(CodexConstants.ARCHIVED_SESSION_DIR);
-    if (Files.isDirectory(archivedDir)) {
-      Path found = searchRolloutInFlatDir(archivedDir, sessionId);
-      if (found != null) {
-        return found;
-      }
-    }
-
     // 文件不存在：返回明确的缺失标记，不把 glob 或 sessionId 解释成文件路径。
     String missingFilename =
         "missing-rollout-"
@@ -290,49 +243,77 @@ public final class CodexDiscovery {
     return sessionsDir.resolve(missingFilename);
   }
 
-  /** 在 sessions/ 子树中搜索 rollout 文件。 */
-  private static Path searchRolloutInDir(Path dir, String sessionId) {
-    try (DirectoryStream<Path> stream = Files.newDirectoryStream(dir)) {
-      for (Path entry : stream) {
-        if (SourcePathOps.isHidden(entry)) {
-          continue;
-        }
-        if (Files.isDirectory(entry)) {
-          Path found = searchRolloutInDir(entry, sessionId);
-          if (found != null) {
-            return found;
-          }
-        } else if (Files.isRegularFile(entry)) {
-          String name = entry.getFileName().toString();
-          if (name.endsWith(".jsonl") && name.contains(sessionId)) {
-            return entry;
-          }
-        }
-      }
-    } catch (IOException e) {
-      LOG.log(Level.FINE, "搜索 rollout 文件失败: " + dir, e);
-    }
-    return null;
-  }
+  /** 顶层定位和子关系使用同一轮清单。日期树递归，归档只看直属文件，均不跟随链接。 */
+  static final class RolloutFiles {
+    final Path root;
+    final Map<Path, Object> epochs = new LinkedHashMap<>();
+    final Set<String> uncertain = new LinkedHashSet<>();
+    private final Set<Path> paths = new LinkedHashSet<>();
+    private final Map<String, Path> named = new LinkedHashMap<>();
+    private final Set<Path> unnamed = new LinkedHashSet<>();
+    private final java.util.function.Function<Path, String> identity;
+    private boolean loaded;
 
-  /** 在 archived_sessions/ 扁平目录中搜索 rollout 文件。 */
-  private static Path searchRolloutInFlatDir(Path dir, String sessionId) {
-    try (DirectoryStream<Path> stream = Files.newDirectoryStream(dir)) {
-      for (Path entry : stream) {
-        if (SourcePathOps.isHidden(entry)) {
-          continue;
+    RolloutFiles(Path root, java.util.function.Function<Path, String> identity) {
+      this.root = root.toAbsolutePath().normalize();
+      this.identity = identity;
+    }
+
+    /** 以真实文件头定位。没有身份信息的旧文件才按受管路径或文件名回退。 */
+    Path locate(String id, String stored) {
+      files();
+      Path known = named.get(id);
+      if (known != null) return known;
+      if (!stored.isEmpty()) {
+        Path path = Path.of(stored).toAbsolutePath().normalize();
+        if (unnamed.contains(path)) return path;
+      }
+      for (Path path : unnamed) {
+        if (path.getFileName().toString().contains(id)) return path;
+      }
+      return missingRollout(root, id);
+    }
+
+    Set<Path> files() {
+      if (!loaded) {
+        try {
+          collect(root.resolve(CodexConstants.SESSIONS_DIR), true);
+          collect(root.resolve(CodexConstants.ARCHIVED_SESSION_DIR), false);
+          for (Path path : paths) {
+            String id = identity.apply(path);
+            if (id.isBlank()) unnamed.add(path);
+            else named.putIfAbsent(id, path);
+          }
+          loaded = true;
+        } catch (IOException failure) {
+          throw new java.io.UncheckedIOException(failure);
         }
-        if (Files.isRegularFile(entry)) {
+      }
+      return paths;
+    }
+
+    private void collect(Path dir, boolean recursive) throws IOException {
+      if (Files.notExists(dir, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+          || Files.isSymbolicLink(dir)) return;
+      epochs.put(
+          dir, Files.getAttribute(dir, "unix:ctime", java.nio.file.LinkOption.NOFOLLOW_LINKS));
+      try (DirectoryStream<Path> stream = Files.newDirectoryStream(dir)) {
+        for (Path entry : stream) {
+          if (SourcePathOps.isHidden(entry)) continue;
+          var attrs =
+              Files.readAttributes(
+                  entry,
+                  java.nio.file.attribute.BasicFileAttributes.class,
+                  java.nio.file.LinkOption.NOFOLLOW_LINKS);
           String name = entry.getFileName().toString();
-          if (name.endsWith(".jsonl") && name.contains(sessionId)) {
-            return entry;
+          if (recursive && attrs.isDirectory()) collect(entry, true);
+          else if (name.endsWith(".jsonl")) {
+            if (attrs.isRegularFile()) paths.add(entry);
+            else if (name.startsWith("rollout-")) uncertain.add(name);
           }
         }
       }
-    } catch (IOException e) {
-      LOG.log(Level.FINE, "搜索 archived rollout 文件失败: " + dir, e);
     }
-    return null;
   }
 
   /**
@@ -448,7 +429,9 @@ public final class CodexDiscovery {
   /** 按物理行隔离编码验证，读取首个非空行，不对后续正文解码。 */
   static String readMetadataLine(Path path) throws IOException {
     // UTF-8 最多四字节一字符，独立限制原始字节和解码后的长度。
-    try (var input = new BufferedInputStream(Files.newInputStream(path));
+    try (var input =
+            new BufferedInputStream(
+                Files.newInputStream(path, java.nio.file.LinkOption.NOFOLLOW_LINKS), 256);
         var line = new ByteArrayOutputStream()) {
       for (int i = 0; i < 4 * 65536; i++) {
         int next = input.read();

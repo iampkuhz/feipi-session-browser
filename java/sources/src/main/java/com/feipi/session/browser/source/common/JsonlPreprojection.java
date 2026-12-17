@@ -95,7 +95,7 @@ public final class JsonlPreprojection implements AutoCloseable {
           Reader input =
               new BufferedReader(
                   new InputStreamReader(
-                      Files.newInputStream(source),
+                      Files.newInputStream(source, java.nio.file.LinkOption.NOFOLLOW_LINKS),
                       StandardCharsets.UTF_8
                           .newDecoder()
                           .onMalformedInput(CodingErrorAction.REPORT)
@@ -123,7 +123,9 @@ public final class JsonlPreprojection implements AutoCloseable {
 
   private static void copy(Path source, Path ranges, Path target, Path positions)
       throws IOException {
-    try (var input = new BufferedInputStream(Files.newInputStream(source));
+    try (var input =
+            new BufferedInputStream(
+                Files.newInputStream(source, java.nio.file.LinkOption.NOFOLLOW_LINKS));
         var intervals = new DataInputStream(new BufferedInputStream(Files.newInputStream(ranges)));
         var output = new BufferedOutputStream(Files.newOutputStream(target));
         var lines =

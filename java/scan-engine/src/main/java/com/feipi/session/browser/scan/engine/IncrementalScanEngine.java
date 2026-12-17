@@ -8,12 +8,12 @@ import com.feipi.session.browser.scan.artifact.NormalizedArtifactWriter;
 import com.feipi.session.browser.source.spi.BoundedStream;
 import com.feipi.session.browser.source.spi.Candidate;
 import com.feipi.session.browser.source.spi.SourceAdapter;
+import com.feipi.session.browser.source.spi.SourceNormalizationInputs;
 import com.feipi.session.browser.source.spi.SourceRoot;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Clock;
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -37,7 +37,7 @@ import org.slf4j.LoggerFactory;
  *   <li>写入 {@code scan_log} 行（{@code mode = 'incremental'}）。
  *   <li>加载 sessions 表中全部已索引会话的指纹数据。
  *   <li>检查 scan logic version，判断是否需要重建。
- *   <li>遍历每个源条目：发现候选项 → 状态分类 → age cutoff 过滤 → 处理需要更新的候选项。
+ *   <li>遍历每个源条目：发现候选项 → 状态分类 → 处理需要更新的候选项。
  *   <li>更新 scan logic version。
  *   <li>完成 {@code scan_log} 行。
  *   <li>返回 {@link IncrementalScanSummary}。
@@ -107,7 +107,7 @@ public final class IncrementalScanEngine {
    *
    * @param indexWriter index 写入端口
    * @param config 扫描配置
-   * @param maxAgeSeconds 可选的会话 age 上限（秒），null 表示不过滤
+   * @param maxAgeSeconds 调度窗口（秒），不限制已发现的变化
    * @return 增量扫描汇总
    * @throws NullPointerException 当参数为 null 时
    */
@@ -123,7 +123,7 @@ public final class IncrementalScanEngine {
    *
    * @param indexWriter index 写入端口
    * @param config 扫描配置
-   * @param maxAgeSeconds 可选的会话 age 上限（秒），null 表示不过滤
+   * @param maxAgeSeconds 调度窗口（秒），不限制已发现的变化
    * @param cancelToken 可选的取消令牌，null 表示不取消
    * @return 增量扫描汇总
    * @throws CancellationException 当扫描被取消时
@@ -144,7 +144,7 @@ public final class IncrementalScanEngine {
    *
    * @param indexWriter index 写入端口
    * @param config 扫描配置
-   * @param maxAgeSeconds 可选的会话 age 上限（秒），null 表示不过滤
+   * @param maxAgeSeconds 调度窗口（秒），不限制已发现的变化
    * @param cancelToken 可选的取消令牌，null 表示不取消
    * @param progress 可选的进度回调，null 表示不报告进度
    * @return 增量扫描汇总
@@ -159,7 +159,7 @@ public final class IncrementalScanEngine {
       ScanProgress progress) {
     var fatal = new ScanFatalDiagnostics("incremental");
     try {
-      return scan(indexWriter, config, maxAgeSeconds, cancelToken, progress, fatal);
+      return scan(indexWriter, config, cancelToken, progress, fatal);
     } catch (Error error) {
       fatal.report(error);
       throw error;
@@ -169,7 +169,6 @@ public final class IncrementalScanEngine {
   private IncrementalScanSummary scan(
       IndexWriterPort indexWriter,
       ScanConfig config,
-      Double maxAgeSeconds,
       ScanCancelToken cancelToken,
       ScanProgress progress,
       ScanFatalDiagnostics fatal) {
@@ -278,10 +277,7 @@ public final class IncrementalScanEngine {
         }
       }
 
-      // 计算 age cutoff 时间戳
-      // scan logic 版本变化会先清空旧索引，此时必须完整重建；若继续套用 hot/warm
-      // cutoff，会把窗口外的历史会话永久从索引中删除。
-      String cutoffIso = rebuildTriggered ? null : computeAgeCutoff(maxAgeSeconds);
+      var published = storedFingerprints;
 
       // 5. 处理各源
       List<ScanIssue> issues = new ArrayList<>();
@@ -290,13 +286,24 @@ public final class IncrementalScanEngine {
       int[] stateCounts = new int[4]; // 状态计数：新增、变化、未变、可重试
       int successCount = 0;
       int errorCount = 0;
-      int skippedByAgeCount = 0;
+      int skippedCount = 0;
       int totalCandidates = 0;
 
       int processedInBatch = 0;
 
       for (ScanConfig.SourceEntry entry : config.sourceEntries()) {
-        String agentValue = entry.adapter().sourceId().getValue();
+        var adapter =
+            entry
+                .adapter()
+                .forScan(
+                    (key, version) -> {
+                      var previous = published.get(key);
+                      return previous != null
+                          && !previous.filePath().isEmpty()
+                          && CandidateMetadataFingerprint.matches(
+                              version, previous.candidateMetadataFingerprint());
+                    });
+        String agentValue = adapter.sourceId().getValue();
 
         // agent 过滤
         if (!config.isAgentAllowed(agentValue)) {
@@ -306,7 +313,7 @@ public final class IncrementalScanEngine {
 
         fatal.at("ROOT_CHECK", agentValue);
         // 根目录安全检查
-        SourceRoot root = entry.adapter().checkRoot(entry.rootPath());
+        SourceRoot root = adapter.checkRoot(entry.rootPath());
         if (!root.isSafe()) {
           issues.add(
               new ScanIssue(
@@ -329,7 +336,8 @@ public final class IncrementalScanEngine {
           String discoverPhase = "discover:" + agentValue;
           long phaseStart = System.nanoTime();
           if (progress != null) progress.onPhaseStart(discoverPhase);
-          candidates = entry.adapter().discover(entry.rootPath());
+          candidates =
+              adapter.discover(entry.rootPath(), () -> publishedInputs(published, agentValue));
           if (progress != null)
             progress.onPhaseEnd(discoverPhase, (System.nanoTime() - phaseStart) / 1_000_000);
         } catch (Exception e) {
@@ -348,6 +356,7 @@ public final class IncrementalScanEngine {
         // 逐候选处理
         int progressCount = 0;
         int sourceSuccessCount = 0;
+        var ownership = new OwnershipChanges(agentValue, issues);
         for (Candidate candidate : candidates.orderedItems()) {
           // 取消检查
           if (cancelToken != null) {
@@ -361,8 +370,9 @@ public final class IncrementalScanEngine {
           CandidateState state;
           if (stored == null) {
             state = CandidateState.NEW;
-          } else if (rebuildTriggered) {
-            // scan logic version 变化，全部视为 CHANGED
+          } else if (rebuildTriggered
+              || candidate.aliases().keySet().stream().anyMatch(published::containsKey)) {
+            // 旧库可能同时留下了权威记录和别名，必须在同一事务内核实并修正。
             state = CandidateState.CHANGED;
           } else {
             state = FingerprintComparator.compare(candidate, stored);
@@ -376,8 +386,9 @@ public final class IncrementalScanEngine {
             case RETRYABLE -> stateCounts[3]++;
           }
 
-          // UNCHANGED 不读写 artifact/DB
-          if (state == CandidateState.UNCHANGED && !rebuildTriggered) {
+          // 来源暂缺时保留原指纹与制品，下一轮重新发现。
+          if (state == CandidateState.RETRYABLE
+              || (state == CandidateState.UNCHANGED && !rebuildTriggered)) {
             progressCount++;
             if (progress != null) {
               progress.onCandidateProcessed(agentValue, progressCount, sourceCount);
@@ -385,47 +396,16 @@ public final class IncrementalScanEngine {
             continue;
           }
 
-          // Age cutoff 过滤
-          if (cutoffIso != null) {
-            boolean skipByAge = false;
-            if (stored != null) {
-              // 已索引候选：使用 stored.endedAt
-              String endedAt = stored.endedAt();
-              if (!endedAt.isEmpty() && endedAt.compareTo(cutoffIso) < 0) {
-                skipByAge = true;
-              }
-            } else {
-              // NEW 候选：使用 fingerprint.lastModifiedMs
-              long lastModifiedMs = candidate.fingerprint().lastModifiedMs();
-              if (lastModifiedMs > 0) {
-                Instant lastModified = Instant.ofEpochMilli(lastModifiedMs);
-                Instant cutoffInstant = Instant.parse(cutoffIso);
-                if (lastModified.isBefore(cutoffInstant)) {
-                  skipByAge = true;
-                }
-              }
-            }
-            if (skipByAge) {
-              skippedByAgeCount++;
-              progressCount++;
-              if (progress != null) {
-                progress.onCandidateProcessed(agentValue, progressCount, sourceCount);
-              }
-              continue;
-            }
-          }
-
-          // 处理需要更新的候选项
+          // 发现的新输入和已确认的变化均在本轮发布，不能再用旧时间过滤。
           FullScanEngine.CandidateResult result;
           if (FullScanEngine.isTranscriptMissing(candidate)) {
             result =
-                FullScanEngine.processTranscriptMissingCandidate(
-                    candidate, entry.adapter(), indexWriter);
+                FullScanEngine.processTranscriptMissingCandidate(candidate, adapter, indexWriter);
           } else {
             result =
                 FullScanEngine.processCandidate(
                     candidate,
-                    entry.adapter(),
+                    adapter,
                     config,
                     indexWriter,
                     normalizationEngine,
@@ -437,21 +417,20 @@ public final class IncrementalScanEngine {
             case SUCCESS -> {
               successCount++;
               sourceSuccessCount++;
-              perSourceCount.merge(entry.adapter().sourceId(), 1, Integer::sum);
+              if (!FullScanEngine.isTranscriptMissing(candidate)) {
+                ownership.written.add(sessionKey);
+              }
+              ownership.retire(result.mergedSessions());
+              perSourceCount.merge(adapter.sourceId(), 1, Integer::sum);
               perSourceCountByValue.merge(agentValue, 1, Integer::sum);
             }
-            case SKIPPED -> skippedByAgeCount++;
-            case QUARANTINED -> {
-              if (stored != null && !rebuildTriggered) {
-                try {
-                  indexWriter.removeIndexedSession(sessionKey);
-                } catch (RuntimeException e) {
-                  issues.add(
-                      fatal.setupFailure(
-                          ScanIssue.ScanPhase.INDEX_WRITE, "SCAN_QUARANTINE_REMOVE_FAILED", e));
-                }
-              }
-            }
+            case SKIPPED -> skippedCount++;
+            case QUARANTINED ->
+                ownership.isolated.put(
+                    sessionKey,
+                    SourceNormalizationInputs.transcriptPath(candidate)
+                        .toAbsolutePath()
+                        .normalize());
             case ERROR -> {
               errorCount++;
               issues.add(result.issue(sessionKey, agentValue));
@@ -474,6 +453,9 @@ public final class IncrementalScanEngine {
           }
         }
 
+        if (!scanFailed && issues.isEmpty()) {
+          ownership.reconcile(adapter, entry.rootPath(), candidates, published, indexWriter, fatal);
+        }
         if (progress != null) {
           progress.onSourceEnd(agentValue, sourceSuccessCount);
         }
@@ -492,6 +474,9 @@ public final class IncrementalScanEngine {
             new ScanIssue("", "codex", ScanIssue.ScanPhase.PARSE, "", "SCAN_NO_VALID_CANDIDATES"));
       }
       scanFailed = scanFailed || !issues.isEmpty() || errorCount > 0;
+
+      // 最后一项或最终刷新期间也可能收到取消。与父写入一起回滚已撤下的独立行。
+      if (cancelToken != null) cancelToken.throwIfCancelled();
 
       // 7. 完成 scan_log
       fatal.at("SCAN_LOG_FINISH", "");
@@ -530,13 +515,13 @@ public final class IncrementalScanEngine {
           stateCounts[0],
           stateCounts[1],
           stateCounts[2],
-          skippedByAgeCount,
+          skippedCount,
           errorCount,
           (System.nanoTime() - startNanos) / 1_000_000);
       return new IncrementalScanSummary(
           totalCandidates,
           successCount,
-          skippedByAgeCount,
+          skippedCount,
           Math.max(errorCount, issues.size()),
           duration,
           scanLogIdFinal,
@@ -583,20 +568,6 @@ public final class IncrementalScanEngine {
     return scan(indexWriter, config, null);
   }
 
-  /**
-   * 计算 age cutoff 的 ISO 时间戳。
-   *
-   * @param maxAgeSeconds 会话 age 上限（秒），null 表示不过滤
-   * @return ISO 8601 时间戳字符串，null 表示不过滤
-   */
-  private String computeAgeCutoff(Double maxAgeSeconds) {
-    if (maxAgeSeconds == null || maxAgeSeconds <= 0) {
-      return null;
-    }
-    Instant cutoff = clock.instant().minusSeconds(maxAgeSeconds.longValue());
-    return cutoff.toString();
-  }
-
   /** 构建错误汇总。 */
   private static IncrementalScanSummary buildErrorSummary(
       long startMs, ScanIssue issue, long scanLogId) {
@@ -604,5 +575,149 @@ public final class IncrementalScanEngine {
     ScanSummary base =
         new ScanSummary(0, 0, 0, 1, endMs - startMs, scanLogId, Map.of(), List.of(issue));
     return IncrementalScanSummary.fromBase(base, 0, 0, 0, 0, false);
+  }
+
+  /** 只向当前来源提供已提交的路径、版本与子件归属。 */
+  private static SourceAdapter.PublishedInputs publishedInputs(
+      Map<String, StoredSessionFingerprint> published, String agent) {
+    var locations = new LinkedHashMap<String, Path>();
+    var versions = new LinkedHashMap<String, String>();
+    var merged = new java.util.HashSet<String>();
+    for (var old : published.values()) {
+      if (!old.agent().equals(agent)) continue;
+      if (!old.filePath().isEmpty()) {
+        locations.put(old.sessionKey(), Path.of(old.filePath()).normalize());
+      }
+      versions.put(old.sessionKey(), old.candidateMetadataFingerprint());
+      merged.addAll(CandidateMetadataFingerprint.mergedKeys(old.candidateMetadataFingerprint()));
+    }
+    return new SourceAdapter.PublishedInputs(
+        Map.copyOf(locations),
+        Map.copyOf(versions),
+        key -> !merged.isEmpty() && merged.contains(CandidateMetadataFingerprint.keyDigest(key)));
+  }
+
+  /** 同来源每个键本轮只允许一种去向。先核对全部旧归属，再在写入事务中撤下旧行。 */
+  private static final class OwnershipChanges {
+    private final String agent;
+    private final List<ScanIssue> issues;
+    private final java.util.Set<String> written = new java.util.HashSet<>();
+    private final Map<String, Path> isolated = new LinkedHashMap<>();
+    private final Map<String, Path> retirements = new LinkedHashMap<>();
+
+    OwnershipChanges(String agent, List<ScanIssue> issues) {
+      this.agent = agent;
+      this.issues = issues;
+    }
+
+    void retire(Map<String, Path> sessions) {
+      for (var item : sessions.entrySet()) {
+        if (retirements.putIfAbsent(item.getKey(), item.getValue()) != null) {
+          issues.add(ownershipConflict(item.getKey(), agent));
+        }
+      }
+    }
+
+    void reconcile(
+        SourceAdapter adapter,
+        Path root,
+        BoundedStream<Candidate> candidates,
+        Map<String, StoredSessionFingerprint> published,
+        IndexWriterPort writer,
+        ScanFatalDiagnostics fatal) {
+      if (written.isEmpty() && isolated.isEmpty() && retirements.isEmpty()) return;
+      for (String owner : written) {
+        try {
+          retire(adapter.quarantinedChildren(root, owner));
+        } catch (IOException e) {
+          issues.add(ownershipConflict(owner, agent));
+          return;
+        }
+      }
+      // 独立候选不能同时作为另一行的子件或别名，即使其中一份被隔离。
+      if (!retirements.isEmpty()) {
+        for (var top : candidates.orderedItems()) {
+          if (retirements.containsKey(top.sessionKey())) {
+            issues.add(ownershipConflict(top.sessionKey(), agent));
+            return;
+          }
+        }
+      }
+      retire(isolated);
+      if (!issues.isEmpty() || !checkPreviousChildren(published)) return;
+      for (var item : retirements.entrySet()) {
+        String key = item.getKey();
+        var old = published.get(key);
+        try {
+          if ((isolated.containsKey(key)
+                  && !adapter.confirmsQuarantinedRoot(root, key, item.getValue()))
+              || (old != null && !matchesPrevious(adapter, root, old, item.getValue()))) {
+            issues.add(ownershipConflict(key, agent));
+            return;
+          }
+        } catch (IOException e) {
+          issues.add(ownershipConflict(key, agent));
+          return;
+        }
+      }
+      for (String key : retirements.keySet()) {
+        if (!published.containsKey(key)) continue;
+        try {
+          writer.removeIndexedSession(key);
+        } catch (RuntimeException e) {
+          String code =
+              isolated.containsKey(key)
+                  ? "SCAN_QUARANTINE_REMOVE_FAILED"
+                  : "SCAN_MERGED_SESSION_REMOVE_FAILED";
+          issues.add(fatal.setupFailure(ScanIssue.ScanPhase.INDEX_WRITE, code, e));
+          return;
+        }
+      }
+    }
+
+    private boolean matchesPrevious(
+        SourceAdapter adapter, Path root, StoredSessionFingerprint old, Path current)
+        throws IOException {
+      if (!agent.equals(old.agent())) return false;
+      if (old.filePath().isEmpty()) return true;
+      Path previous = Path.of(old.filePath()).normalize();
+      return previous.equals(current)
+          || adapter.confirmsMergedSessionMove(
+              root, old.sessionKey(), previous, current, old.candidateMetadataFingerprint());
+    }
+
+    /** 旧根被改写或撤下时，所有已计量子件都要有去向。保留的旧根不得与新归属重叠。 */
+    private boolean checkPreviousChildren(Map<String, StoredSessionFingerprint> published) {
+      var accounted = new java.util.HashSet<String>();
+      for (var old : published.values()) {
+        if (!agent.equals(old.agent())) continue;
+        var children = CandidateMetadataFingerprint.mergedKeys(old.candidateMetadataFingerprint());
+        if (children.isEmpty()) continue;
+        if (accounted.isEmpty()) {
+          written.forEach(key -> accounted.add(CandidateMetadataFingerprint.keyDigest(key)));
+          retirements
+              .keySet()
+              .forEach(key -> accounted.add(CandidateMetadataFingerprint.keyDigest(key)));
+        }
+        boolean replaced =
+            written.contains(old.sessionKey()) || retirements.containsKey(old.sessionKey());
+        for (var child : children) {
+          if (replaced != accounted.contains(child)) {
+            issues.add(ownershipConflict(old.sessionKey(), agent));
+            return false;
+          }
+        }
+      }
+      return true;
+    }
+  }
+
+  private static ScanIssue ownershipConflict(String key, String agent) {
+    return new ScanIssue(
+        key,
+        agent,
+        ScanIssue.ScanPhase.INDEX_WRITE,
+        "Cannot confirm unique merged session",
+        "SCAN_MERGED_SESSION_CONFLICT");
   }
 }

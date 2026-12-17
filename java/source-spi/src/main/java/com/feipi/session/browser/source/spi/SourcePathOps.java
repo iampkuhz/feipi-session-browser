@@ -75,7 +75,7 @@ public final class SourcePathOps {
     try {
       MessageDigest digest = MessageDigest.getInstance(HASH_ALGORITHM);
       byte[] buffer = new byte[READ_BUFFER_SIZE];
-      try (var input = Files.newInputStream(filePath)) {
+      try (var input = Files.newInputStream(filePath, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
         int bytesRead;
         while ((bytesRead = input.read(buffer)) != -1) {
           digest.update(buffer, 0, bytesRead);

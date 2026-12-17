@@ -10,11 +10,11 @@ import com.feipi.session.browser.source.common.JsonNodeReaders;
 import com.feipi.session.browser.source.common.JsonNodeSpool;
 import com.feipi.session.browser.source.common.JsonlReader;
 import com.feipi.session.browser.source.common.JsonlReaderResult;
+import com.feipi.session.browser.source.common.SourceInputs;
 import com.feipi.session.browser.source.common.SourceTitleTexts;
 import com.feipi.session.browser.source.json.JsonCandidateParser;
 import com.feipi.session.browser.source.json.JsonRecordTypes;
 import com.feipi.session.browser.source.json.JsonSourceRecordMapper;
-import com.feipi.session.browser.source.qoder.QoderDiscovery.QoderDiscoveredSession;
 import com.feipi.session.browser.source.qoder.QoderDiscovery.QoderDiscoveryResult;
 import com.feipi.session.browser.source.qoder.QoderDiscovery.SourceKind;
 import com.feipi.session.browser.source.spi.BoundedStream;
@@ -45,6 +45,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.Set;
+import java.util.function.BiPredicate;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -88,6 +89,7 @@ public final class QoderSourceAdapter implements SourceAdapter {
   private static final String DEFAULT_QODER_MODEL = "Qwen-3.6-Plus";
 
   private final JsonlReader jsonlReader;
+  private final BiPredicate<String, String> published;
 
   /** 使用默认 JSONL 读取器配置创建适配器。 */
   public QoderSourceAdapter() {
@@ -100,8 +102,17 @@ public final class QoderSourceAdapter implements SourceAdapter {
    * @param jsonlReader JSONL 读取器实例，不得为 null
    */
   public QoderSourceAdapter(JsonlReader jsonlReader) {
-    Objects.requireNonNull(jsonlReader, "jsonlReader 不得为 null");
-    this.jsonlReader = jsonlReader;
+    this(jsonlReader, (key, version) -> false);
+  }
+
+  private QoderSourceAdapter(JsonlReader reader, BiPredicate<String, String> published) {
+    this.jsonlReader = Objects.requireNonNull(reader, "jsonlReader 不得为 null");
+    this.published = published;
+  }
+
+  @Override
+  public SourceAdapter forScan(BiPredicate<String, String> published) {
+    return new QoderSourceAdapter(jsonlReader, published);
   }
 
   @Override
@@ -151,42 +162,80 @@ public final class QoderSourceAdapter implements SourceAdapter {
    */
   @Override
   public BoundedStream<Candidate> discover(Path rootPath) {
+    return discover(rootPath, PublishedInputs::empty);
+  }
+
+  @Override
+  public BoundedStream<Candidate> discover(
+      Path rootPath, java.util.function.Supplier<PublishedInputs> previous) {
     Objects.requireNonNull(rootPath, "rootPath 不得为 null");
+    var last = previous.get();
+    var prior = last.locations();
 
-    QoderDiscoveryResult discoveryResult = QoderDiscovery.discoverSessionsStructured(rootPath);
-    Map<String, String> canonicalMap = QoderDiscovery.buildCanonicalIdMap(discoveryResult);
-
-    // 收集 projects/ 已发现的 canonical session IDs（小写），用于 cache 去重
-    Set<String> projectsSessionIds = new HashSet<>();
-    for (QoderDiscoveredSession s : discoveryResult.sessions()) {
-      if (s.sourceKind() == SourceKind.PROJECTS) {
-        projectsSessionIds.add(s.sessionId().toLowerCase(Locale.ROOT));
-      }
-    }
-
+    QoderDiscoveryResult discoveryResult =
+        QoderDiscovery.discover(rootPath, dir -> dir.getFileName().toString());
+    var recovery = new HashMap<Path, List<Path>>();
+    var projects = new HashMap<Path, String>();
+    var inventory = new SourceInputs.Inventory();
+    var cache = rootPath.resolve(QoderConstants.CACHE_PROJECTS_DIR);
+    var ownership = new QoderOwnership(rootPath, discoveryResult.sessions(), last);
     List<Candidate> candidates = new ArrayList<>();
-    for (QoderDiscoveredSession disc : discoveryResult.sessions()) {
+    for (var disc : ownership.selected()) {
+      var claims = ownership.aliases(disc.path());
+      var copies = ownership.copies(disc.path());
       try {
-        // cache 去重：如果短 ID 映射到的 UUID 已在 projects 中，跳过
-        if (disc.sourceKind() == SourceKind.CACHE) {
-          String shortId = disc.sessionId().toLowerCase(Locale.ROOT);
-          String canonicalId = canonicalMap.get(shortId);
-          if (canonicalId != null && projectsSessionIds.contains(canonicalId)) {
-            continue;
-          }
-        }
-
-        SourceFingerprint fp = fingerprint(disc.path());
-        String canonicalSessionId = canonicalSessionId(disc, canonicalMap);
+        String canonicalSessionId = disc.sessionId();
         String sessionKey = "qoder:" + canonicalSessionId;
+        Path projectDir =
+            disc.sourceKind() == SourceKind.CACHE
+                ? cache.resolve(cache.relativize(disc.path()).getName(0))
+                : null;
+        var dependencies =
+            QoderOwnership.dependencies(
+                disc.path(),
+                projectDir == null
+                    ? List.of()
+                    : recovery.computeIfAbsent(projectDir, QoderDiscovery::recoveryFiles),
+                claims,
+                copies);
+        var inputs =
+            inventory.capture(
+                sourceId(),
+                disc.path(),
+                dependencies,
+                Map.of("source", disc.sourceKind().name(), "project", disc.projectKey()));
+        inputs = QoderOwnership.identify(inputs, disc.path());
+        var unchanged = inputs.unchanged(sessionKey, published);
+        if (unchanged.isPresent() && claims.keySet().stream().noneMatch(prior::containsKey)) {
+          candidates.add(unchanged.get());
+          continue;
+        }
+        SourceFingerprint fp = fingerprint(disc.path());
+        if (fp.contentHash().isEmpty()) throw new IOException("Cannot fingerprint transcript");
         QoderCandidateMetadata discoveredMeta =
             inspectCandidateFile(disc.path(), canonicalSessionId, disc.sourceKind());
-        String projectKey = meaningfulProject(discoveredMeta.cwd(), disc.projectKey());
+        String projectKey =
+            meaningfulProject(
+                discoveredMeta.cwd(),
+                projectDir == null
+                    ? disc.projectKey()
+                    : projects.computeIfAbsent(projectDir, QoderDiscovery::cacheProjectKey));
         if (projectKey.isEmpty()) {
           projectKey = canonicalSessionId;
         }
 
         Map<String, String> meta = new HashMap<>();
+        inputs.attach(meta);
+        if (projectDir == null
+            && (!claims.isEmpty()
+                || ownership.hasExactCache(canonicalSessionId)
+                || prior.containsKey(sessionKey))) {
+          meta.put("requireProjectBody", "true");
+        }
+        if (projectDir != null)
+          meta.put(
+              "cacheProjectDepth",
+              Integer.toString(projectDir.relativize(disc.path()).getNameCount()));
         meta.put("source_kind", disc.sourceKind().name().toLowerCase(Locale.ROOT));
         putIfNotEmpty(meta, "title", discoveredMeta.title());
         putIfNotEmpty(meta, "cwd", discoveredMeta.cwd());
@@ -198,9 +247,11 @@ public final class QoderSourceAdapter implements SourceAdapter {
         putIfPositive(meta, "cacheWriteTokens", discoveredMeta.cacheWriteTokens());
         putIfPositive(meta, "totalTokens", discoveredMeta.totalTokens());
         meta.putAll(discoveredMeta.tokenMetadata());
-        Candidate candidate = new Candidate(fp, sessionKey, projectKey, Map.copyOf(meta));
+        Candidate candidate = new Candidate(fp, sessionKey, projectKey, meta, claims, copies);
         candidates.add(candidate);
       } catch (Exception e) {
+        if (!copies.isEmpty() || !claims.isEmpty())
+          throw new IllegalStateException("Qoder ownership unavailable", e);
         LOG.log(Level.FINE, "跳过无法处理的会话文件: " + disc.path(), e);
       }
     }
@@ -210,25 +261,10 @@ public final class QoderSourceAdapter implements SourceAdapter {
         candidates, SourceConstants.MAX_CANDIDATES_PER_DISCOVERY, Optional.of(bySessionKey));
   }
 
-  /**
-   * 构建与 Python 主分支对齐的 session key。
-   *
-   * <p>格式：{@code qoder:{canonical_session}}。对 cache 来源的会话，使用 canonical map 将短 ID 映射为完整 UUID。
-   */
-  private static String canonicalSessionId(
-      QoderDiscoveredSession disc, Map<String, String> canonicalMap) {
-    String sessionId = disc.sessionId();
-
-    // cache 短 ID → 完整 UUID
-    if (disc.sourceKind() == SourceKind.CACHE) {
-      String shortId = sessionId.toLowerCase(Locale.ROOT);
-      String canonicalId = canonicalMap.get(shortId);
-      if (canonicalId != null) {
-        sessionId = canonicalId;
-      }
-    }
-
-    return sessionId;
+  @Override
+  public boolean confirmsMergedSessionMove(
+      Path root, String sessionKey, Path previous, Path current, String previousVersion) {
+    return QoderOwnership.moved(root, sessionKey, previous, current, previousVersion);
   }
 
   private QoderCandidateMetadata inspectCandidateFile(
@@ -880,13 +916,55 @@ public final class QoderSourceAdapter implements SourceAdapter {
    */
   @Override
   public SourceResult parse(Candidate candidate, CancellationSignal cancellation) {
-    return JsonCandidateParser.parse(
+    return SourceInputs.parse(
         candidate,
-        cancellation,
-        jsonlReader,
-        QoderSourceAdapter::extractEventType,
-        QoderSourceAdapter::collectEventDiagnostics,
-        (diagnostics, eventCount) -> {});
+        () -> {
+          Path path = Path.of(candidate.fingerprint().locator());
+          int depth = Integer.parseInt(candidate.metadata().getOrDefault("cacheProjectDepth", "0"));
+          Path project = path;
+          for (int i = 0; i < depth; i++) project = project.getParent();
+          return SourceInputs.capture(
+              sourceId(),
+              path,
+              QoderOwnership.dependencies(
+                  path,
+                  depth == 0 ? List.of() : QoderDiscovery.recoveryFiles(project),
+                  candidate.aliases(),
+                  candidate.copies()),
+              Map.of());
+        },
+        () -> {
+          try {
+            if (!QoderOwnership.identical(
+                Path.of(candidate.fingerprint().locator()), candidate.copies())) {
+              return new SourceResult.Fatal(
+                  List.of(), "同一 Qoder 会话有多份不同正文", "QODER_SESSION_CONFLICT");
+            }
+          } catch (IOException error) {
+            return SourceResult.Fatal.ioFailure("QODER_COPY_READ_FAILED", error);
+          }
+          var result =
+              JsonCandidateParser.parse(
+                  candidate,
+                  cancellation,
+                  jsonlReader,
+                  QoderSourceAdapter::extractEventType,
+                  QoderSourceAdapter::collectEventDiagnostics,
+                  (diagnostics, eventCount) -> {});
+          // 空文件或仅含未知事件的项目不能替换有效缓存。
+          if (candidate.metadata().containsKey("requireProjectBody")
+              && result instanceof SourceResult.Success success
+              && success.records().stream()
+                  .allMatch(
+                      record -> QoderConstants.EVENT_TYPE_UNKNOWN.equals(record.eventType()))) {
+            try (success) {
+              return new SourceResult.RetryableIncomplete(List.of(), "Qoder project not ready");
+            } catch (IOException failure) {
+              return SourceResult.Fatal.ioFailure("SOURCE_RESOURCE_CLOSE_FAILED", failure);
+            }
+          }
+          return result;
+        });
   }
 
   private static void collectEventDiagnostics(

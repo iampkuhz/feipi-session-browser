@@ -19,6 +19,34 @@ class CodexRolloutQuarantineTest {
   @TempDir Path directory;
 
   @Test
+  void coldRolloutChangesSurviveReopenAndArePublishedOnlyOnce() throws Exception {
+    var config = config("cold");
+    Path file = rollout("cold");
+    var oldTime = java.nio.file.attribute.FileTime.fromMillis(1000);
+    Files.setLastModifiedTime(file, oldTime);
+    try (var connection = connect()) {
+      var writer = new SqliteIndexWriter(connection);
+      assertThat(new FullScanEngine().scan(writer, config).successCount()).isEqualTo(1);
+    }
+    for (boolean replace : List.of(false, true)) {
+      Path target = replace ? file.resolveSibling("next") : file;
+      String project = replace ? "project" : "another";
+      Files.writeString(target, transcript("cold").replace("project", project));
+      Files.setLastModifiedTime(target, oldTime);
+      if (replace) Files.move(target, file, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+      try (var connection = connect()) {
+        var writer = new SqliteIndexWriter(connection);
+        var engine = new IncrementalScanEngine();
+        var scan = engine.scan(writer, config, 1.0);
+        assertThat(scan.rebuildTriggered()).isFalse();
+        assertThat(scan.successCount()).isEqualTo(1);
+        assertThat(sql(connection, "SELECT cwd FROM sessions")).isEqualTo("/synthetic/" + project);
+        assertThat(engine.scan(writer, config, 86400.0).unchangedCount()).isEqualTo(1);
+      }
+    }
+  }
+
+  @Test
   void fullScanPublishesOnlyValidRolloutsAndIncrementalRemovesTheOldIndexAndCanRetry()
       throws Exception {
     var config = config("bad", "valid");

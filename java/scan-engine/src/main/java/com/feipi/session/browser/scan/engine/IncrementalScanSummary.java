@@ -21,7 +21,7 @@ import java.util.Map;
  *
  * @param totalCandidates 发现的候选项总数
  * @param successCount 成功处理的候选项数（new + changed 中成功的）
- * @param skippedCount 因非指纹原因跳过的候选项数（如 age cutoff、agent 过滤）
+ * @param skippedCount 因非指纹原因跳过的候选项数（如来源主动跳过）
  * @param errorCount 处理失败的候选项数
  * @param scanDurationMs 扫描总耗时（毫秒）
  * @param scanLogId scan_log 表记录 ID

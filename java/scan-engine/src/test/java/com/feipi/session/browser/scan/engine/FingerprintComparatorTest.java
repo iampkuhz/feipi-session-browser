@@ -70,27 +70,25 @@ class FingerprintComparatorTest {
   }
 
   @Test
-  void mtimeEqualReturnsUnchanged() {
+  void mtimeEqualWithoutSnapshotRequiresRead() {
     // 候选项 mtime（2000ms = 2.0s）不大于存储 mtime（2.0s）
     Candidate candidate = makeCandidate(100, 2000L);
     StoredSessionFingerprint stored =
         new StoredSessionFingerprint(
             "session-1", "/stored/path.jsonl", 2.0, "claude_code", "", "", "", "");
 
-    assertThat(FingerprintComparator.compare(candidate, stored))
-        .isEqualTo(CandidateState.UNCHANGED);
+    assertThat(FingerprintComparator.compare(candidate, stored)).isEqualTo(CandidateState.CHANGED);
   }
 
   @Test
-  void mtimeOlderReturnsUnchanged() {
+  void mtimeOlderWithoutSnapshotRequiresRead() {
     // 候选项 mtime（1000ms = 1.0s）小于存储 mtime（2.0s）
     Candidate candidate = makeCandidate(100, 1000L);
     StoredSessionFingerprint stored =
         new StoredSessionFingerprint(
             "session-1", "/stored/path.jsonl", 2.0, "claude_code", "", "", "", "");
 
-    assertThat(FingerprintComparator.compare(candidate, stored))
-        .isEqualTo(CandidateState.UNCHANGED);
+    assertThat(FingerprintComparator.compare(candidate, stored)).isEqualTo(CandidateState.CHANGED);
   }
 
   @Test
@@ -124,7 +122,7 @@ class FingerprintComparatorTest {
         new StoredSessionFingerprint(
             "session-1", "/stored/path.jsonl", 1.5, "claude_code", "", "", "", "");
     assertThat(FingerprintComparator.compare(candidate1, stored1))
-        .isEqualTo(CandidateState.UNCHANGED);
+        .isEqualTo(CandidateState.CHANGED);
 
     // 候选项 mtime 1501ms = 1.501s > stored 1.500s
     Candidate candidate2 = makeCandidate(100, 1501L);
@@ -133,8 +131,8 @@ class FingerprintComparatorTest {
   }
 
   @Test
-  void sizeDoesNotAffectMtimeDecision() {
-    // size 不同但 mtime 相同 → UNCHANGED
+  void sizeMismatchRequiresRead() {
+    // size 不同但 mtime 相同 → CHANGED
     SourceFingerprint fp =
         new SourceFingerprint(
             "test.jsonl", SourceId.CLAUDE_CODE, 999, 2000L, Optional.empty(), Optional.empty());
@@ -143,8 +141,7 @@ class FingerprintComparatorTest {
         new StoredSessionFingerprint(
             "session-1", "/stored/path.jsonl", 2.0, "claude_code", "", "", "", "");
 
-    assertThat(FingerprintComparator.compare(candidate, stored))
-        .isEqualTo(CandidateState.UNCHANGED);
+    assertThat(FingerprintComparator.compare(candidate, stored)).isEqualTo(CandidateState.CHANGED);
   }
 
   @Test

@@ -31,6 +31,44 @@ import java.util.Objects;
  */
 public interface SourceAdapter {
 
+  /** 仅由来源适配器生成，随会话写入的输入版本。 */
+  String INPUT_VERSION = "sourceInputVersion";
+
+  /**
+   * 创建单轮使用的适配器。没有快速判据的来源继续完整发现。
+   *
+   * @param published 判断会话及其输入版本是否已成功发布
+   * @return 供本轮发现与解析共用的适配器
+   */
+  default SourceAdapter forScan(java.util.function.BiPredicate<String, String> published) {
+    return this;
+  }
+
+  /**
+   * 核实本轮已隔离的关联子件。仅用于与诊断和旧位置交叉核对，不能作为已归并的调用。
+   *
+   * @param root 当前来源根目录
+   * @param owner 本轮成功写入的根会话键
+   * @return 唯一子会话键及其规范绝对路径
+   * @throws IOException 已隔离的子件身份不再可靠
+   */
+  default Map<String, Path> quarantinedChildren(Path root, String owner) throws IOException {
+    return Map.of();
+  }
+
+  /** 确认本轮明确隔离的顶层文件仍是该来源中唯一且未变的会话，文件名本身不足以认领旧账。 */
+  default boolean confirmsQuarantinedRoot(Path root, String sessionKey, Path file)
+      throws IOException {
+    return false;
+  }
+
+  /** 已归并子会话与原独立行位置不同时，由来源确认是否为同一会话的唯一新位置。 默认不允许用不同位置替换已发布的独立行。 */
+  default boolean confirmsMergedSessionMove(
+      Path root, String sessionKey, Path previous, Path current, String previousVersion)
+      throws IOException {
+    return false;
+  }
+
   /**
    * 返回该适配器处理的源标识。
    *
@@ -101,6 +139,29 @@ public interface SourceAdapter {
    * @return 有界确定性候选项流
    */
   BoundedStream<Candidate> discover(Path rootPath);
+
+  /**
+   * 仅供本轮发现使用的同来源发布证据，独立行和已归入父行的调用分别查询。
+   *
+   * @param locations 已发布的独立文件位置
+   * @param versions 已发布的输入版本，含无正文的占位行
+   * @param wasMerged 检查子件是否确实计入过已发布的父会话
+   */
+  record PublishedInputs(
+      /* 独立文件位置 */ Map<String, Path> locations,
+      /* 输入版本 */ Map<String, String> versions,
+      /* 已计入的子会话 */ java.util.function.Predicate<String> wasMerged) {
+    /** 全量发现不依赖已有索引。 */
+    public static PublishedInputs empty() {
+      return new PublishedInputs(Map.of(), Map.of(), key -> false);
+    }
+  }
+
+  /** 按需核对本来源上次发布的路径。全量与不涉及键变更的来源只按现有文件发现。 */
+  default BoundedStream<Candidate> discover(
+      Path rootPath, java.util.function.Supplier<PublishedInputs> previous) {
+    return discover(rootPath);
+  }
 
   /**
    * 为指定源文件生成指纹。

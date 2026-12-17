@@ -46,7 +46,7 @@ public final class QoderDiscovery {
   private static final Logger LOG = Logger.getLogger(QoderDiscovery.class.getName());
 
   /** 匹配 UUID 格式：8-4-4-4-12 十六进制。 */
-  private static final Pattern UUID_PATTERN =
+  static final Pattern UUID_PATTERN =
       Pattern.compile(
           "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$");
 
@@ -114,6 +114,10 @@ public final class QoderDiscovery {
    * @return 结构化发现结果
    */
   public static QoderDiscoveryResult discoverSessionsStructured(Path rootPath) {
+    return discover(rootPath, QoderDiscovery::cacheProjectKey);
+  }
+
+  static QoderDiscoveryResult discover(Path rootPath, Function<Path, String> cacheKey) {
     if (rootPath == null || !Files.isDirectory(rootPath)) {
       return new QoderDiscoveryResult(List.of());
     }
@@ -141,14 +145,7 @@ public final class QoderDiscovery {
     // 遍历 cache/projects/ 目录
     Path cacheProjectsDir = rootPath.resolve(QoderConstants.CACHE_PROJECTS_DIR);
     if (Files.isDirectory(cacheProjectsDir)) {
-      collectSessionsWithKey(
-          cacheProjectsDir,
-          SourceKind.CACHE,
-          projectDir -> {
-            // cache project_key = 第一层目录名，去掉末尾 hash
-            return cacheProjectKey(projectDir);
-          },
-          allSessions);
+      collectSessionsWithKey(cacheProjectsDir, SourceKind.CACHE, cacheKey, allSessions);
     }
 
     allSessions.sort(Comparator.comparing(s -> s.path().toString()));
@@ -185,36 +182,30 @@ public final class QoderDiscovery {
    * @return 短 ID (lowercase) → 完整 UUID (lowercase) 的不可变映射
    */
   public static Map<String, String> buildCanonicalIdMap(QoderDiscoveryResult result) {
-    // 从 projects/ 收集完整 UUID
-    List<String> fullUuids = new ArrayList<>();
-    for (QoderDiscoveredSession s : result.sessions()) {
-      if (s.sourceKind() == SourceKind.PROJECTS && UUID_PATTERN.matcher(s.sessionId()).matches()) {
-        fullUuids.add(s.sessionId().toLowerCase(Locale.ROOT));
+    var uuids = new java.util.TreeSet<String>();
+    for (var session : result.sessions()) {
+      if (session.sourceKind() == SourceKind.PROJECTS
+          && UUID_PATTERN.matcher(session.sessionId()).matches()) {
+        uuids.add(session.sessionId().toLowerCase(Locale.ROOT));
       }
     }
-
-    // 从 cache/ 收集短 ID
-    List<String> shortIds = new ArrayList<>();
-    for (QoderDiscoveredSession s : result.sessions()) {
-      if (s.sourceKind() == SourceKind.CACHE && !UUID_PATTERN.matcher(s.sessionId()).matches()) {
-        shortIds.add(s.sessionId().toLowerCase(Locale.ROOT));
-      }
-    }
-
-    // 前缀匹配：仅唯一匹配时建立映射
     Map<String, String> canonicalMap = new LinkedHashMap<>();
-    for (String shortId : shortIds) {
-      List<String> matches = new ArrayList<>();
-      for (String uuid : fullUuids) {
-        if (uuid.startsWith(shortId)) {
-          matches.add(uuid);
-        }
-      }
-      if (matches.size() == 1) {
-        canonicalMap.put(shortId, matches.get(0));
-      }
+    for (var session : result.sessions()) {
+      if (session.sourceKind() != SourceKind.CACHE
+          || UUID_PATTERN.matcher(session.sessionId()).matches()) continue;
+      String key = session.sessionId().toLowerCase(Locale.ROOT);
+      String owner = uniquePrefix(uuids, key);
+      if (owner != null) canonicalMap.put(key, owner);
     }
     return Map.copyOf(canonicalMap);
+  }
+
+  /** 按字典序只需检查第一个可能匹配的 UUID 及其后继。 */
+  static String uniquePrefix(java.util.NavigableSet<String> uuids, String key) {
+    String match = uuids.ceiling(key);
+    if (match == null || !match.startsWith(key)) return null;
+    String next = uuids.higher(match);
+    return next != null && next.startsWith(key) ? null : match;
   }
 
   /**
@@ -229,7 +220,7 @@ public final class QoderDiscovery {
     return HASH_SUFFIX_PATTERN.matcher(rawKey).replaceAll("");
   }
 
-  private static String cacheProjectKey(Path projectDir) {
+  static String cacheProjectKey(Path projectDir) {
     String leaf = stripHashSuffix(projectDir.getFileName().toString());
     String recovered = recoverAbsoluteProjectPath(projectDir, leaf);
     return recovered.isBlank() ? leaf : recovered;
@@ -242,23 +233,26 @@ public final class QoderDiscovery {
     Pattern absoluteProject =
         Pattern.compile(
             "(/Users/[^\"'\\s<>)]*" + Pattern.quote("/" + projectLeaf) + ")(?:[/\"'\\s<>)]|$)");
-    try (Stream<Path> stream = Files.walk(projectDir, 5)) {
-      for (Path file :
-          stream
-              .filter(Files::isRegularFile)
-              .filter(QoderDiscovery::isProjectRecoveryFile)
-              .sorted()
-              .limit(MAX_CACHE_PROJECT_FILES_FOR_PATH_RECOVERY)
-              .toList()) {
-        String found = recoverAbsoluteProjectPathFromFile(file, absoluteProject);
-        if (!found.isBlank()) {
-          return found;
-        }
+    for (Path file : recoveryFiles(projectDir)) {
+      String found = recoverAbsoluteProjectPathFromFile(file, absoluteProject);
+      if (!found.isBlank()) {
+        return found;
       }
-    } catch (IOException e) {
-      LOG.log(Level.FINEST, "恢复 Qoder cache project 绝对路径失败: " + projectDir, e);
     }
     return "";
+  }
+
+  static List<Path> recoveryFiles(Path projectDir) {
+    try (Stream<Path> stream = Files.walk(projectDir, 5)) {
+      return stream
+          .filter(path -> Files.isRegularFile(path, java.nio.file.LinkOption.NOFOLLOW_LINKS))
+          .filter(QoderDiscovery::isProjectRecoveryFile)
+          .sorted()
+          .limit(MAX_CACHE_PROJECT_FILES_FOR_PATH_RECOVERY)
+          .toList();
+    } catch (IOException failure) {
+      throw new java.io.UncheckedIOException(failure);
+    }
   }
 
   private static boolean isProjectRecoveryFile(Path file) {
@@ -343,7 +337,8 @@ public final class QoderDiscovery {
     List<Path> dirs = new ArrayList<>();
     try (DirectoryStream<Path> stream = Files.newDirectoryStream(dir)) {
       for (Path entry : stream) {
-        if (Files.isDirectory(entry) && !SourcePathOps.isHidden(entry)) {
+        if (Files.isDirectory(entry, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+            && !SourcePathOps.isHidden(entry)) {
           dirs.add(entry);
         }
       }
@@ -373,7 +368,7 @@ public final class QoderDiscovery {
                 if (SourcePathOps.isHidden(path)) {
                   return false;
                 }
-                if (!Files.isRegularFile(path)) {
+                if (!Files.isRegularFile(path, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
                   return false;
                 }
                 // 检查路径中是否存在隐藏的祖先目录

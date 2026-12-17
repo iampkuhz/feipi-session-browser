@@ -81,8 +81,26 @@ public final class ClaudeDiscovery {
     Path projectsDir = rootPath.resolve(ClaudeConstants.PROJECTS_DIR);
     List<ClaudeSessionDiscovery> results = new ArrayList<>(history.size());
 
+    var seen = new java.util.HashSet<Path>();
     for (ClaudeHistoryEntry entry : history) {
       Path transcriptFile = locateTranscript(projectsDir, entry);
+      if (Files.isRegularFile(transcriptFile)) {
+        try {
+          // 大小写不敏感的卷上，以文件系统返回的真实拼写统一同一份历史记录。
+          Path real = transcriptFile.toRealPath();
+          if (real.toString()
+              .equalsIgnoreCase(transcriptFile.toAbsolutePath().normalize().toString())) {
+            transcriptFile = real;
+            if (!seen.add(real)) continue;
+            String name = real.getFileName().toString();
+            String id =
+                name.substring(0, name.length() - ClaudeConstants.SESSION_FILE_SUFFIX.length());
+            entry = new ClaudeHistoryEntry(id, entry.project(), entry.display(), entry.timestamp());
+          }
+        } catch (IOException failure) {
+          throw new java.io.UncheckedIOException(failure);
+        }
+      }
       boolean hasFile = Files.isRegularFile(transcriptFile);
       results.add(new ClaudeSessionDiscovery(entry, transcriptFile, hasFile));
     }
@@ -111,12 +129,15 @@ public final class ClaudeDiscovery {
 
     // 搜索所有项目目录（兼容会话在多个 project 中出现）
     try (var stream = Files.list(projectsDir)) {
-      for (Path projectDir : stream.filter(Files::isDirectory).sorted().toList()) {
+      var directories = stream.filter(Files::isDirectory).sorted().toList();
+      for (Path projectDir : directories) {
         Path found = projectDir.resolve(entry.sessionId() + ".jsonl");
         if (Files.isRegularFile(found)) {
           return found;
         }
-        // 检查子目录（subagent 文件）
+      }
+      // 所有项目的独立正文优先，不能让排序靠前的同名子件遮住另一份正文。
+      for (Path projectDir : directories) {
         Path subagentFound = findInSubdirs(projectDir, entry.sessionId() + ".jsonl");
         if (subagentFound != null) {
           return subagentFound;
@@ -133,16 +154,26 @@ public final class ClaudeDiscovery {
   /** 在子目录中递归查找指定文件名的第一个匹配。 */
   private static Path findInSubdirs(Path dir, String fileName) {
     try (var walk = Files.walk(dir, 3)) {
-      return walk.filter(
-              p ->
-                  !p.equals(dir)
-                      && Files.isRegularFile(p)
-                      && p.getFileName().toString().equals(fileName))
+      return walk.filter(p -> !p.equals(dir) && Files.isRegularFile(p) && matchesName(p, fileName))
           .findFirst()
           .orElse(null);
     } catch (IOException e) {
       LOG.log(Level.FINEST, "子目录搜索失败: " + dir, e);
       return null;
+    }
+  }
+
+  /** 历史中的另一种拼写必须确实指向此文件，不能据此折叠区分大小写的不同正文。 */
+  static boolean matchesName(Path file, String name) {
+    String actual = file.getFileName().toString();
+    if (actual.equals(name)) return true;
+    if (!actual.equalsIgnoreCase(name)) return false;
+    Path alias = file.resolveSibling(name);
+    try {
+      return Files.isRegularFile(alias, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+          && Files.isSameFile(file, alias);
+    } catch (IOException failure) {
+      throw new java.io.UncheckedIOException(failure);
     }
   }
 

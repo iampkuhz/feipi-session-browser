@@ -69,8 +69,8 @@ class FullScanEngineTest {
             SourceId.CODEX,
             Files.size(source),
             1000,
-            Optional.empty(),
-            Optional.empty());
+            Optional.of(com.feipi.session.browser.source.spi.SourcePathOps.computeSha256(source)),
+            Optional.of("SHA-256"));
     Map<String, String> metadata = new java.util.LinkedHashMap<>();
     var writer = SqliteTestHelper.createIndexWriter(conn);
     var engine = new IncrementalScanEngine();
