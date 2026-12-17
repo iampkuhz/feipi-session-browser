@@ -188,6 +188,82 @@ class CodexSessionOwnershipTest {
     ledger(true);
   }
 
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+  void spellingChangeRetiresOnlyThePreviousIndependentRow(boolean damaged) throws Exception {
+    seed(false);
+    changeRole(false);
+    var previous = Files.move(child(), child().resolveSibling("rollout-t00-child.jsonl"));
+    scan();
+    ledger(false);
+
+    // 经中间名移动，避免同一文件在不区分大小写的卷上被当成无需移动。
+    Files.move(previous, child());
+    if (damaged) damageChild();
+    else changeRole(true);
+    var current = Files.move(child(), child().resolveSibling("rollout-T00-child.jsonl"));
+    for (int pass = 0; pass < 2; pass++) {
+      scan();
+      if (damaged) assertQuarantined();
+      else ledger(true);
+    }
+    Files.writeString(current, body("child", 90, EDGE));
+    scan();
+    ledger(true, 114);
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+  void linkAtPreviousLocationIsNotASpellingChange(boolean symbolic) throws Exception {
+    seed(false);
+    var current = Files.move(child(), child().resolveSibling("rollout-new-child.jsonl"));
+    if (symbolic) Files.createSymbolicLink(child(), current);
+    else Files.createLink(child(), current);
+    assertConflict();
+    Files.delete(child());
+    scan();
+    ledger(true);
+  }
+
+  @Test
+  void renamedAncestorAndAtomicReplacementRetireTheOldRow() throws Exception {
+    seed(false);
+    changeRole(false);
+    var folder = Files.createDirectory(child().resolveSibling("fixture"));
+    var previous = Files.move(child(), folder.resolve(child().getFileName()));
+    scan();
+    ledger(false);
+
+    var time = Files.getLastModifiedTime(previous);
+    var temporary = Files.move(folder, folder.resolveSibling("temporary"));
+    var renamed = Files.move(temporary, folder.resolveSibling("FiXTURe"));
+    var destination = renamed.resolve(previous.getFileName());
+    changeRole(true);
+    Files.setLastModifiedTime(child(), time);
+    Files.move(child(), destination, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+    scan();
+    ledger(true);
+    scan();
+    ledger(true);
+  }
+
+  @Test
+  void symlinkInPreviousParentCannotProveAMove() throws Exception {
+    seed(false);
+    changeRole(false);
+    var folder = Files.createDirectory(child().resolveSibling("former"));
+    Files.move(child(), folder.resolve(child().getFileName()));
+    scan();
+    ledger(false);
+    var moved = Files.move(folder, folder.resolveSibling("new"));
+    Files.writeString(moved.resolve(child().getFileName()), body("child", 15, EDGE));
+    Files.createSymbolicLink(folder, moved);
+    assertConflict();
+    Files.delete(folder);
+    scan();
+    ledger(true);
+  }
+
   @Test
   void archivedPairRetiresOnlyTheMovedChild() throws Exception {
     seed(false);

@@ -33,7 +33,9 @@ import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.PositiveOrZero;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -152,9 +154,23 @@ public final class CodexSourceAdapter implements SourceAdapter {
         || !isRolloutLocation(base, previous, id)
         || !isRolloutLocation(base, current, id)) return false;
 
-    // 未知或不可读不等于不存在。悬空链接同样占据原位置。
-    return scan.confirmedLocation(base, id, current)
-        && Files.notExists(previous, java.nio.file.LinkOption.NOFOLLOW_LINKS);
+    return previousLocationClear(previous, current) && scan.confirmedLocation(base, id, current);
+  }
+
+  /** 不区分大小写的卷上，旧拼写仍可命中唯一的新条目。硬链接共享文件标识，不能仅凭标识撤账。 */
+  private static boolean previousLocationClear(Path previous, Path current) throws IOException {
+    if (Files.notExists(previous, LinkOption.NOFOLLOW_LINKS)) return true;
+    var old =
+        Files.readAttributes(
+            previous, "unix:isRegularFile,nlink,fileKey", LinkOption.NOFOLLOW_LINKS);
+    if (!Boolean.TRUE.equals(old.get("isRegularFile"))
+        || !Integer.valueOf(1).equals(old.get("nlink"))) {
+      return false;
+    }
+    var file = Files.readAttributes(current, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+    return file.isRegularFile()
+        && file.fileKey() != null
+        && file.fileKey().equals(old.get("fileKey"));
   }
 
   private static boolean isRolloutLocation(Path base, Path file, String id) {
