@@ -355,7 +355,7 @@ public final class IncrementalScanEngine {
         // 逐候选处理
         int progressCount = 0;
         int sourceSuccessCount = 0;
-        var merged = new LinkedHashMap<String, Path>();
+        var replacements = new LinkedHashMap<String, Path>();
         var written = new java.util.HashSet<String>();
         for (Candidate candidate : candidates.orderedItems()) {
           // 取消检查
@@ -419,7 +419,7 @@ public final class IncrementalScanEngine {
               sourceSuccessCount++;
               if (!FullScanEngine.isTranscriptMissing(candidate)) written.add(sessionKey);
               for (var child : result.mergedSessions().entrySet()) {
-                if (merged.putIfAbsent(child.getKey(), child.getValue()) != null) {
+                if (replacements.putIfAbsent(child.getKey(), child.getValue()) != null) {
                   issues.add(ownershipConflict(child.getKey(), agentValue));
                 }
               }
@@ -461,17 +461,32 @@ public final class IncrementalScanEngine {
         }
 
         if (!written.isEmpty() && issues.isEmpty() && !scanFailed) {
-          checkPreviousChildren(adapter, published, written, merged.keySet(), issues);
+          // 只撤下已写入根会话明确隔离的子件，隔离不写入父件的归并指纹。
+          for (String owner : written) {
+            try {
+              for (var child : adapter.quarantinedChildren(entry.rootPath(), owner).entrySet()) {
+                if (replacements.putIfAbsent(child.getKey(), child.getValue()) != null) {
+                  issues.add(ownershipConflict(child.getKey(), agentValue));
+                }
+              }
+            } catch (IOException e) {
+              issues.add(ownershipConflict(owner, agentValue));
+              break;
+            }
+          }
+          if (issues.isEmpty()) {
+            checkPreviousChildren(agentValue, published, written, replacements.keySet(), issues);
+          }
         }
-        if (!merged.isEmpty() && issues.isEmpty() && !scanFailed) {
+        if (!replacements.isEmpty() && issues.isEmpty() && !scanFailed) {
           // 回滚整轮冲突，避免只发布父记录而让原独立行继续参与计量。
           for (Candidate top : candidates.orderedItems()) {
-            if (merged.containsKey(top.sessionKey())) {
+            if (replacements.containsKey(top.sessionKey())) {
               issues.add(ownershipConflict(top.sessionKey(), agentValue));
             }
           }
           try {
-            for (var item : merged.entrySet()) {
+            for (var item : replacements.entrySet()) {
               if (!issues.isEmpty()) break;
               var old = published.get(item.getKey());
               if (old == null) continue;
@@ -639,12 +654,11 @@ public final class IncrementalScanEngine {
 
   /** 原父行重写或被上层收录时，逐一核实旧子去向。保留的父行不能与新行重复计量。 */
   private static void checkPreviousChildren(
-      SourceAdapter adapter,
+      String agent,
       Map<String, StoredSessionFingerprint> published,
       java.util.Set<String> written,
-      java.util.Set<String> merged,
+      java.util.Set<String> replacements,
       List<ScanIssue> issues) {
-    String agent = adapter.sourceId().getValue();
     var accounted = new java.util.HashSet<String>();
     for (var old : published.values()) {
       if (!agent.equals(old.agent())) continue;
@@ -652,13 +666,11 @@ public final class IncrementalScanEngine {
       if (children.isEmpty()) continue;
       if (accounted.isEmpty()) {
         written.forEach(key -> accounted.add(CandidateMetadataFingerprint.keyDigest(key)));
-        merged.forEach(key -> accounted.add(CandidateMetadataFingerprint.keyDigest(key)));
-        adapter
-            .quarantinedChildren()
-            .forEach(key -> accounted.add(CandidateMetadataFingerprint.keyDigest(key)));
+        replacements.forEach(key -> accounted.add(CandidateMetadataFingerprint.keyDigest(key)));
       }
       // 原父会话也可能成为子会话，此时旧行将在同一事务内撤下。
-      boolean replaced = written.contains(old.sessionKey()) || merged.contains(old.sessionKey());
+      boolean replaced =
+          written.contains(old.sessionKey()) || replacements.contains(old.sessionKey());
       for (var child : children) {
         if (replaced != accounted.contains(child)) {
           issues.add(ownershipConflict(old.sessionKey(), agent));

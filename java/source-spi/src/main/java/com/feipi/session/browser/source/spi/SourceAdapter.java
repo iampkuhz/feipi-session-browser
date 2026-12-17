@@ -44,9 +44,16 @@ public interface SourceAdapter {
     return this;
   }
 
-  /** 返回本轮已明确诊断并单独隔离的关联子会话键。不能据此撤下已有独立行。 */
-  default java.util.Set<String> quarantinedChildren() {
-    return java.util.Set.of();
+  /**
+   * 核实本轮已隔离的关联子件。仅用于与诊断和旧位置交叉核对，不能作为已归并的调用。
+   *
+   * @param root 当前来源根目录
+   * @param owner 本轮成功写入的根会话键
+   * @return 唯一子会话键及其规范绝对路径
+   * @throws IOException 已隔离的子件身份不再可靠
+   */
+  default Map<String, Path> quarantinedChildren(Path root, String owner) throws IOException {
+    return Map.of();
   }
 
   /** 已归并子会话与原独立行位置不同时，由来源确认是否为同一会话的唯一新位置。 默认不允许用不同位置替换已发布的独立行。 */

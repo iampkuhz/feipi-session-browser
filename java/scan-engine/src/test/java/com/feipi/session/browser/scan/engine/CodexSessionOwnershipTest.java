@@ -143,11 +143,13 @@ class CodexSessionOwnershipTest {
     ledger(true);
   }
 
-  @Test
-  void changedDestinationAfterParentWriteCannotRetireOldRow() throws Exception {
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+  void changedDestinationAfterParentWriteCannotRetireOldRow(boolean damaged) throws Exception {
     seed(false);
-    archive();
-    Path target = root.resolve("archived_sessions/rollout-child.jsonl");
+    if (damaged) damageChild();
+    else archive();
+    Path target = damaged ? child() : root.resolve("archived_sessions/rollout-child.jsonl");
     try (var conn = open()) {
       var progress =
           new ScanProgress() {
@@ -296,9 +298,11 @@ class CodexSessionOwnershipTest {
     ledger(true);
   }
 
-  @Test
-  void childRemovalFailureDoesNotCommitParentOrItsFingerprint() throws Exception {
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+  void childRemovalFailureDoesNotCommitParentOrItsFingerprint(boolean damaged) throws Exception {
     seed(false);
+    if (damaged) damageChild();
     try (var conn = open();
         var stmt = conn.createStatement()) {
       stmt.execute(
@@ -313,7 +317,8 @@ class CodexSessionOwnershipTest {
     }
     ledger(false);
     scan();
-    ledger(true);
+    if (damaged) assertQuarantined();
+    else ledger(true);
   }
 
   @org.junit.jupiter.params.ParameterizedTest
@@ -351,12 +356,12 @@ class CodexSessionOwnershipTest {
     Files.writeString(parent, body("parent", 20, ""));
     scan();
     ledger(false);
-    Files.writeString(parent, body("parent", 20, "") + SPAWN);
     var saved = Files.readAllBytes(child());
-    Files.write(child(), new byte[] {(byte) 0xc3, 0x28}, java.nio.file.StandardOpenOption.APPEND);
+    damageChild();
     scan();
     ledger(false);
     Files.write(child(), saved);
+    Files.writeString(parent, body("parent", 20, "") + SPAWN);
     scan();
     ledger(true);
   }
@@ -591,6 +596,173 @@ class CodexSessionOwnershipTest {
     assertOriginalOwners();
     if (duplicate) Files.delete(other);
     else Files.writeString(leaf, saved);
+    scan();
+    assertNestedOwners();
+  }
+
+  private void damageChild() throws Exception {
+    Files.write(child(), new byte[] {(byte) 0xc3, 0x28}, java.nio.file.StandardOpenOption.APPEND);
+  }
+
+  private void assertQuarantined() throws Exception {
+    assertOwners("codex:parent/22/token_usage_record:parent-r");
+    try (var conn = open();
+        var stmt = conn.createStatement();
+        var rows =
+            stmt.executeQuery(
+                """
+            SELECT (SELECT count(*) FROM session_artifacts),
+                   (SELECT count(*) FROM index_metadata WHERE key='scan_candidate_metadata:codex:child')
+            """)) {
+      assertThat(rows.next()).isTrue();
+      assertThat(rows.getInt(1)).isOne();
+      assertThat(rows.getInt(2)).isZero();
+    }
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+  void confirmedQuarantineRetiresPriorIndependentRowAndAllowsRepair(boolean moved)
+      throws Exception {
+    seed(false);
+    damageChild();
+    var original = Files.readAllBytes(child());
+    if (moved) archive();
+    var file = moved ? root.resolve("archived_sessions/rollout-child.jsonl") : child();
+    scan();
+    assertQuarantined();
+    scan();
+    assertQuarantined();
+    assertThat(Files.readAllBytes(file)).isEqualTo(original);
+    Files.writeString(file, body("child", 90, EDGE));
+    scan();
+    ledger(true, 114);
+  }
+
+  @Test
+  void quarantineDoesNotProveThatAnOccupiedOldPathWasMoved() throws Exception {
+    seed(false);
+    damageChild();
+    archive();
+    Files.createSymbolicLink(child(), root.resolve("absent"));
+    assertConflict();
+    Files.delete(child());
+    scan();
+    assertQuarantined();
+  }
+
+  @Test
+  void quarantineCannotDiscardAnUnaccountedGrandchild() throws Exception {
+    seedThreeSessions();
+    adoptMiddle(false);
+    damageChild();
+    try (var conn = open()) {
+      var result = new IncrementalScanEngine().scan(new SqliteIndexWriter(conn), config());
+      assertThat(result.issues())
+          .extracting(ScanIssue::code)
+          .contains("SCAN_MERGED_SESSION_CONFLICT");
+    }
+    assertOriginalOwners();
+    adoptMiddle(false);
+    scan();
+    assertNestedOwners();
+  }
+
+  private static String inheritedChild(String copiedParent) {
+    var header = EDGE + ",\"forked_from_id\":\"parent\",\"subagent_history_start_ordinal\":2";
+    var lines = body("child", 15, header).lines().toList();
+    var history = new java.util.ArrayList<>(lines);
+    history.add(1, "{\"type\":\"session_meta\",\"payload\":{\"id\":\"" + copiedParent + "\"}}");
+    var text = new StringBuilder();
+    for (int i = 0; i < history.size(); i++) {
+      text.append("{\"ordinal\":")
+          .append(i)
+          .append(',')
+          .append(history.get(i).substring(1))
+          .append('\n');
+    }
+    return text.toString();
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+  void badCopiedHistoryRetiresOnlyConfirmedChildAndKeepsSibling(boolean attached) throws Exception {
+    seed(false);
+    Files.writeString(
+        root.resolve("session_index.jsonl"),
+        "{\"id\":\"sibling\"}\n{\"id\":\"other\"}\n",
+        java.nio.file.StandardOpenOption.APPEND);
+    var sibling = child().resolveSibling("rollout-sibling.jsonl");
+    var other = child().resolveSibling("rollout-other.jsonl");
+    Files.writeString(sibling, body("sibling", 40, ""));
+    Files.writeString(other, body("other", 4, ""));
+    if (!attached) changeRole(false);
+    scan();
+    assertOwners(
+        "codex:parent/" + (attached ? 39 : 22) + "/token_usage_record:parent-r",
+        attached ? "codex:parent/39/child-SR1" : "codex:child/17/token_usage_record:child-r",
+        "codex:sibling/42/token_usage_record:sibling-r",
+        "codex:other/6/token_usage_record:other-r");
+    Files.writeString(
+        child().resolveSibling("rollout-parent.jsonl"),
+        body("parent", 20, "")
+            + SPAWN
+            + SPAWN.replace("spawn-one", "spawn-two").replace("child", "sibling"));
+    Files.writeString(child(), inheritedChild("other"));
+    Files.writeString(sibling, body("sibling", 40, EDGE));
+    Files.writeString(other, body("other", 5, ""));
+    for (int round = 0; round < 2; round++) {
+      scan();
+      assertOwners(
+          "codex:parent/64/token_usage_record:parent-r",
+          "codex:parent/64/sibling-SR1",
+          "codex:other/7/token_usage_record:other-r");
+    }
+    Files.writeString(child(), inheritedChild("parent"));
+    scan();
+    assertOwners(
+        "codex:parent/81/token_usage_record:parent-r",
+        "codex:parent/81/sibling-SR1",
+        "codex:parent/81/child-SR1",
+        "codex:other/7/token_usage_record:other-r");
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+  void conflictingLiveParentsCannotRetireAnIndependentChild(boolean invalidBytes) throws Exception {
+    seed(false);
+    String conflicting =
+        EDGE + ",\"source\":{\"subagent\":{\"thread_spawn\":{\"parent_thread_id\":\"elsewhere\"}}}";
+    Files.writeString(child(), inheritedChild("parent").replace(EDGE, conflicting));
+    if (invalidBytes) damageChild();
+    scan();
+    ledger(false);
+
+    Files.writeString(child(), body("child", 15, EDGE));
+    scan();
+    ledger(true);
+  }
+
+  @Test
+  void formerlyIndependentGrandchildCanBeQuarantinedAtDepthTwo() throws Exception {
+    seed(false);
+    Path leaf = child().resolveSibling("rollout-leaf.jsonl");
+    Files.writeString(
+        root.resolve("session_index.jsonl"),
+        "{\"id\":\"leaf\"}\n",
+        java.nio.file.StandardOpenOption.APPEND);
+    Files.writeString(leaf, body("leaf", 40, ""));
+    scan();
+    assertOwners(
+        "codex:parent/39/token_usage_record:parent-r",
+        "codex:parent/39/child-SR1",
+        "codex:leaf/42/token_usage_record:leaf-r");
+    adoptMiddle(false);
+    Files.writeString(leaf, body("leaf", 40, ",\"parent_thread_id\":\"child\""));
+    Files.write(leaf, new byte[] {(byte) 0xff}, java.nio.file.StandardOpenOption.APPEND);
+    scan();
+    assertOwners("codex:parent/39/token_usage_record:parent-r", "codex:parent/39/child-SR1");
+    Files.writeString(leaf, body("leaf", 40, ",\"parent_thread_id\":\"child\""));
     scan();
     assertNestedOwners();
   }

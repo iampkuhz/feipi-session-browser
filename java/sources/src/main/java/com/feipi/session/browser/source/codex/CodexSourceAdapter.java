@@ -117,8 +117,19 @@ public final class CodexSourceAdapter implements SourceAdapter {
   }
 
   @Override
-  public Set<String> quarantinedChildren() {
-    return scan == null ? Set.of() : Set.copyOf(scan.quarantined);
+  public Map<String, Path> quarantinedChildren(Path root, String owner) throws IOException {
+    if (scan == null) return Map.of();
+    var children = scan.quarantined.get(owner);
+    if (children == null) return Map.of();
+    Path base = root.toAbsolutePath().normalize();
+    for (var entry : children.entrySet()) {
+      String id = entry.getKey().substring("codex:".length());
+      Path file = entry.getValue();
+      if (!scan.uniqueLocation(base, id, file) || !scan.inventory.stillCurrent(file)) {
+        throw new IOException("Cannot confirm quarantined Codex child");
+      }
+    }
+    return Map.copyOf(children);
   }
 
   @Override
@@ -337,7 +348,7 @@ public final class CodexSourceAdapter implements SourceAdapter {
     private final Map<Path, Map<String, String>> headers = new java.util.HashMap<>();
     private CodexDiscovery.RolloutFiles files;
     private Directory index;
-    private final Set<String> quarantined = new HashSet<>();
+    private final Map<String, Map<String, Path>> quarantined = new java.util.HashMap<>();
 
     CodexDiscovery.RolloutFiles source(Path root) {
       return new CodexDiscovery.RolloutFiles(
@@ -411,7 +422,7 @@ public final class CodexSourceAdapter implements SourceAdapter {
         }
       }
       // 旧版可能已经发布父正文却留下子会话的独立行。只让含子来源的旧快照重验一次。
-      if (visited.size() > 1) metadata.put("childOwnership", "merged-v3");
+      if (visited.size() > 1) metadata.put("childOwnership", "merged-v4");
       metadata.put("childDiscovery", directory.issues.toString());
       return snapshots.capture(
           SourceId.CODEX, root.toAbsolutePath().normalize(), dependencies, metadata);
@@ -489,6 +500,7 @@ public final class CodexSourceAdapter implements SourceAdapter {
         appendChildTokenProvenance(child, id, childRange, context, provenance, depth + 1);
       } catch (CodexActivityRange.InvalidHistoryException e) {
         if (!CodexActivityRange.PARENT_CONFLICT.equals(e.code())) throw e;
+        context.quarantine(id, child);
         provenance.addUnknown();
       }
     }
@@ -1066,6 +1078,9 @@ public final class CodexSourceAdapter implements SourceAdapter {
         context.visited.add(filePath.toAbsolutePath().normalize());
         candidateCount += appendChildren(filePath, childRollouts, spawnRelations, context, 1);
       }
+      if (!context.quarantined.isEmpty()) {
+        rollouts.quarantined.put(candidate.sessionKey(), context.quarantined);
+      }
       return owner.finish(
           boundedDiagnostics(diagnostics), candidateCount, candidate, context.merged);
     } catch (CancelledMapping e) {
@@ -1118,7 +1133,7 @@ public final class CodexSourceAdapter implements SourceAdapter {
           return count;
         }
         if (invalidUtf8(childDiagnostics)) {
-          context.directory.rollouts.quarantined.add("codex:" + id);
+          context.quarantine(id, child);
           context.diagnostics.add(
               new SourceDiagnostic(
                   ParseSeverity.WARNING,
@@ -1162,6 +1177,7 @@ public final class CodexSourceAdapter implements SourceAdapter {
         count += appendChildren(child, descendants, childRelations, context, depth + 1);
       } catch (CodexActivityRange.InvalidHistoryException e) {
         if (!CodexActivityRange.PARENT_CONFLICT.equals(e.code())) throw e;
+        context.quarantine(id, child);
         context.diagnostics.add(
             new SourceDiagnostic(
                 ParseSeverity.WARNING,
@@ -1187,8 +1203,32 @@ public final class CodexSourceAdapter implements SourceAdapter {
     final CodexRecordSpool spool;
     final Set<Path> visited = new HashSet<>();
     final Map<String, Path> merged = new LinkedHashMap<>();
+    final Map<String, Path> quarantined = new LinkedHashMap<>();
     final long[] budget = {0, 0};
     final Directory directory;
+
+    /** 仅在唯一发起记录已匹配后调用。隔离原因不等于当前父子身份已经确认。 */
+    void quarantine(String id, Path child) throws IOException {
+      String line = CodexDiscovery.readMetadataLine(child);
+      if (line == null) throw new IOException("Missing Codex child header");
+      JsonNode first = MAPPER.readTree(line);
+      JsonNode header = first.path("payload");
+      boolean copiedHistory =
+          header.has("subagent_history_start_ordinal")
+              && !"paginated".equals(header.path("history_mode").asText());
+      try {
+        String parent = CodexActivityRange.validatedParent(first, copiedHistory);
+        if (parent.isBlank()
+            || !parent.equals(parentThreadId(directory.rollouts.header(child)))
+            || !id.equals(header.path("id").asText())) return;
+      } catch (CodexActivityRange.InvalidHistoryException ambiguous) {
+        // 当前文件头本身有矛盾时保留隔离告警，不能据此撤下旧独立行。
+        return;
+      }
+      if (quarantined.putIfAbsent("codex:" + id, child.toAbsolutePath().normalize()) != null) {
+        throw new IOException("Duplicate quarantined Codex child");
+      }
+    }
 
     /** 仅成功采集时消耗全树预算。 */
     String claim(Path child, int depth) throws IOException {

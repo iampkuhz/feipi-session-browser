@@ -196,6 +196,19 @@ final class CodexActivityRange {
 
   private static void validateIdentity(JsonNode first, List<JsonNode> source, boolean paginated)
       throws InvalidHistoryException {
+    String parent = validatedParent(first, !paginated);
+    if (paginated) return;
+    JsonNode copied = source.get(1);
+    if (!"session_meta".equals(copied.path("type").asText())
+        || !parent.equals(copied.path("payload").path("id").asText(""))) {
+      throw new InvalidHistoryException(
+          PARENT_CONFLICT, "event[1] copied parent session_meta missing or inconsistent");
+    }
+  }
+
+  /** 先核实当前子件自己的父关系。复制的历史损坏不改变这份归属证据。 */
+  static String validatedParent(JsonNode first, boolean requireMatchingFork)
+      throws InvalidHistoryException {
     JsonNode header = first.path("payload");
     String child = header.path("id").asText("");
     String directParent = header.path("parent_thread_id").asText("");
@@ -221,17 +234,12 @@ final class CodexActivityRange {
       throw new InvalidHistoryException(PARENT_CONFLICT, "event[0] parent or fork points to self");
     }
     // Codex 的分页迁移只保留 ordinal 0 的 canonical session_meta，spawn parent 与 fork 来源不是同一字段。
-    if (paginated) return;
+    if (!requireMatchingFork) return parent;
     if (parent.isBlank() || !parent.equals(forkParent)) {
       throw new InvalidHistoryException(
           PARENT_CONFLICT, "event[0] parent_thread_id and forked_from_id missing or inconsistent");
     }
-    JsonNode copied = source.get(1);
-    if (!"session_meta".equals(copied.path("type").asText())
-        || !parent.equals(copied.path("payload").path("id").asText(""))) {
-      throw new InvalidHistoryException(
-          PARENT_CONFLICT, "event[1] copied parent session_meta missing or inconsistent");
-    }
+    return parent;
   }
 
   /** 继承历史校验失败，携带与异常文本无关的稳定错误码。 */
