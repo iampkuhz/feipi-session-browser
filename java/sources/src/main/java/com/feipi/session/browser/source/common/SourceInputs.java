@@ -44,6 +44,12 @@ public record SourceInputs(SourceFingerprint primary, String files, String versi
       state(path);
     }
 
+    /** 发布时核对先前确已观察的来源，不能在首次缺少证据时补采。 */
+    public boolean stillCurrent(Path path) {
+      var observed = states.get(path);
+      return observed != null && observed.stillCurrent(path);
+    }
+
     private SourceFileState state(Path path) throws IOException {
       var known = states.get(path);
       if (known != null) return known;

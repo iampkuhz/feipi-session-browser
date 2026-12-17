@@ -44,6 +44,12 @@ public interface SourceAdapter {
     return this;
   }
 
+  /** 已归并子会话与原独立行位置不同时，由来源确认是否为同一会话的唯一新位置。 默认不允许用不同位置替换已发布的独立行。 */
+  default boolean confirmsMergedSessionMove(
+      Path root, String sessionKey, Path previous, Path current) throws IOException {
+    return false;
+  }
+
   /**
    * 返回该适配器处理的源标识。
    *

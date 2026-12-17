@@ -109,6 +109,136 @@ class CodexSessionOwnershipTest {
     }
   }
 
+  private void archive() throws Exception {
+    Path archive = Files.createDirectory(root.resolve("archived_sessions"));
+    Files.move(child(), archive.resolve(child().getFileName()));
+    Files.move(
+        root.resolve("sessions/rollout-parent.jsonl"), archive.resolve("rollout-parent.jsonl"));
+  }
+
+  private void assertConflict() throws Exception {
+    try (var conn = open()) {
+      var result = new IncrementalScanEngine().scan(new SqliteIndexWriter(conn), config());
+      assertThat(result.issues())
+          .extracting(ScanIssue::code)
+          .contains("SCAN_MERGED_SESSION_CONFLICT");
+    }
+    ledger(false);
+  }
+
+  @Test
+  void secondLocationWithUnknownHeaderCannotProveUniqueIdentity() throws Exception {
+    seed(false);
+    archive();
+    Files.writeString(root.resolve("session_index.jsonl"), "{\"id\":\"parent\"}\n");
+    Path copy = child().resolveSibling("rollout-extra-child.jsonl");
+    Files.writeString(copy, "{}\n");
+    assertConflict();
+    Files.delete(copy);
+    scan();
+    ledger(true);
+  }
+
+  @Test
+  void changedDestinationAfterParentWriteCannotRetireOldRow() throws Exception {
+    seed(false);
+    archive();
+    Path target = root.resolve("archived_sessions/rollout-child.jsonl");
+    try (var conn = open()) {
+      var progress =
+          new ScanProgress() {
+            public void onSourceStart(String source, int count) {}
+
+            public void onCandidateProcessed(String source, int processed, int total) {
+              try {
+                Files.writeString(target, body("other", 15, EDGE));
+              } catch (java.io.IOException e) {
+                throw new java.io.UncheckedIOException(e);
+              }
+            }
+
+            public void onSourceEnd(String source, int count) {}
+          };
+      var result =
+          new IncrementalScanEngine()
+              .scan(new SqliteIndexWriter(conn), config(), null, null, progress);
+      assertThat(result.issues())
+          .extracting(ScanIssue::code)
+          .contains("SCAN_MERGED_SESSION_CONFLICT");
+    }
+    ledger(false);
+    Files.writeString(target, body("child", 15, EDGE));
+    scan();
+    ledger(true);
+  }
+
+  @Test
+  void renamedChildIsCountedOnceAfterReopen() throws Exception {
+    seed(false);
+    Files.move(child(), child().resolveSibling("rollout-new-child.jsonl"));
+    scan();
+    ledger(true);
+    scan();
+    ledger(true);
+  }
+
+  @Test
+  void archivedPairRetiresOnlyTheMovedChild() throws Exception {
+    seed(false);
+    archive();
+    scan();
+    ledger(true);
+    scan();
+    ledger(true);
+  }
+
+  @Test
+  void oldLocationStillOccupiedDoesNotPublishTwoCopies() throws Exception {
+    seed(false);
+    archive();
+    changeRole(false);
+    assertConflict();
+    Files.delete(child());
+    scan();
+    ledger(true);
+  }
+
+  @Test
+  void brokenLinkAtOldLocationIsNotAnAbsentFile() throws Exception {
+    seed(false);
+    archive();
+    Files.createSymbolicLink(child(), root.resolve("absent"));
+    assertConflict();
+    Files.delete(child());
+    scan();
+    ledger(true);
+  }
+
+  @Test
+  void unknownOldIdentityCannotBeRetiredOnAbsenceAlone() throws Exception {
+    seed(false);
+    archive();
+    try (var conn = open();
+        var stmt = conn.createStatement()) {
+      stmt.execute(
+          "UPDATE sessions SET file_path=replace(file_path,'rollout-child','rollout-other') WHERE session_key='codex:child'");
+    }
+    assertConflict();
+  }
+
+  @Test
+  void secondChildInAnotherDirectoryPreventsRetirementUntilResolved() throws Exception {
+    seed(false);
+    archive();
+    Path other =
+        Files.createDirectory(root.resolve("sessions/other")).resolve("rollout-copy-child.jsonl");
+    Files.writeString(other, body("child", 15, EDGE));
+    assertConflict();
+    Files.delete(other);
+    scan();
+    ledger(true);
+  }
+
   @Test
   void correctedRoleAndReverseTransitionSurviveReopen() throws Exception {
     seed(false);
@@ -182,9 +312,11 @@ class CodexSessionOwnershipTest {
     ledger(true);
   }
 
-  @Test
-  void parentWriteFailureRollsBackTheEntireTransition() throws Exception {
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+  void parentWriteFailureRollsBackTheEntireTransition(boolean moved) throws Exception {
     seed(false);
+    if (moved) archive();
     try (var conn = open();
         var stmt = conn.createStatement()) {
       stmt.execute(

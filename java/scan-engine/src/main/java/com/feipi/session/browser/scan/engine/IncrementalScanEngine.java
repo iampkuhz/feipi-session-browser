@@ -413,7 +413,11 @@ public final class IncrementalScanEngine {
             case SUCCESS -> {
               successCount++;
               sourceSuccessCount++;
-              merged.putAll(result.mergedSessions());
+              for (var child : result.mergedSessions().entrySet()) {
+                if (merged.putIfAbsent(child.getKey(), child.getValue()) != null) {
+                  issues.add(ownershipConflict(child.getKey(), agentValue));
+                }
+              }
               perSourceCount.merge(adapter.sourceId(), 1, Integer::sum);
               perSourceCountByValue.merge(agentValue, 1, Integer::sum);
             }
@@ -452,19 +456,29 @@ public final class IncrementalScanEngine {
         }
 
         if (!merged.isEmpty() && issues.isEmpty() && !scanFailed) {
-          // 只撤下有成功归并证据的原独立行。缺失、过滤和本轮仍为顶层的会话不在此列。
-          for (Candidate top : candidates.orderedItems()) merged.remove(top.sessionKey());
+          // 回滚整轮冲突，避免只发布父记录而让原独立行继续参与计量。
+          for (Candidate top : candidates.orderedItems()) {
+            if (merged.containsKey(top.sessionKey())) {
+              issues.add(ownershipConflict(top.sessionKey(), agentValue));
+            }
+          }
           try {
             for (var item : merged.entrySet()) {
+              if (!issues.isEmpty()) break;
               var old = published.get(item.getKey());
-              if (old != null
-                  && old.agent().equals(agentValue)
-                  && (old.filePath().isEmpty()
-                      || Path.of(old.filePath()).normalize().equals(item.getValue()))) {
-                indexWriter.removeIndexedSession(item.getKey());
+              if (old == null) continue;
+              Path previous = Path.of(old.filePath()).normalize();
+              if (!old.agent().equals(agentValue)
+                  || (!old.filePath().isEmpty()
+                      && !previous.equals(item.getValue())
+                      && !adapter.confirmsMergedSessionMove(
+                          entry.rootPath(), item.getKey(), previous, item.getValue()))) {
+                issues.add(ownershipConflict(item.getKey(), agentValue));
+                break;
               }
+              indexWriter.removeIndexedSession(item.getKey());
             }
-          } catch (RuntimeException e) {
+          } catch (IOException | RuntimeException e) {
             issues.add(
                 fatal.setupFailure(
                     ScanIssue.ScanPhase.INDEX_WRITE, "SCAN_MERGED_SESSION_REMOVE_FAILED", e));
@@ -589,5 +603,14 @@ public final class IncrementalScanEngine {
     ScanSummary base =
         new ScanSummary(0, 0, 0, 1, endMs - startMs, scanLogId, Map.of(), List.of(issue));
     return IncrementalScanSummary.fromBase(base, 0, 0, 0, 0, false);
+  }
+
+  private static ScanIssue ownershipConflict(String key, String agent) {
+    return new ScanIssue(
+        key,
+        agent,
+        ScanIssue.ScanPhase.INDEX_WRITE,
+        "Cannot confirm unique merged session",
+        "SCAN_MERGED_SESSION_CONFLICT");
   }
 }

@@ -117,6 +117,34 @@ public final class CodexSourceAdapter implements SourceAdapter {
   }
 
   @Override
+  public boolean confirmsMergedSessionMove(
+      Path root, String sessionKey, Path previous, Path current) throws IOException {
+    if (scan == null || !sessionKey.startsWith("codex:")) return false;
+    String id = sessionKey.substring("codex:".length());
+    Path base = root.toAbsolutePath().normalize();
+    if (id.isBlank()
+        || !isRolloutLocation(base, previous, id)
+        || !isRolloutLocation(base, current, id)
+        || !id.equals(scan.header(current).get("id"))) return false;
+
+    // 未知或不可读不等于不存在。悬空链接同样占据原位置。
+    return scan.uniqueLocation(base, id, current)
+        && scan.inventory.stillCurrent(current)
+        && Files.notExists(previous, java.nio.file.LinkOption.NOFOLLOW_LINKS);
+  }
+
+  private static boolean isRolloutLocation(Path base, Path file, String id) {
+    if (!file.startsWith(base.resolve(CodexConstants.SESSIONS_DIR))
+        && !file.startsWith(base.resolve(CodexConstants.ARCHIVED_SESSION_DIR))) return false;
+    String name = file.getFileName().toString();
+    if (!name.startsWith("rollout-") || !name.endsWith("-" + id + ".jsonl")) return false;
+    for (Path parent = file.getParent(); !parent.equals(base); parent = parent.getParent()) {
+      if (Files.isSymbolicLink(parent)) return false;
+    }
+    return true;
+  }
+
+  @Override
   public RecordKind classifyRecord(String type, String role, String messageRole) {
     if (List.of("compacted", "feipi_resource_interval_v1", "feipi_outbound_part_v1").contains(type))
       return RecordKind.AUXILIARY;
@@ -298,6 +326,44 @@ public final class CodexSourceAdapter implements SourceAdapter {
     private final Map<Path, Map<String, String>> headers = new java.util.HashMap<>();
     private final Map<Path, Directory> directories = new java.util.HashMap<>();
 
+    private Map<String, Set<Path>> locations;
+    private final Set<String> uncertainNames = new HashSet<>();
+
+    /** 仅旧独立行换址时跨目录查重，同一轮复用清单与已读文件头。 */
+    boolean uniqueLocation(Path root, String id, Path current) throws IOException {
+      if (locations == null) {
+        locations = new java.util.HashMap<>();
+        indexLocations(root.resolve(CodexConstants.SESSIONS_DIR), true);
+        indexLocations(root.resolve(CodexConstants.ARCHIVED_SESSION_DIR), false);
+      }
+      return Set.of(current).equals(locations.get(id))
+          && uncertainNames.stream().noneMatch(name -> name.endsWith("-" + id + ".jsonl"));
+    }
+
+    private void indexLocations(Path dir, boolean recursive) throws IOException {
+      if (Files.notExists(dir, java.nio.file.LinkOption.NOFOLLOW_LINKS)) return;
+      if (Files.isSymbolicLink(dir)) return;
+      try (var stream = Files.newDirectoryStream(dir)) {
+        for (Path file : stream) {
+          if (SourcePathOps.isHidden(file)) continue;
+          var attributes =
+              Files.readAttributes(
+                  file,
+                  java.nio.file.attribute.BasicFileAttributes.class,
+                  java.nio.file.LinkOption.NOFOLLOW_LINKS);
+          if (recursive && attributes.isDirectory()) {
+            indexLocations(file, true);
+            continue;
+          }
+          String name = file.getFileName().toString();
+          if (!name.startsWith("rollout-") || !name.endsWith(".jsonl")) continue;
+          String id = attributes.isRegularFile() ? header(file).getOrDefault("id", "").trim() : "";
+          if (id.isEmpty() || !name.endsWith("-" + id + ".jsonl")) uncertainNames.add(name);
+          if (!id.isEmpty()) locations.computeIfAbsent(id, unused -> new HashSet<>()).add(file);
+        }
+      }
+    }
+
     Map<String, String> header(Path path) {
       return headers.computeIfAbsent(
           path.toAbsolutePath().normalize(),
@@ -352,7 +418,7 @@ public final class CodexSourceAdapter implements SourceAdapter {
         }
       }
       // 旧版可能已经发布父正文却留下子会话的独立行。只让含子来源的旧快照重验一次。
-      if (visited.size() > 1) metadata.put("childOwnership", "merged-v1");
+      if (visited.size() > 1) metadata.put("childOwnership", "merged-v2");
       metadata.put("childDiscovery", directory.issues.toString());
       return snapshots.capture(
           SourceId.CODEX, root.toAbsolutePath().normalize(), dependencies, metadata);
