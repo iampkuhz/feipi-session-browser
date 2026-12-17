@@ -23,7 +23,42 @@ final class CandidateMetadataFingerprint {
           "codex_history_parent_kind",
           "collaborationSourceFingerprint");
 
+  private static final String MERGED = ";merged=";
+
   private CandidateMetadataFingerprint() {}
+
+  /** 仅记录实际计入的子会话键摘要，避免把单向声明误当作既有调用。 */
+  static String published(Candidate candidate, java.util.Set<String> children) {
+    String version = from(candidate);
+    if (children.isEmpty()) return version;
+    return version
+        + MERGED
+        + children.stream()
+            .map(CandidateMetadataFingerprint::keyDigest)
+            .sorted()
+            .collect(java.util.stream.Collectors.joining(","));
+  }
+
+  static String keyDigest(String key) {
+    try {
+      return HexFormat.of()
+          .formatHex(
+              MessageDigest.getInstance("SHA-256").digest(key.getBytes(StandardCharsets.UTF_8)));
+    } catch (NoSuchAlgorithmException e) {
+      throw new IllegalStateException("SHA-256 unavailable", e);
+    }
+  }
+
+  static List<String> mergedKeys(String fingerprint) {
+    int index = fingerprint.indexOf(MERGED);
+    return index < 0
+        ? List.of()
+        : List.of(fingerprint.substring(index + MERGED.length()).split(","));
+  }
+
+  static boolean matches(String version, String fingerprint) {
+    return fingerprint.equals(version) || fingerprint.startsWith(version + MERGED);
+  }
 
   static String from(Candidate candidate) {
     String version = candidate.metadata().get(SourceAdapter.INPUT_VERSION);
@@ -38,7 +73,7 @@ final class CandidateMetadataFingerprint {
   static boolean changed(Candidate candidate, String previous) {
     if (previous.isEmpty()) return true;
     if (candidate.metadata().containsKey(SourceAdapter.INPUT_VERSION)) {
-      return !from(candidate).equals(previous);
+      return !matches(from(candidate), previous);
     }
     if (candidate.fingerprint().contentHash().isEmpty()) return true;
     for (String entry : from(candidate).substring(3).split(";")) {
@@ -49,12 +84,6 @@ final class CandidateMetadataFingerprint {
 
   private static void append(StringBuilder target, String key, String value) {
     if (value == null || value.isBlank()) return;
-    try {
-      byte[] hash =
-          MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8));
-      target.append(key).append('=').append(HexFormat.of().formatHex(hash)).append(';');
-    } catch (NoSuchAlgorithmException e) {
-      throw new IllegalStateException("SHA-256 unavailable", e);
-    }
+    target.append(key).append('=').append(keyDigest(value)).append(';');
   }
 }

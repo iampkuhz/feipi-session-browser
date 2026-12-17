@@ -44,6 +44,11 @@ public interface SourceAdapter {
     return this;
   }
 
+  /** 返回本轮已明确诊断并单独隔离的关联子会话键。不能据此撤下已有独立行。 */
+  default java.util.Set<String> quarantinedChildren() {
+    return java.util.Set.of();
+  }
+
   /** 已归并子会话与原独立行位置不同时，由来源确认是否为同一会话的唯一新位置。 默认不允许用不同位置替换已发布的独立行。 */
   default boolean confirmsMergedSessionMove(
       Path root, String sessionKey, Path previous, Path current) throws IOException {

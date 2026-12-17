@@ -551,7 +551,8 @@ public final class FullScanEngine {
       enrichedSession.put("project_key", candidate.projectKey());
       CandidateContentMetadata.apply(enrichedSession, candidate, adapter, content);
       enrichedSession.put(
-          "candidate_metadata_fingerprint", CandidateMetadataFingerprint.from(candidate));
+          "candidate_metadata_fingerprint",
+          CandidateMetadataFingerprint.published(candidate, success.mergedSessions().keySet()));
       putStringIfAbsent(enrichedSession, "started_at", candidate.metadata().get("started_at"));
       putStringIfAbsent(enrichedSession, "ended_at", candidate.metadata().get("ended_at"));
       var header = content.header();

@@ -117,6 +117,11 @@ public final class CodexSourceAdapter implements SourceAdapter {
   }
 
   @Override
+  public Set<String> quarantinedChildren() {
+    return scan == null ? Set.of() : Set.copyOf(scan.quarantined);
+  }
+
+  @Override
   public boolean confirmsMergedSessionMove(
       Path root, String sessionKey, Path previous, Path current) throws IOException {
     if (scan == null || !sessionKey.startsWith("codex:")) return false;
@@ -169,9 +174,12 @@ public final class CodexSourceAdapter implements SourceAdapter {
     Objects.requireNonNull(rootPath, "rootPath 不得为 null");
 
     var rollouts = scan == null ? new Rollouts() : scan;
+    rollouts.files = rollouts.source(rootPath);
     List<CodexDiscovery.CodexSessionDiscovery> discoveries =
         CodexDiscovery.discoverSessionsWithMetadata(
-            rootPath, path -> CodexDiscovery.isSubagentMetaEvent(rollouts.header(path)));
+            rootPath,
+            path -> CodexDiscovery.isSubagentMetaEvent(rollouts.header(path)),
+            rollouts.files);
     List<Candidate> candidates = new ArrayList<>(discoveries.size());
 
     for (CodexDiscovery.CodexSessionDiscovery disc : discoveries) {
@@ -189,6 +197,8 @@ public final class CodexSourceAdapter implements SourceAdapter {
             continue;
           }
           inputs.attach(meta);
+          // 无扫描上下文的直接调用也按发现时的来源边界复查，导入不携带这个范围。
+          if (scan == null) meta.put("codexSourceRoot", rollouts.files.root.toString());
           meta.put("collaborationSourceFingerprint", inputs.files());
           meta.putAll(discoveryEvidence(disc, directory));
           fp = readRolloutFingerprint(disc.rolloutPath());
@@ -324,44 +334,22 @@ public final class CodexSourceAdapter implements SourceAdapter {
   private static final class Rollouts {
     private final SourceInputs.Inventory inventory = new SourceInputs.Inventory();
     private final Map<Path, Map<String, String>> headers = new java.util.HashMap<>();
-    private final Map<Path, Directory> directories = new java.util.HashMap<>();
+    private CodexDiscovery.RolloutFiles files;
+    private Directory index;
+    private final Set<String> quarantined = new HashSet<>();
 
-    private Map<String, Set<Path>> locations;
-    private final Set<String> uncertainNames = new HashSet<>();
-
-    /** 仅旧独立行换址时跨目录查重，同一轮复用清单与已读文件头。 */
-    boolean uniqueLocation(Path root, String id, Path current) throws IOException {
-      if (locations == null) {
-        locations = new java.util.HashMap<>();
-        indexLocations(root.resolve(CodexConstants.SESSIONS_DIR), true);
-        indexLocations(root.resolve(CodexConstants.ARCHIVED_SESSION_DIR), false);
-      }
-      return Set.of(current).equals(locations.get(id))
-          && uncertainNames.stream().noneMatch(name -> name.endsWith("-" + id + ".jsonl"));
+    CodexDiscovery.RolloutFiles source(Path root) {
+      return new CodexDiscovery.RolloutFiles(
+          root, path -> header(path).getOrDefault("id", "").trim());
     }
 
-    private void indexLocations(Path dir, boolean recursive) throws IOException {
-      if (Files.notExists(dir, java.nio.file.LinkOption.NOFOLLOW_LINKS)) return;
-      if (Files.isSymbolicLink(dir)) return;
-      try (var stream = Files.newDirectoryStream(dir)) {
-        for (Path file : stream) {
-          if (SourcePathOps.isHidden(file)) continue;
-          var attributes =
-              Files.readAttributes(
-                  file,
-                  java.nio.file.attribute.BasicFileAttributes.class,
-                  java.nio.file.LinkOption.NOFOLLOW_LINKS);
-          if (recursive && attributes.isDirectory()) {
-            indexLocations(file, true);
-            continue;
-          }
-          String name = file.getFileName().toString();
-          if (!name.startsWith("rollout-") || !name.endsWith(".jsonl")) continue;
-          String id = attributes.isRegularFile() ? header(file).getOrDefault("id", "").trim() : "";
-          if (id.isEmpty() || !name.endsWith("-" + id + ".jsonl")) uncertainNames.add(name);
-          if (!id.isEmpty()) locations.computeIfAbsent(id, unused -> new HashSet<>()).add(file);
-        }
-      }
+    boolean uniqueLocation(Path root, String id, Path current) {
+      return files != null
+          && files.root.equals(root)
+          && files.files().contains(current)
+          && index != null
+          && !index.conflicts.contains(id)
+          && files.uncertain.stream().noneMatch(name -> name.endsWith("-" + id + ".jsonl"));
     }
 
     Map<String, String> header(Path path) {
@@ -378,14 +366,16 @@ public final class CodexSourceAdapter implements SourceAdapter {
     }
 
     Directory directory(Path path) throws IOException {
-      var parent = path.toAbsolutePath().normalize().getParent();
-      var directory = directories.get(parent);
-      if (directory == null) {
-        directory = new Directory(this);
-        directory.index(parent);
-        directories.put(parent, directory);
+      if (index == null) {
+        var directory = new Directory(this);
+        if (files == null) {
+          directory.indexLocal(path.toAbsolutePath().normalize().getParent());
+        } else {
+          directory.index(files.files());
+        }
+        index = directory;
       }
-      return directory;
+      return index;
     }
 
     SourceInputs inputs(
@@ -409,16 +399,18 @@ public final class CodexSourceAdapter implements SourceAdapter {
       }
       while (!queue.isEmpty()) {
         var entry = queue.removeFirst();
+        if (directory.conflicts.contains(entry.getKey())) metadata.put("childConflict", "true");
         if (entry.getValue() >= 8) continue;
         for (Path child : directory.children(entry.getKey())) {
           if (!visited.add(child.toAbsolutePath().normalize())) continue;
+          directory.check(child);
           dependencies.add(child);
           String id = header(child).getOrDefault("id", "");
           if (!id.isBlank()) queue.add(Map.entry(id, entry.getValue() + 1));
         }
       }
       // 旧版可能已经发布父正文却留下子会话的独立行。只让含子来源的旧快照重验一次。
-      if (visited.size() > 1) metadata.put("childOwnership", "merged-v2");
+      if (visited.size() > 1) metadata.put("childOwnership", "merged-v3");
       metadata.put("childDiscovery", directory.issues.toString());
       return snapshots.capture(
           SourceId.CODEX, root.toAbsolutePath().normalize(), dependencies, metadata);
@@ -966,6 +958,15 @@ public final class CodexSourceAdapter implements SourceAdapter {
   public SourceResult parse(Candidate candidate, CancellationSignal cancellation) {
     var rollouts = scan == null ? new Rollouts() : scan;
     Path path = Path.of(candidate.fingerprint().locator());
+    if ("true".equals(candidate.metadata().get("childConflict"))) {
+      return new SourceResult.Fatal(
+          List.of(), "Ambiguous Codex rollout", "SCAN_MERGED_SESSION_CONFLICT");
+    }
+    if (scan == null
+        && candidate.sessionKey().startsWith("codex:")
+        && candidate.metadata().containsKey("codexSourceRoot")) {
+      rollouts.files = rollouts.source(Path.of(candidate.metadata().get("codexSourceRoot")));
+    }
     return SourceInputs.parse(
         candidate,
         () -> {
@@ -1116,6 +1117,7 @@ public final class CodexSourceAdapter implements SourceAdapter {
           return count;
         }
         if (invalidUtf8(childDiagnostics)) {
+          context.directory.rollouts.quarantined.add("codex:" + id);
           context.diagnostics.add(
               new SourceDiagnostic(
                   ParseSeverity.WARNING,
@@ -1214,59 +1216,73 @@ public final class CodexSourceAdapter implements SourceAdapter {
     }
   }
 
-  /** 每个物理目录只枚举并解析一次，遇到身份冲突不选择任意一方。 */
+  /** 按来源建立反向父子索引，保留每个物理目录的上限与独立的读取前后检查。 */
   private static final class Directory {
     final Rollouts rollouts;
     final Map<String, List<Path>> childIndex = new java.util.HashMap<>();
     final Set<String> issues = new java.util.TreeSet<>();
-    private Object epoch;
+    final Set<String> conflicts = new HashSet<>();
+    private Object localEpoch;
 
     Directory(Rollouts rollouts) {
       this.rollouts = rollouts;
     }
 
     void check(Path path) throws IOException {
-      if (!epoch.equals(
-          Files.getAttribute(
-              path.toAbsolutePath().normalize().getParent(),
-              "unix:ctime",
-              java.nio.file.LinkOption.NOFOLLOW_LINKS))) {
+      var parent = path.toAbsolutePath().normalize().getParent();
+      var epoch = rollouts.files == null ? localEpoch : rollouts.files.epochs.get(parent);
+      if (epoch == null
+          || !epoch.equals(
+              Files.getAttribute(parent, "unix:ctime", java.nio.file.LinkOption.NOFOLLOW_LINKS))) {
         throw new IOException("Rollout directory changed");
       }
     }
 
-    void index(Path dir) throws IOException {
-      epoch = Files.getAttribute(dir, "unix:ctime", java.nio.file.LinkOption.NOFOLLOW_LINKS);
-      List<Path> candidates;
+    void indexLocal(Path dir) throws IOException {
+      localEpoch = Files.getAttribute(dir, "unix:ctime", java.nio.file.LinkOption.NOFOLLOW_LINKS);
       try (var stream = Files.list(dir)) {
-        candidates =
+        index(
             stream
                 .filter(path -> Files.isRegularFile(path, java.nio.file.LinkOption.NOFOLLOW_LINKS))
-                .filter(path -> path.getFileName().toString().startsWith("rollout-"))
-                .filter(path -> path.getFileName().toString().endsWith(".jsonl"))
+                .filter(Directory::rollout)
                 .limit(4097)
-                .toList();
+                .toList());
       }
-      if (candidates.size() > 4096) {
-        issues.add("SUBAGENT_DISCOVERY_TRUNCATED");
-        // 候选集合被截断时不任取目录枚举顺序中的子集作为唯一身份依据。
-        return;
-      }
+    }
+
+    private static boolean rollout(Path path) {
+      String name = path.getFileName().toString();
+      return name.startsWith("rollout-") && name.endsWith(".jsonl");
+    }
+
+    void index(Iterable<Path> candidates) throws IOException {
       var ids = new java.util.HashMap<String, List<Path>>();
-      var parents = new java.util.HashMap<Path, String>();
+      var counts = new java.util.HashMap<Path, Integer>();
       for (var path : candidates) {
+        if (counts.merge(path.getParent(), 1, Integer::sum) > 4096) {
+          if (rollouts.files != null) throw new IOException("SUBAGENT_DISCOVERY_TRUNCATED");
+          issues.add("SUBAGENT_DISCOVERY_TRUNCATED");
+          return;
+        }
         var meta = rollouts.header(path);
-        String id = meta.getOrDefault("id", "");
+        String id = meta.getOrDefault("id", "").trim();
+        String name = path.getFileName().toString();
+        if (rollouts.files != null && (id.isEmpty() || !name.endsWith("-" + id + ".jsonl"))) {
+          rollouts.files.uncertain.add(name);
+        }
         if (!id.isBlank()) ids.computeIfAbsent(id, ignored -> new ArrayList<>()).add(path);
-        parents.put(path, parentThreadId(meta));
       }
-      for (var group : ids.values()) {
-        if (group.size() != 1) {
-          issues.add("SUBAGENT_IDENTITY_CONFLICT");
+      for (var group : ids.entrySet()) {
+        if (group.getValue().size() != 1) {
+          if (rollouts.files == null) issues.add("SUBAGENT_IDENTITY_CONFLICT");
+          conflicts.add(group.getKey());
+          for (var path : group.getValue()) conflicts.add(parentThreadId(rollouts.header(path)));
           continue;
         }
-        Path path = group.getFirst();
-        childIndex.computeIfAbsent(parents.get(path), ignored -> new ArrayList<>()).add(path);
+        Path path = group.getValue().getFirst();
+        String parent = parentThreadId(rollouts.header(path));
+        if (!parent.isBlank())
+          childIndex.computeIfAbsent(parent, ignored -> new ArrayList<>()).add(path);
       }
       childIndex.values().forEach(paths -> paths.sort(java.util.Comparator.naturalOrder()));
     }

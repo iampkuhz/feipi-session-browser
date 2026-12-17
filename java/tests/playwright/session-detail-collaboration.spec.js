@@ -281,8 +281,8 @@ test('collaboration selection ignores obsolete 200/409/500 and current failures 
   } finally { expect((await request.delete(api)).status()).toBe(204); }
 });
 
-// Run each real-scan topology independently; both retain their browser and single-file import assertions.
-for (const topology of ['siblings', 'nested']) test(`normal raw Codex ${topology} locates off-page tools without prefix fetches`, async ({ page, request }) => {
+// 每种拓扑只启动一个合成服务。导入和定位各自使用全新的浏览器上下文。
+function startNormalCodex(topology) {
   const nested = topology === 'nested';
   const rootId = 'normal-' + topology;
   const fs = require('fs');
@@ -341,10 +341,31 @@ for (const topology of ['siblings', 'nested']) test(`normal raw Codex ${topology
       if (match) resolve(match[1]);
     });
   });
-  try {
-    const base = await ready;
+  return {
+    ready, rootId, rootFile: files[0],
+    identity: { pid: child.pid, home, files, index: path.join(directory, 'index') },
+    async stop() {
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
+      await closed;
+      fs.writeFileSync(path.join(directory, 'service.log'), logs);
+    },
+  };
+}
+
+for (const topology of ['siblings', 'nested']) test.describe(`normal raw Codex ${topology}`, () => {
+  test.describe.configure({ mode: 'default' });
+  let service, base, api;
+  test.beforeAll(async () => {
+    service = startNormalCodex(topology);
+    base = await service.ready;
     await waitForPublishedScan(base);
-    const api = base + '/api/sessions/codex/' + rootId;
+    api = base + '/api/sessions/codex/' + service.rootId;
+  });
+  test.afterAll(async () => { await service?.stop(); });
+
+  test('locates off-page tools without prefix fetches', async ({ page, request }) => {
+    const { rootId } = service;
+    const nested = topology === 'nested';
     const facts = await (await request.get(api + '/collaboration')).json();
     expect(facts.items).toHaveLength(2);
     const b = facts.items.find(row => row.target === 'subagent:worker-same-prefix-002');
@@ -424,8 +445,14 @@ for (const topology of ['siblings', 'nested']) test(`normal raw Codex ${topology
       }
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     }
+    await test.info().attach(`normal-${topology}-facts.json`, { body: JSON.stringify(facts, null, 2), contentType: 'application/json' });
+    await test.info().attach('normal-service-identity.json', { body: JSON.stringify({ ...service.identity, base }), contentType: 'application/json' });
+  });
+
+  test('compares both single-file imports and reads back the scanned report', async ({ page, request }) => {
+    const { rootId, rootFile } = service;
     // 同一原文件的 object 与 JSON string output，normal/import 对照均完整。
-    const raw = fs.readFileSync(path.join(sourceRoot, 'rollout-' + rootId + '.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
+    const raw = require('fs').readFileSync(rootFile, 'utf8').trim().split('\n').map(JSON.parse);
     for (const asString of [false, true]) {
       const records = structuredClone(raw);
       if (asString) for (const event of records) if (event.payload?.type === 'function_call_output') event.payload.output = JSON.stringify(event.payload.output);
@@ -453,14 +480,7 @@ for (const topology of ['siblings', 'nested']) test(`normal raw Codex ${topology
     await openRelatedExchanges(page.locator('[data-collaboration]'));
     await assertRecordedResult(page, request, api, page.locator('[data-collaboration]').getByRole('button', { includeHidden: true, name: '报告 Result', exact: true }).last(),
       JSON.stringify({ status: { 'worker-same-prefix-001': { completed: 'Synthetic tail report' } } }));
-    await test.info().attach(`normal-${topology}-facts.json`, { body: JSON.stringify(facts, null, 2), contentType: 'application/json' });
-    await test.info().attach('normal-service-identity.json', { body: JSON.stringify({ pid: child.pid, base, home, files, index: path.join(directory, 'index') }), contentType: 'application/json' });
-  } finally {
-    if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
-    await closed;
-    fs.writeFileSync(path.join(directory, 'service.log'), logs);
-    // 身份/合成源保留为交付证据；服务已按本次 child handle 精确停止。
-  }
+  });
 });
 
 test('large raw task bodies keep compact response and parsing bounded; unsupported association stays honest', async ({ page, request, baseURL }) => {

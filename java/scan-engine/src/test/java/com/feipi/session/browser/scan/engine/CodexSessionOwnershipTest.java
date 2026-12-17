@@ -86,6 +86,10 @@ class CodexSessionOwnershipTest {
   }
 
   private void ledger(boolean linked) throws Exception {
+    ledger(linked, 39);
+  }
+
+  private void ledger(boolean linked, int tokens) throws Exception {
     try (var conn = open();
         var stmt = conn.createStatement();
         var rs =
@@ -105,7 +109,7 @@ class CodexSessionOwnershipTest {
                   rs.getInt(4),
                   rs.getInt(5),
                   rs.getInt(6)))
-          .isEqualTo(linked ? List.of(1, 2, 39, 1, 0, 39) : List.of(2, 2, 39, 2, 1, 22));
+          .isEqualTo(linked ? List.of(1, 2, tokens, 1, 0, tokens) : List.of(2, 2, 39, 2, 1, 22));
     }
   }
 
@@ -378,6 +382,118 @@ class CodexSessionOwnershipTest {
           .isInstanceOf(CancellationException.class);
     }
     ledger(false);
+    scan();
+    ledger(true);
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(
+      strings = {"sessions/2026/01/02", "archived_sessions"})
+  void separatedChildFollowsEditsAndFreshRebuild(String directory) throws Exception {
+    seed(false);
+    var file =
+        Files.move(
+            child(),
+            Files.createDirectories(root.resolve(directory)).resolve(child().getFileName()));
+    scan();
+    ledger(true);
+    var timestamp = Files.getLastModifiedTime(file);
+    Files.writeString(file, body("child", 35, EDGE));
+    Files.setLastModifiedTime(file, timestamp);
+    scan();
+    ledger(true, 59);
+    scan();
+    ledger(true, 59);
+    try (var conn = open()) {
+      var full = new FullScanEngine().scan(new SqliteIndexWriter(conn), config());
+      assertThat(full.issues()).isEmpty();
+      assertThat(full.successCount()).isOne();
+    }
+    ledger(true, 59);
+  }
+
+  @Test
+  void childCanArriveBeforeParentInAnotherDirectory() throws Exception {
+    Files.createDirectories(child().getParent());
+    changeRole(true);
+    Files.writeString(root.resolve("session_index.jsonl"), "{\"id\":\"child\"}\n");
+    try (var conn = open()) {
+      var initial = new FullScanEngine().scan(new SqliteIndexWriter(conn), config());
+      assertThat(initial.issues()).isEmpty();
+      assertThat(initial.successCount()).isZero();
+    }
+    var archive = Files.createDirectory(root.resolve("archived_sessions"));
+    Files.writeString(archive.resolve("rollout-parent.jsonl"), body("parent", 20, "") + SPAWN);
+    Files.writeString(
+        root.resolve("session_index.jsonl"), "{\"id\":\"child\"}\n{\"id\":\"parent\"}\n");
+    scan();
+    ledger(true);
+  }
+
+  @Test
+  void previouslyMergedChildMustNotDisappearThroughMissingOrLinkedDirectory() throws Exception {
+    seed(false);
+    scan();
+    ledger(true);
+    var outside = Files.createDirectory(root.resolve("outside"));
+    var saved = Files.move(child(), outside.resolve(child().getFileName()));
+    Files.createSymbolicLink(root.resolve("sessions/escape"), outside);
+    try (var conn = open()) {
+      var result = new IncrementalScanEngine().scan(new SqliteIndexWriter(conn), config());
+      assertThat(result.issues())
+          .extracting(ScanIssue::code)
+          .contains("SCAN_MERGED_SESSION_CONFLICT");
+    }
+    ledger(true);
+    Files.move(
+        saved,
+        Files.createDirectory(root.resolve("archived_sessions")).resolve(child().getFileName()));
+    scan();
+    ledger(true);
+  }
+
+  @Test
+  void ambiguousChildCannotReplacePreviouslyMergedUsage() throws Exception {
+    seed(false);
+    scan();
+    var copy =
+        Files.createDirectory(root.resolve("archived_sessions")).resolve(child().getFileName());
+    Files.writeString(copy, body("child", 35, EDGE));
+    try (var conn = open()) {
+      var result = new IncrementalScanEngine().scan(new SqliteIndexWriter(conn), config());
+      assertThat(result.issues())
+          .extracting(ScanIssue::code)
+          .contains("SCAN_MERGED_SESSION_CONFLICT");
+    }
+    ledger(true);
+    Files.delete(child());
+    scan();
+    ledger(true, 59);
+  }
+
+  @Test
+  void actualHeaderWinsOverFileNameAndStaleThreadPath() throws Exception {
+    Files.createDirectories(child().getParent());
+    changeRole(true);
+    var parent =
+        Files.createDirectory(root.resolve("archived_sessions")).resolve("rollout-relocated.jsonl");
+    Files.writeString(parent, body("parent", 20, "") + SPAWN);
+    Files.writeString(
+        root.resolve("session_index.jsonl"), "{\"id\":\"child\"}\n{\"id\":\"parent\"}\n");
+    try (var conn = DriverManager.getConnection("jdbc:sqlite:" + root.resolve("state_5.sqlite"));
+        var stmt = conn.createStatement()) {
+      stmt.execute("CREATE TABLE threads (id TEXT, rollout_path TEXT)");
+      try (var row = conn.prepareStatement("INSERT INTO threads VALUES ('parent', ?)")) {
+        row.setString(1, child().toString());
+        row.executeUpdate();
+      }
+    }
+    try (var conn = open()) {
+      var full = new FullScanEngine().scan(new SqliteIndexWriter(conn), config());
+      assertThat(full.issues()).isEmpty();
+      assertThat(full.successCount()).isOne();
+    }
+    ledger(true);
     scan();
     ledger(true);
   }

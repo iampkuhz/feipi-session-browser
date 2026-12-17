@@ -299,7 +299,8 @@ public final class IncrementalScanEngine {
                       var previous = published.get(key);
                       return previous != null
                           && !previous.filePath().isEmpty()
-                          && version.equals(previous.candidateMetadataFingerprint());
+                          && CandidateMetadataFingerprint.matches(
+                              version, previous.candidateMetadataFingerprint());
                     });
         String agentValue = adapter.sourceId().getValue();
 
@@ -354,6 +355,7 @@ public final class IncrementalScanEngine {
         int progressCount = 0;
         int sourceSuccessCount = 0;
         var merged = new LinkedHashMap<String, Path>();
+        var written = new java.util.HashSet<String>();
         for (Candidate candidate : candidates.orderedItems()) {
           // 取消检查
           if (cancelToken != null) {
@@ -413,6 +415,7 @@ public final class IncrementalScanEngine {
             case SUCCESS -> {
               successCount++;
               sourceSuccessCount++;
+              if (!FullScanEngine.isTranscriptMissing(candidate)) written.add(sessionKey);
               for (var child : result.mergedSessions().entrySet()) {
                 if (merged.putIfAbsent(child.getKey(), child.getValue()) != null) {
                   issues.add(ownershipConflict(child.getKey(), agentValue));
@@ -455,6 +458,9 @@ public final class IncrementalScanEngine {
           }
         }
 
+        if (!written.isEmpty() && issues.isEmpty() && !scanFailed) {
+          checkPreviousChildren(adapter, published, written, merged.keySet(), issues);
+        }
         if (!merged.isEmpty() && issues.isEmpty() && !scanFailed) {
           // 回滚整轮冲突，避免只发布父记录而让原独立行继续参与计量。
           for (Candidate top : candidates.orderedItems()) {
@@ -603,6 +609,35 @@ public final class IncrementalScanEngine {
     ScanSummary base =
         new ScanSummary(0, 0, 0, 1, endMs - startMs, scanLogId, Map.of(), List.of(issue));
     return IncrementalScanSummary.fromBase(base, 0, 0, 0, 0, false);
+  }
+
+  /** 父行重写时，旧子必须有新归属或已独立写入。保留的父行则不能与新行重复计量。 */
+  private static void checkPreviousChildren(
+      SourceAdapter adapter,
+      Map<String, StoredSessionFingerprint> published,
+      java.util.Set<String> written,
+      java.util.Set<String> merged,
+      List<ScanIssue> issues) {
+    String agent = adapter.sourceId().getValue();
+    var accounted = new java.util.HashSet<String>();
+    for (var old : published.values()) {
+      if (!agent.equals(old.agent())) continue;
+      var children = CandidateMetadataFingerprint.mergedKeys(old.candidateMetadataFingerprint());
+      if (children.isEmpty()) continue;
+      if (accounted.isEmpty()) {
+        written.forEach(key -> accounted.add(CandidateMetadataFingerprint.keyDigest(key)));
+        merged.forEach(key -> accounted.add(CandidateMetadataFingerprint.keyDigest(key)));
+        adapter
+            .quarantinedChildren()
+            .forEach(key -> accounted.add(CandidateMetadataFingerprint.keyDigest(key)));
+      }
+      for (var child : children) {
+        if (written.contains(old.sessionKey()) != accounted.contains(child)) {
+          issues.add(ownershipConflict(old.sessionKey(), agent));
+          return;
+        }
+      }
+    }
   }
 
   private static ScanIssue ownershipConflict(String key, String agent) {
