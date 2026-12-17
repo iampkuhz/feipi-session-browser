@@ -13,6 +13,7 @@ import com.feipi.session.browser.domain.source.SourceToolCall;
 import com.feipi.session.browser.domain.source.SourceToolObservation;
 import com.feipi.session.browser.source.common.JsonlReader;
 import com.feipi.session.browser.source.common.JsonlReaderResult;
+import com.feipi.session.browser.source.common.SourceInputs;
 import com.feipi.session.browser.source.common.ToolFailureClassifier;
 import com.feipi.session.browser.source.json.JsonRecordTypes;
 import com.feipi.session.browser.source.json.JsonSourceRecordMapper;
@@ -31,7 +32,6 @@ import com.feipi.session.browser.validation.ValidationSupport;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.PositiveOrZero;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -46,6 +46,7 @@ import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.function.BiPredicate;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -86,6 +87,8 @@ public final class CodexSourceAdapter implements SourceAdapter {
   private static final ObjectMapper MAPPER = new ObjectMapper();
 
   private final JsonlReader jsonlReader;
+  private final Rollouts scan;
+  private final BiPredicate<String, String> published;
 
   /** 使用默认 JSONL 读取器配置创建适配器。 */
   public CodexSourceAdapter() {
@@ -98,8 +101,19 @@ public final class CodexSourceAdapter implements SourceAdapter {
    * @param jsonlReader JSONL 读取器实例，不得为 null
    */
   public CodexSourceAdapter(JsonlReader jsonlReader) {
-    Objects.requireNonNull(jsonlReader, "jsonlReader 不得为 null");
-    this.jsonlReader = jsonlReader;
+    this(jsonlReader, (key, version) -> false, null);
+  }
+
+  private CodexSourceAdapter(
+      JsonlReader reader, BiPredicate<String, String> published, Rollouts scan) {
+    this.scan = scan;
+    this.jsonlReader = Objects.requireNonNull(reader, "jsonlReader 不得为 null");
+    this.published = published;
+  }
+
+  @Override
+  public SourceAdapter forScan(BiPredicate<String, String> published) {
+    return new CodexSourceAdapter(jsonlReader, published, new Rollouts());
   }
 
   @Override
@@ -126,25 +140,38 @@ public final class CodexSourceAdapter implements SourceAdapter {
   public BoundedStream<Candidate> discover(Path rootPath) {
     Objects.requireNonNull(rootPath, "rootPath 不得为 null");
 
+    var rollouts = scan == null ? new Rollouts() : scan;
     List<CodexDiscovery.CodexSessionDiscovery> discoveries =
-        CodexDiscovery.discoverSessionsWithMetadata(rootPath);
+        CodexDiscovery.discoverSessionsWithMetadata(
+            rootPath, path -> CodexDiscovery.isSubagentMetaEvent(rollouts.header(path)));
     List<Candidate> candidates = new ArrayList<>(discoveries.size());
 
     for (CodexDiscovery.CodexSessionDiscovery disc : discoveries) {
       try {
+        String sessionKey = "codex:" + disc.sessionId();
+        var meta = buildCandidateMetadata(disc, rollouts);
         SourceFingerprint fp;
         if (disc.hasFile()) {
-          // 已发现的文件读取失败属于扫描错误，不得伪装成 transcript 缺失。
+          var path = disc.rolloutPath();
+          var directory = rollouts.directory(path);
+          var inputs = rollouts.inputs(path, sessionKey, directory, meta, rollouts.inventory);
+          var unchanged = inputs.unchanged(sessionKey, published);
+          if (unchanged.isPresent()) {
+            candidates.add(unchanged.get());
+            continue;
+          }
+          inputs.attach(meta);
+          meta.put("collaborationSourceFingerprint", inputs.files());
+          meta.putAll(discoveryEvidence(disc, directory));
           fp = readRolloutFingerprint(disc.rolloutPath());
         } else {
+          meta.putAll(discoveryEvidence(disc, null));
           // rollout 缺失：零值指纹，locator 使用 sessionId
           fp =
               new SourceFingerprint(
                   disc.sessionId(), SourceId.CODEX, 0, 0, Optional.empty(), Optional.empty());
         }
 
-        String sessionKey = "codex:" + disc.sessionId();
-        Map<String, String> meta = buildCandidateMetadata(disc);
         String projectKey = meta.getOrDefault("cwd", "");
         Candidate candidate = new Candidate(fp, sessionKey, projectKey, meta);
         candidates.add(candidate);
@@ -183,7 +210,7 @@ public final class CodexSourceAdapter implements SourceAdapter {
 
   /** 从发现结果构建 Candidate 元数据。 */
   private static Map<String, String> buildCandidateMetadata(
-      CodexDiscovery.CodexSessionDiscovery disc) {
+      CodexDiscovery.CodexSessionDiscovery disc, Rollouts rollouts) {
     Map<String, String> meta = new java.util.HashMap<>();
     meta.put("has_transcript", String.valueOf(disc.hasFile()));
     for (Map<String, String> source :
@@ -245,7 +272,7 @@ public final class CodexSourceAdapter implements SourceAdapter {
       }
     }
     if (disc.hasFile()) {
-      Map<String, String> fileMeta = readFirstSessionMeta(disc.rolloutPath());
+      Map<String, String> fileMeta = rollouts.header(disc.rolloutPath());
       if (!meta.containsKey("cwd")) {
         String cwd = fileMeta.getOrDefault("cwd", "");
         if (!cwd.isEmpty()) {
@@ -262,65 +289,76 @@ public final class CodexSourceAdapter implements SourceAdapter {
         }
       }
     }
-    if (disc.hasFile()) {
-      try {
-        meta.put(
-            "collaborationSourceFingerprint",
-            collaborationFingerprint(disc.rolloutPath(), disc.sessionId()));
-      } catch (IOException e) {
-        throw new java.io.UncheckedIOException(e);
-      }
-    }
-    meta.putAll(discoveryEvidence(disc));
-    return Map.copyOf(meta);
+    return meta;
   }
 
-  /** 有界显式子来源发生变化时正常增量重扫；不建立跨版本状态或遍历其它目录。 */
-  private static String collaborationFingerprint(Path root, String rootId) throws IOException {
-    var context = new ChildCollection("", null, new ArrayList<>(), null);
-    context.index(root);
-    var queue = new java.util.ArrayDeque<Map.Entry<String, Integer>>();
-    queue.add(Map.entry(rootId, 0));
-    Set<Path> visited = new HashSet<>();
-    visited.add(root.toAbsolutePath().normalize());
-    StringBuilder snapshot = new StringBuilder();
-    long bytes = 0;
-    int count = 0;
-    while (!queue.isEmpty()) {
-      var entry = queue.removeFirst();
-      if (entry.getValue() >= 8) continue;
-      for (Path child : context.children(entry.getKey())) {
-        if (!visited.add(child.toAbsolutePath().normalize())) continue;
-        long size = Files.size(child);
-        snapshot
-            .append(child.getFileName())
-            .append(':')
-            .append(size)
-            .append(':')
-            .append(Files.getLastModifiedTime(child))
-            .append(';');
-        if (count < 128 && size <= 128L * 1024 * 1024 - bytes) {
-          bytes += size;
-          count++;
-          snapshot.append(SourcePathOps.computeSha256(child));
+  /** 单轮共享文件头与目录身份判断，解析预算和诊断仍由每个根独占。 */
+  private static final class Rollouts {
+    private final SourceInputs.Inventory inventory = new SourceInputs.Inventory();
+    private final Map<Path, Map<String, String>> headers = new java.util.HashMap<>();
+    private final Map<Path, Directory> directories = new java.util.HashMap<>();
+
+    Map<String, String> header(Path path) {
+      return headers.computeIfAbsent(
+          path.toAbsolutePath().normalize(),
+          key -> {
+            try {
+              inventory.observe(key);
+              return readFirstSessionMeta(key);
+            } catch (IOException failure) {
+              throw new java.io.UncheckedIOException(failure);
+            }
+          });
+    }
+
+    Directory directory(Path path) throws IOException {
+      var parent = path.toAbsolutePath().normalize().getParent();
+      var directory = directories.get(parent);
+      if (directory == null) {
+        directory = new Directory(this);
+        directory.index(parent);
+        directories.put(parent, directory);
+      }
+      return directory;
+    }
+
+    SourceInputs inputs(
+        Path root,
+        String sessionKey,
+        Directory directory,
+        Map<String, String> metadata,
+        SourceInputs.Inventory snapshots)
+        throws IOException {
+      var dependencies = new ArrayList<Path>();
+      var main = header(root);
+      String rootId = parentThreadIdForParent(main, sessionKey);
+      var queue = new java.util.ArrayDeque<Map.Entry<String, Integer>>();
+      queue.add(Map.entry(rootId, 0));
+      Set<Path> visited = new HashSet<>();
+      visited.add(root.toAbsolutePath().normalize());
+      String fork = main.getOrDefault("forked_from_id", "");
+      if (!fork.isBlank() && "paginated".equals(main.get("history_mode"))) {
+        var parent = CodexForkReadingEvidence.findParent(root, fork);
+        if (parent != null) dependencies.add(parent);
+      }
+      while (!queue.isEmpty()) {
+        var entry = queue.removeFirst();
+        if (entry.getValue() >= 8) continue;
+        for (Path child : directory.children(entry.getKey())) {
+          if (!visited.add(child.toAbsolutePath().normalize())) continue;
+          dependencies.add(child);
+          String id = header(child).getOrDefault("id", "");
+          if (!id.isBlank()) queue.add(Map.entry(id, entry.getValue() + 1));
         }
-        // 正文散列预算不能截断元数据链：否则未匹配邻居会遮住实际采集的深层增量变化。
-        String id = readFirstSessionMeta(child).getOrDefault("id", "");
-        if (!id.isBlank()) queue.add(Map.entry(id, entry.getValue() + 1));
       }
-    }
-    context.diagnostics.forEach(diagnostic -> snapshot.append(diagnostic.code()));
-    try {
-      return java.util.HexFormat.of()
-          .formatHex(
-              java.security.MessageDigest.getInstance("SHA-256")
-                  .digest(snapshot.toString().getBytes(StandardCharsets.UTF_8)));
-    } catch (java.security.NoSuchAlgorithmException e) {
-      throw new IllegalStateException("SHA-256 unavailable", e);
+      metadata.put("childDiscovery", directory.issues.toString());
+      return snapshots.capture(
+          SourceId.CODEX, root.toAbsolutePath().normalize(), dependencies, metadata);
     }
   }
 
-  private static Map<String, String> discoveryEvidence(CodexDiscovery.CodexSessionDiscovery disc) {
+  private static Map<String, String> discoveryEvidence(
+      CodexDiscovery.CodexSessionDiscovery disc, Directory directory) {
     CodexTokenProvenance provenance = new CodexTokenProvenance();
     String historyParent = "";
     String historyKind = "";
@@ -347,11 +385,10 @@ public final class CodexSourceAdapter implements SourceAdapter {
       }
       appendTokenProvenance(disc.rolloutPath(), range, provenance);
       Path root = disc.rolloutPath();
-      var context = new ChildCollection("", null, new ArrayList<>(), null);
-      context.index(root);
+      var context = new ChildCollection("", null, new ArrayList<>(), null, directory);
       context.visited.add(root.toAbsolutePath().normalize());
       String rootId =
-          parentThreadIdForParent(readFirstSessionMeta(root), "codex:" + disc.sessionId());
+          parentThreadIdForParent(directory.rollouts.header(root), "codex:" + disc.sessionId());
       appendChildTokenProvenance(root, rootId, range, context, provenance, 1);
     } catch (IOException e) {
       provenance.addUnknown();
@@ -373,11 +410,15 @@ public final class CodexSourceAdapter implements SourceAdapter {
       CodexTokenProvenance provenance,
       int depth)
       throws IOException {
-    var children = context.children(parentId);
+    var children = context.directory.children(parentId);
     var relations =
-        spawnRelations(range.events(), children, context.diagnostics, parent.toString());
+        spawnRelations(
+            range.events(),
+            context.directory.headers(children),
+            context.diagnostics,
+            parent.toString());
     for (Path child : children) {
-      String id = readFirstSessionMeta(child).getOrDefault("id", "").trim();
+      String id = context.directory.rollouts.header(child).getOrDefault("id", "").trim();
       if (!relations.containsKey("agent:" + id)) continue;
       if (!context.claim(child, depth).isEmpty()) continue;
       var result = CodexMetadataProjection.read(new JsonlReader(), child);
@@ -855,6 +896,25 @@ public final class CodexSourceAdapter implements SourceAdapter {
    */
   @Override
   public SourceResult parse(Candidate candidate, CancellationSignal cancellation) {
+    var rollouts = scan == null ? new Rollouts() : scan;
+    Path path = Path.of(candidate.fingerprint().locator());
+    return SourceInputs.parse(
+        candidate,
+        () -> {
+          var directory = rollouts.directory(path);
+          directory.check(path);
+          return rollouts.inputs(
+              path,
+              candidate.sessionKey(),
+              directory,
+              new java.util.HashMap<>(),
+              new SourceInputs.Inventory());
+        },
+        () -> parseRollout(candidate, cancellation, rollouts));
+  }
+
+  private SourceResult parseRollout(
+      Candidate candidate, CancellationSignal cancellation, Rollouts rollouts) {
     // 零值指纹 → rollout 缺失 → 跳过解析（engine 会 fallback 入库）
     if (candidate.fingerprint().sizeBytes() == 0
         && candidate.fingerprint().contentHash().isEmpty()) {
@@ -877,6 +937,7 @@ public final class CodexSourceAdapter implements SourceAdapter {
       int candidateCount;
       try (var batch = CodexEventBatch.read(jsonlReader, filePath)) {
         JsonlReaderResult result = batch.result();
+        if (result.retryable()) return retry(result.diagnostics());
         // 从候选元数据初始化模型，确保早期事件可使用发现阶段提取的模型
         String metaModel = candidate.metadata().get("model");
         String initialModel = metaModel == null || metaModel.isBlank() ? "" : metaModel;
@@ -892,13 +953,21 @@ public final class CodexSourceAdapter implements SourceAdapter {
           return new SourceResult.Skipped(List.of(), "CODEX_EMPTY_SIDE_CHAT");
         }
         List<JsonNode> events = range.events();
-        Map<String, String> parentMeta = readFirstSessionMeta(filePath);
-        var context = new ChildCollection(initialModel, cancellation, diagnostics, owner.spool);
-        if (!candidate.sessionKey().startsWith("import:")) context.index(filePath);
+        var directory =
+            candidate.sessionKey().startsWith("import:")
+                ? new Directory(rollouts)
+                : rollouts.directory(filePath);
+        Map<String, String> parentMeta = rollouts.header(filePath);
+        for (var code : directory.issues) {
+          diagnostics.add(
+              codexInfoDiagnostic("Ambiguous or truncated child discovery", code, locator));
+        }
+        var context =
+            new ChildCollection(initialModel, cancellation, diagnostics, owner.spool, directory);
         List<Path> childRollouts =
-            context.children(parentThreadIdForParent(parentMeta, candidate.sessionKey()));
+            context.directory.children(parentThreadIdForParent(parentMeta, candidate.sessionKey()));
         Map<String, SourceRecordRelation> spawnRelations =
-            spawnRelations(events, childRollouts, diagnostics, locator);
+            spawnRelations(events, directory.headers(childRollouts), diagnostics, locator);
 
         var inheritedReading =
             candidate.sessionKey().startsWith("codex:")
@@ -938,6 +1007,11 @@ public final class CodexSourceAdapter implements SourceAdapter {
     }
   }
 
+  private static SourceResult retry(List<SourceDiagnostic> diagnostics) {
+    return new SourceResult.RetryableIncomplete(
+        boundedDiagnostics(diagnostics), "Source changed during read");
+  }
+
   /** 只沿明确且唯一的父工具链采集；深度、数量及输入字节共同限制资源。 */
   private int appendChildren(
       Path parent,
@@ -950,7 +1024,7 @@ public final class CodexSourceAdapter implements SourceAdapter {
     for (Path child : children) {
       if (context.cancellation != null && context.cancellation.isCancelled())
         throw new CancelledMapping();
-      String id = readFirstSessionMeta(child).getOrDefault("id", "").trim();
+      String id = context.directory.rollouts.header(child).getOrDefault("id", "").trim();
       var relation = relations.get("agent:" + id);
       if (relation == null) {
         context.diagnostics.add(
@@ -967,6 +1041,10 @@ public final class CodexSourceAdapter implements SourceAdapter {
       }
       try (var batch = CodexEventBatch.read(jsonlReader, child)) {
         var childDiagnostics = batch.result().diagnostics();
+        if (batch.result().retryable()) {
+          context.diagnostics.addAll(childDiagnostics);
+          return count;
+        }
         if (invalidUtf8(childDiagnostics)) {
           context.diagnostics.add(
               new SourceDiagnostic(
@@ -984,9 +1062,13 @@ public final class CodexSourceAdapter implements SourceAdapter {
         }
         context.diagnostics.addAll(childDiagnostics);
         var range = CodexActivityRange.create(batch.events(), childDiagnostics);
-        var descendants = context.children(id);
+        var descendants = context.directory.children(id);
         var childRelations =
-            spawnRelations(range.events(), descendants, context.diagnostics, child.toString());
+            spawnRelations(
+                range.events(),
+                context.directory.headers(descendants),
+                context.diagnostics,
+                child.toString());
         count +=
             appendParsedEvents(
                 range,
@@ -1027,7 +1109,7 @@ public final class CodexSourceAdapter implements SourceAdapter {
     final CodexRecordSpool spool;
     final Set<Path> visited = new HashSet<>();
     final long[] budget = {0, 0};
-    final Map<String, List<Path>> childIndex = new java.util.HashMap<>();
+    final Directory directory;
 
     /** 仅成功采集时消耗全树预算。 */
     String claim(Path child, int depth) throws IOException {
@@ -1042,10 +1124,45 @@ public final class CodexSourceAdapter implements SourceAdapter {
       return "";
     }
 
-    void index(Path root) throws IOException {
-      if (root.getParent() == null) return;
+    ChildCollection(
+        String model,
+        CancellationSignal cancellation,
+        List<SourceDiagnostic> diagnostics,
+        CodexRecordSpool spool,
+        Directory directory) {
+      this.directory = directory;
+      this.model = model;
+      this.cancellation = cancellation;
+      this.diagnostics = diagnostics;
+      this.spool = spool;
+    }
+  }
+
+  /** 每个物理目录只枚举并解析一次，遇到身份冲突不选择任意一方。 */
+  private static final class Directory {
+    final Rollouts rollouts;
+    final Map<String, List<Path>> childIndex = new java.util.HashMap<>();
+    final Set<String> issues = new java.util.TreeSet<>();
+    private Object epoch;
+
+    Directory(Rollouts rollouts) {
+      this.rollouts = rollouts;
+    }
+
+    void check(Path path) throws IOException {
+      if (!epoch.equals(
+          Files.getAttribute(
+              path.toAbsolutePath().normalize().getParent(),
+              "unix:ctime",
+              java.nio.file.LinkOption.NOFOLLOW_LINKS))) {
+        throw new IOException("Rollout directory changed");
+      }
+    }
+
+    void index(Path dir) throws IOException {
+      epoch = Files.getAttribute(dir, "unix:ctime", java.nio.file.LinkOption.NOFOLLOW_LINKS);
       List<Path> candidates;
-      try (var stream = Files.list(root.getParent())) {
+      try (var stream = Files.list(dir)) {
         candidates =
             stream
                 .filter(path -> Files.isRegularFile(path, java.nio.file.LinkOption.NOFOLLOW_LINKS))
@@ -1055,29 +1172,21 @@ public final class CodexSourceAdapter implements SourceAdapter {
                 .toList();
       }
       if (candidates.size() > 4096) {
-        diagnostics.add(
-            codexInfoDiagnostic(
-                "Child metadata candidate limit reached",
-                "SUBAGENT_DISCOVERY_TRUNCATED",
-                root.toString()));
+        issues.add("SUBAGENT_DISCOVERY_TRUNCATED");
         // 候选集合被截断时不任取目录枚举顺序中的子集作为唯一身份依据。
         return;
       }
       var ids = new java.util.HashMap<String, List<Path>>();
       var parents = new java.util.HashMap<Path, String>();
       for (var path : candidates) {
-        var meta = readFirstSessionMeta(path);
+        var meta = rollouts.header(path);
         String id = meta.getOrDefault("id", "");
         if (!id.isBlank()) ids.computeIfAbsent(id, ignored -> new ArrayList<>()).add(path);
         parents.put(path, parentThreadId(meta));
       }
       for (var group : ids.values()) {
         if (group.size() != 1) {
-          diagnostics.add(
-              codexInfoDiagnostic(
-                  "Multiple files declare the same child identity",
-                  "SUBAGENT_IDENTITY_CONFLICT",
-                  root.toString()));
+          issues.add("SUBAGENT_IDENTITY_CONFLICT");
           continue;
         }
         Path path = group.getFirst();
@@ -1086,19 +1195,12 @@ public final class CodexSourceAdapter implements SourceAdapter {
       childIndex.values().forEach(paths -> paths.sort(java.util.Comparator.naturalOrder()));
     }
 
-    List<Path> children(String id) {
-      return childIndex.getOrDefault(id, List.of());
+    List<Map<String, String>> headers(List<Path> paths) {
+      return paths.stream().map(rollouts::header).toList();
     }
 
-    ChildCollection(
-        String model,
-        CancellationSignal cancellation,
-        List<SourceDiagnostic> diagnostics,
-        CodexRecordSpool spool) {
-      this.model = model;
-      this.cancellation = cancellation;
-      this.diagnostics = diagnostics;
-      this.spool = spool;
+    List<Path> children(String id) {
+      return childIndex.getOrDefault(id, List.of());
     }
   }
 
@@ -1826,7 +1928,7 @@ public final class CodexSourceAdapter implements SourceAdapter {
 
   private static Map<String, SourceRecordRelation> spawnRelations(
       List<JsonNode> events,
-      List<Path> childRollouts,
+      List<Map<String, String>> children,
       List<SourceDiagnostic> diagnostics,
       String locator) {
     Map<String, String> spawnCalls = new LinkedHashMap<>();
@@ -1864,8 +1966,6 @@ public final class CodexSourceAdapter implements SourceAdapter {
               });
     }
 
-    List<Map<String, String>> children =
-        childRollouts.stream().map(CodexSourceAdapter::readFirstSessionMeta).toList();
     Map<String, Set<SourceRecordRelation>> claimsByChild = new LinkedHashMap<>();
     for (var entry : spawnResults.entrySet()) {
       String callId = entry.getKey();

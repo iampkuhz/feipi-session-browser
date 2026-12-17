@@ -125,6 +125,11 @@ public final class JsonCandidateParser {
 
     try (var events = new JsonNodeSpool()) {
       JsonlReaderResult result = jsonlReader.readTo(filePath, events);
+      if (result.retryable()) {
+        return new SourceResult.RetryableIncomplete(
+            result.diagnostics().stream().limit(SourceResult.MAX_DIAGNOSTICS).toList(),
+            "Source changed during read");
+      }
       events.seal();
       String locator = candidate.fingerprint().locator();
       List<SourceDiagnostic> diagnostics = new ArrayList<>(result.diagnostics());

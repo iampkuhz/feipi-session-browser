@@ -1,6 +1,7 @@
 package com.feipi.session.browser.scan.engine;
 
 import com.feipi.session.browser.source.spi.Candidate;
+import com.feipi.session.browser.source.spi.SourceAdapter;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -25,15 +26,21 @@ final class CandidateMetadataFingerprint {
   private CandidateMetadataFingerprint() {}
 
   static String from(Candidate candidate) {
+    String version = candidate.metadata().get(SourceAdapter.INPUT_VERSION);
+    if (version != null) return version;
     StringBuilder fingerprint = new StringBuilder("v1;");
     for (String field : FIELDS) append(fingerprint, field, candidate.metadata().get(field));
     append(fingerprint, "project_key", candidate.projectKey());
+    candidate.fingerprint().contentHash().ifPresent(hash -> append(fingerprint, "content", hash));
     return fingerprint.toString();
   }
 
   static boolean changed(Candidate candidate, String previous) {
-    // 旧索引没有输入基线，不能用 parsed 最终值反推；logic 版本重建会补齐。
-    if (previous.isEmpty()) return false;
+    if (previous.isEmpty()) return true;
+    if (candidate.metadata().containsKey(SourceAdapter.INPUT_VERSION)) {
+      return !from(candidate).equals(previous);
+    }
+    if (candidate.fingerprint().contentHash().isEmpty()) return true;
     for (String entry : from(candidate).substring(3).split(";")) {
       if (!entry.isEmpty() && !(";" + previous).contains(";" + entry + ";")) return true;
     }

@@ -10,6 +10,7 @@ import com.feipi.session.browser.source.common.JsonNodeReaders;
 import com.feipi.session.browser.source.common.JsonNodeSpool;
 import com.feipi.session.browser.source.common.JsonlReader;
 import com.feipi.session.browser.source.common.JsonlReaderResult;
+import com.feipi.session.browser.source.common.SourceInputs;
 import com.feipi.session.browser.source.common.SourceTitleTexts;
 import com.feipi.session.browser.source.json.JsonCandidateParser;
 import com.feipi.session.browser.source.json.JsonRecordTypes;
@@ -45,6 +46,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.Set;
+import java.util.function.BiPredicate;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -88,6 +90,7 @@ public final class QoderSourceAdapter implements SourceAdapter {
   private static final String DEFAULT_QODER_MODEL = "Qwen-3.6-Plus";
 
   private final JsonlReader jsonlReader;
+  private final BiPredicate<String, String> published;
 
   /** 使用默认 JSONL 读取器配置创建适配器。 */
   public QoderSourceAdapter() {
@@ -100,8 +103,17 @@ public final class QoderSourceAdapter implements SourceAdapter {
    * @param jsonlReader JSONL 读取器实例，不得为 null
    */
   public QoderSourceAdapter(JsonlReader jsonlReader) {
-    Objects.requireNonNull(jsonlReader, "jsonlReader 不得为 null");
-    this.jsonlReader = jsonlReader;
+    this(jsonlReader, (key, version) -> false);
+  }
+
+  private QoderSourceAdapter(JsonlReader reader, BiPredicate<String, String> published) {
+    this.jsonlReader = Objects.requireNonNull(reader, "jsonlReader 不得为 null");
+    this.published = published;
+  }
+
+  @Override
+  public SourceAdapter forScan(BiPredicate<String, String> published) {
+    return new QoderSourceAdapter(jsonlReader, published);
   }
 
   @Override
@@ -153,7 +165,12 @@ public final class QoderSourceAdapter implements SourceAdapter {
   public BoundedStream<Candidate> discover(Path rootPath) {
     Objects.requireNonNull(rootPath, "rootPath 不得为 null");
 
-    QoderDiscoveryResult discoveryResult = QoderDiscovery.discoverSessionsStructured(rootPath);
+    QoderDiscoveryResult discoveryResult =
+        QoderDiscovery.discover(rootPath, dir -> dir.getFileName().toString());
+    var recovery = new HashMap<Path, List<Path>>();
+    var projects = new HashMap<Path, String>();
+    var inventory = new SourceInputs.Inventory();
+    var cache = rootPath.resolve(QoderConstants.CACHE_PROJECTS_DIR);
     Map<String, String> canonicalMap = QoderDiscovery.buildCanonicalIdMap(discoveryResult);
 
     // 收集 projects/ 已发现的 canonical session IDs（小写），用于 cache 去重
@@ -171,22 +188,52 @@ public final class QoderSourceAdapter implements SourceAdapter {
         if (disc.sourceKind() == SourceKind.CACHE) {
           String shortId = disc.sessionId().toLowerCase(Locale.ROOT);
           String canonicalId = canonicalMap.get(shortId);
-          if (canonicalId != null && projectsSessionIds.contains(canonicalId)) {
+          if (projectsSessionIds.contains(canonicalId == null ? shortId : canonicalId)) {
             continue;
           }
         }
 
-        SourceFingerprint fp = fingerprint(disc.path());
         String canonicalSessionId = canonicalSessionId(disc, canonicalMap);
         String sessionKey = "qoder:" + canonicalSessionId;
+        Path projectDir =
+            disc.sourceKind() == SourceKind.CACHE
+                ? cache.resolve(cache.relativize(disc.path()).getName(0))
+                : null;
+        var dependencies =
+            projectDir == null
+                ? List.<Path>of()
+                : recovery.computeIfAbsent(projectDir, QoderDiscovery::recoveryFiles);
+        var inputs =
+            inventory.capture(
+                sourceId(),
+                disc.path(),
+                dependencies,
+                Map.of("source", disc.sourceKind().name(), "project", disc.projectKey()));
+        var unchanged = inputs.unchanged(sessionKey, published);
+        if (unchanged.isPresent()) {
+          candidates.add(unchanged.get());
+          continue;
+        }
+        SourceFingerprint fp = fingerprint(disc.path());
+        if (fp.contentHash().isEmpty()) throw new IOException("Cannot fingerprint transcript");
         QoderCandidateMetadata discoveredMeta =
             inspectCandidateFile(disc.path(), canonicalSessionId, disc.sourceKind());
-        String projectKey = meaningfulProject(discoveredMeta.cwd(), disc.projectKey());
+        String projectKey =
+            meaningfulProject(
+                discoveredMeta.cwd(),
+                projectDir == null
+                    ? disc.projectKey()
+                    : projects.computeIfAbsent(projectDir, QoderDiscovery::cacheProjectKey));
         if (projectKey.isEmpty()) {
           projectKey = canonicalSessionId;
         }
 
         Map<String, String> meta = new HashMap<>();
+        inputs.attach(meta);
+        if (projectDir != null)
+          meta.put(
+              "cacheProjectDepth",
+              Integer.toString(projectDir.relativize(disc.path()).getNameCount()));
         meta.put("source_kind", disc.sourceKind().name().toLowerCase(Locale.ROOT));
         putIfNotEmpty(meta, "title", discoveredMeta.title());
         putIfNotEmpty(meta, "cwd", discoveredMeta.cwd());
@@ -880,13 +927,27 @@ public final class QoderSourceAdapter implements SourceAdapter {
    */
   @Override
   public SourceResult parse(Candidate candidate, CancellationSignal cancellation) {
-    return JsonCandidateParser.parse(
+    return SourceInputs.parse(
         candidate,
-        cancellation,
-        jsonlReader,
-        QoderSourceAdapter::extractEventType,
-        QoderSourceAdapter::collectEventDiagnostics,
-        (diagnostics, eventCount) -> {});
+        () -> {
+          Path path = Path.of(candidate.fingerprint().locator());
+          int depth = Integer.parseInt(candidate.metadata().getOrDefault("cacheProjectDepth", "0"));
+          Path project = path;
+          for (int i = 0; i < depth; i++) project = project.getParent();
+          return SourceInputs.capture(
+              sourceId(),
+              path,
+              depth == 0 ? List.of() : QoderDiscovery.recoveryFiles(project),
+              Map.of());
+        },
+        () ->
+            JsonCandidateParser.parse(
+                candidate,
+                cancellation,
+                jsonlReader,
+                QoderSourceAdapter::extractEventType,
+                QoderSourceAdapter::collectEventDiagnostics,
+                (diagnostics, eventCount) -> {}));
   }
 
   private static void collectEventDiagnostics(

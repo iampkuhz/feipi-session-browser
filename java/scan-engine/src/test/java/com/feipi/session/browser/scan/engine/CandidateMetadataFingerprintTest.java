@@ -62,7 +62,12 @@ class CandidateMetadataFingerprintTest {
   private Candidate candidate(Map<String, String> metadata) {
     return new Candidate(
         new SourceFingerprint(
-            "synthetic.jsonl", SourceId.CODEX, 1, 1000, Optional.empty(), Optional.empty()),
+            "synthetic.jsonl",
+            SourceId.CODEX,
+            1,
+            1000,
+            Optional.of("digest"),
+            Optional.of("SHA-256")),
         "codex:parsed-priority",
         "",
         metadata);

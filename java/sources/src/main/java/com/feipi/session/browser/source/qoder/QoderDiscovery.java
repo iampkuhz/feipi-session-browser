@@ -114,6 +114,10 @@ public final class QoderDiscovery {
    * @return 结构化发现结果
    */
   public static QoderDiscoveryResult discoverSessionsStructured(Path rootPath) {
+    return discover(rootPath, QoderDiscovery::cacheProjectKey);
+  }
+
+  static QoderDiscoveryResult discover(Path rootPath, Function<Path, String> cacheKey) {
     if (rootPath == null || !Files.isDirectory(rootPath)) {
       return new QoderDiscoveryResult(List.of());
     }
@@ -141,14 +145,7 @@ public final class QoderDiscovery {
     // 遍历 cache/projects/ 目录
     Path cacheProjectsDir = rootPath.resolve(QoderConstants.CACHE_PROJECTS_DIR);
     if (Files.isDirectory(cacheProjectsDir)) {
-      collectSessionsWithKey(
-          cacheProjectsDir,
-          SourceKind.CACHE,
-          projectDir -> {
-            // cache project_key = 第一层目录名，去掉末尾 hash
-            return cacheProjectKey(projectDir);
-          },
-          allSessions);
+      collectSessionsWithKey(cacheProjectsDir, SourceKind.CACHE, cacheKey, allSessions);
     }
 
     allSessions.sort(Comparator.comparing(s -> s.path().toString()));
@@ -229,7 +226,7 @@ public final class QoderDiscovery {
     return HASH_SUFFIX_PATTERN.matcher(rawKey).replaceAll("");
   }
 
-  private static String cacheProjectKey(Path projectDir) {
+  static String cacheProjectKey(Path projectDir) {
     String leaf = stripHashSuffix(projectDir.getFileName().toString());
     String recovered = recoverAbsoluteProjectPath(projectDir, leaf);
     return recovered.isBlank() ? leaf : recovered;
@@ -242,23 +239,26 @@ public final class QoderDiscovery {
     Pattern absoluteProject =
         Pattern.compile(
             "(/Users/[^\"'\\s<>)]*" + Pattern.quote("/" + projectLeaf) + ")(?:[/\"'\\s<>)]|$)");
-    try (Stream<Path> stream = Files.walk(projectDir, 5)) {
-      for (Path file :
-          stream
-              .filter(Files::isRegularFile)
-              .filter(QoderDiscovery::isProjectRecoveryFile)
-              .sorted()
-              .limit(MAX_CACHE_PROJECT_FILES_FOR_PATH_RECOVERY)
-              .toList()) {
-        String found = recoverAbsoluteProjectPathFromFile(file, absoluteProject);
-        if (!found.isBlank()) {
-          return found;
-        }
+    for (Path file : recoveryFiles(projectDir)) {
+      String found = recoverAbsoluteProjectPathFromFile(file, absoluteProject);
+      if (!found.isBlank()) {
+        return found;
       }
-    } catch (IOException e) {
-      LOG.log(Level.FINEST, "恢复 Qoder cache project 绝对路径失败: " + projectDir, e);
     }
     return "";
+  }
+
+  static List<Path> recoveryFiles(Path projectDir) {
+    try (Stream<Path> stream = Files.walk(projectDir, 5)) {
+      return stream
+          .filter(path -> Files.isRegularFile(path, java.nio.file.LinkOption.NOFOLLOW_LINKS))
+          .filter(QoderDiscovery::isProjectRecoveryFile)
+          .sorted()
+          .limit(MAX_CACHE_PROJECT_FILES_FOR_PATH_RECOVERY)
+          .toList();
+    } catch (IOException failure) {
+      throw new java.io.UncheckedIOException(failure);
+    }
   }
 
   private static boolean isProjectRecoveryFile(Path file) {
@@ -343,7 +343,8 @@ public final class QoderDiscovery {
     List<Path> dirs = new ArrayList<>();
     try (DirectoryStream<Path> stream = Files.newDirectoryStream(dir)) {
       for (Path entry : stream) {
-        if (Files.isDirectory(entry) && !SourcePathOps.isHidden(entry)) {
+        if (Files.isDirectory(entry, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+            && !SourcePathOps.isHidden(entry)) {
           dirs.add(entry);
         }
       }
@@ -373,7 +374,7 @@ public final class QoderDiscovery {
                 if (SourcePathOps.isHidden(path)) {
                   return false;
                 }
-                if (!Files.isRegularFile(path)) {
+                if (!Files.isRegularFile(path, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
                   return false;
                 }
                 // 检查路径中是否存在隐藏的祖先目录

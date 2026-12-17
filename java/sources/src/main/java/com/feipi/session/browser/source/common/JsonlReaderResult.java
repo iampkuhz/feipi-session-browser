@@ -38,6 +38,12 @@ public record JsonlReaderResult(
     /* 当达到上限后停止解析时为 true */
     boolean stoppedByLimit) {
 
+  /** 读取期间文件发生变化，已产出的记录不得发布。 */
+  public boolean retryable() {
+    return diagnostics.stream()
+        .anyMatch(d -> JsonlConstants.CODE_RETRYABLE_INCOMPLETE.equals(d.code()));
+  }
+
   /**
    * 紧凑构造器，验证不变量并创建不可变副本。
    *

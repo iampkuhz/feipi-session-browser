@@ -13,7 +13,6 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Clock;
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -37,7 +36,7 @@ import org.slf4j.LoggerFactory;
  *   <li>写入 {@code scan_log} 行（{@code mode = 'incremental'}）。
  *   <li>加载 sessions 表中全部已索引会话的指纹数据。
  *   <li>检查 scan logic version，判断是否需要重建。
- *   <li>遍历每个源条目：发现候选项 → 状态分类 → age cutoff 过滤 → 处理需要更新的候选项。
+ *   <li>遍历每个源条目：发现候选项 → 状态分类 → 处理需要更新的候选项。
  *   <li>更新 scan logic version。
  *   <li>完成 {@code scan_log} 行。
  *   <li>返回 {@link IncrementalScanSummary}。
@@ -107,7 +106,7 @@ public final class IncrementalScanEngine {
    *
    * @param indexWriter index 写入端口
    * @param config 扫描配置
-   * @param maxAgeSeconds 可选的会话 age 上限（秒），null 表示不过滤
+   * @param maxAgeSeconds 调度窗口（秒），不限制已发现的变化
    * @return 增量扫描汇总
    * @throws NullPointerException 当参数为 null 时
    */
@@ -123,7 +122,7 @@ public final class IncrementalScanEngine {
    *
    * @param indexWriter index 写入端口
    * @param config 扫描配置
-   * @param maxAgeSeconds 可选的会话 age 上限（秒），null 表示不过滤
+   * @param maxAgeSeconds 调度窗口（秒），不限制已发现的变化
    * @param cancelToken 可选的取消令牌，null 表示不取消
    * @return 增量扫描汇总
    * @throws CancellationException 当扫描被取消时
@@ -144,7 +143,7 @@ public final class IncrementalScanEngine {
    *
    * @param indexWriter index 写入端口
    * @param config 扫描配置
-   * @param maxAgeSeconds 可选的会话 age 上限（秒），null 表示不过滤
+   * @param maxAgeSeconds 调度窗口（秒），不限制已发现的变化
    * @param cancelToken 可选的取消令牌，null 表示不取消
    * @param progress 可选的进度回调，null 表示不报告进度
    * @return 增量扫描汇总
@@ -159,7 +158,7 @@ public final class IncrementalScanEngine {
       ScanProgress progress) {
     var fatal = new ScanFatalDiagnostics("incremental");
     try {
-      return scan(indexWriter, config, maxAgeSeconds, cancelToken, progress, fatal);
+      return scan(indexWriter, config, cancelToken, progress, fatal);
     } catch (Error error) {
       fatal.report(error);
       throw error;
@@ -169,7 +168,6 @@ public final class IncrementalScanEngine {
   private IncrementalScanSummary scan(
       IndexWriterPort indexWriter,
       ScanConfig config,
-      Double maxAgeSeconds,
       ScanCancelToken cancelToken,
       ScanProgress progress,
       ScanFatalDiagnostics fatal) {
@@ -278,10 +276,7 @@ public final class IncrementalScanEngine {
         }
       }
 
-      // 计算 age cutoff 时间戳
-      // scan logic 版本变化会先清空旧索引，此时必须完整重建；若继续套用 hot/warm
-      // cutoff，会把窗口外的历史会话永久从索引中删除。
-      String cutoffIso = rebuildTriggered ? null : computeAgeCutoff(maxAgeSeconds);
+      var published = storedFingerprints;
 
       // 5. 处理各源
       List<ScanIssue> issues = new ArrayList<>();
@@ -290,13 +285,23 @@ public final class IncrementalScanEngine {
       int[] stateCounts = new int[4]; // 状态计数：新增、变化、未变、可重试
       int successCount = 0;
       int errorCount = 0;
-      int skippedByAgeCount = 0;
+      int skippedCount = 0;
       int totalCandidates = 0;
 
       int processedInBatch = 0;
 
       for (ScanConfig.SourceEntry entry : config.sourceEntries()) {
-        String agentValue = entry.adapter().sourceId().getValue();
+        var adapter =
+            entry
+                .adapter()
+                .forScan(
+                    (key, version) -> {
+                      var previous = published.get(key);
+                      return previous != null
+                          && !previous.filePath().isEmpty()
+                          && version.equals(previous.candidateMetadataFingerprint());
+                    });
+        String agentValue = adapter.sourceId().getValue();
 
         // agent 过滤
         if (!config.isAgentAllowed(agentValue)) {
@@ -306,7 +311,7 @@ public final class IncrementalScanEngine {
 
         fatal.at("ROOT_CHECK", agentValue);
         // 根目录安全检查
-        SourceRoot root = entry.adapter().checkRoot(entry.rootPath());
+        SourceRoot root = adapter.checkRoot(entry.rootPath());
         if (!root.isSafe()) {
           issues.add(
               new ScanIssue(
@@ -329,7 +334,7 @@ public final class IncrementalScanEngine {
           String discoverPhase = "discover:" + agentValue;
           long phaseStart = System.nanoTime();
           if (progress != null) progress.onPhaseStart(discoverPhase);
-          candidates = entry.adapter().discover(entry.rootPath());
+          candidates = adapter.discover(entry.rootPath());
           if (progress != null)
             progress.onPhaseEnd(discoverPhase, (System.nanoTime() - phaseStart) / 1_000_000);
         } catch (Exception e) {
@@ -385,47 +390,16 @@ public final class IncrementalScanEngine {
             continue;
           }
 
-          // Age cutoff 过滤
-          if (cutoffIso != null) {
-            boolean skipByAge = false;
-            if (stored != null) {
-              // 已索引候选：使用 stored.endedAt
-              String endedAt = stored.endedAt();
-              if (!endedAt.isEmpty() && endedAt.compareTo(cutoffIso) < 0) {
-                skipByAge = true;
-              }
-            } else {
-              // NEW 候选：使用 fingerprint.lastModifiedMs
-              long lastModifiedMs = candidate.fingerprint().lastModifiedMs();
-              if (lastModifiedMs > 0) {
-                Instant lastModified = Instant.ofEpochMilli(lastModifiedMs);
-                Instant cutoffInstant = Instant.parse(cutoffIso);
-                if (lastModified.isBefore(cutoffInstant)) {
-                  skipByAge = true;
-                }
-              }
-            }
-            if (skipByAge) {
-              skippedByAgeCount++;
-              progressCount++;
-              if (progress != null) {
-                progress.onCandidateProcessed(agentValue, progressCount, sourceCount);
-              }
-              continue;
-            }
-          }
-
-          // 处理需要更新的候选项
+          // 发现的新输入和已确认的变化均在本轮发布，不能再用旧时间过滤。
           FullScanEngine.CandidateResult result;
           if (FullScanEngine.isTranscriptMissing(candidate)) {
             result =
-                FullScanEngine.processTranscriptMissingCandidate(
-                    candidate, entry.adapter(), indexWriter);
+                FullScanEngine.processTranscriptMissingCandidate(candidate, adapter, indexWriter);
           } else {
             result =
                 FullScanEngine.processCandidate(
                     candidate,
-                    entry.adapter(),
+                    adapter,
                     config,
                     indexWriter,
                     normalizationEngine,
@@ -437,10 +411,10 @@ public final class IncrementalScanEngine {
             case SUCCESS -> {
               successCount++;
               sourceSuccessCount++;
-              perSourceCount.merge(entry.adapter().sourceId(), 1, Integer::sum);
+              perSourceCount.merge(adapter.sourceId(), 1, Integer::sum);
               perSourceCountByValue.merge(agentValue, 1, Integer::sum);
             }
-            case SKIPPED -> skippedByAgeCount++;
+            case SKIPPED -> skippedCount++;
             case QUARANTINED -> {
               if (stored != null && !rebuildTriggered) {
                 try {
@@ -530,13 +504,13 @@ public final class IncrementalScanEngine {
           stateCounts[0],
           stateCounts[1],
           stateCounts[2],
-          skippedByAgeCount,
+          skippedCount,
           errorCount,
           (System.nanoTime() - startNanos) / 1_000_000);
       return new IncrementalScanSummary(
           totalCandidates,
           successCount,
-          skippedByAgeCount,
+          skippedCount,
           Math.max(errorCount, issues.size()),
           duration,
           scanLogIdFinal,
@@ -581,20 +555,6 @@ public final class IncrementalScanEngine {
    */
   public IncrementalScanSummary scan(IndexWriterPort indexWriter, ScanConfig config) {
     return scan(indexWriter, config, null);
-  }
-
-  /**
-   * 计算 age cutoff 的 ISO 时间戳。
-   *
-   * @param maxAgeSeconds 会话 age 上限（秒），null 表示不过滤
-   * @return ISO 8601 时间戳字符串，null 表示不过滤
-   */
-  private String computeAgeCutoff(Double maxAgeSeconds) {
-    if (maxAgeSeconds == null || maxAgeSeconds <= 0) {
-      return null;
-    }
-    Instant cutoff = clock.instant().minusSeconds(maxAgeSeconds.longValue());
-    return cutoff.toString();
   }
 
   /** 构建错误汇总。 */

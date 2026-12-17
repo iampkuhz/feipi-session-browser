@@ -766,6 +766,70 @@ class JsonlReaderTest {
     }
 
     @Test
+    void sameSizeReplacementWithOriginalMtimeRequiresRetryEvenWithProjection() throws IOException {
+      Path path = write("{\"a\": 1}\n");
+      var originalTime = Files.getLastModifiedTime(path);
+      JsonlReader replacing =
+          new JsonlReader(
+              JsonlReaderConfig.defaults(),
+              source -> {
+                try {
+                  Path other = Files.writeString(source.resolveSibling("next"), "{\"a\": 2}\n");
+                  Files.setLastModifiedTime(other, originalTime);
+                  Files.move(other, source, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+                } catch (IOException e) {
+                  throw new UncheckedIOException(e);
+                }
+              });
+      assertThat(replacing.read(path).diagnostics())
+          .extracting(SourceDiagnostic::code)
+          .contains("RETRYABLE_INCOMPLETE");
+      assertThat(replacing.readPreprojected(path, List.of(), node -> node).diagnostics())
+          .extracting(SourceDiagnostic::code)
+          .contains("RETRYABLE_INCOMPLETE");
+    }
+
+    @Test
+    void codexReadRaceIsRetryableEvenWhenRecordsWereProduced() throws IOException {
+      Files.writeString(tempDir.resolve("session_index.jsonl"), "{\"id\":\"test\"}\n");
+      Path path =
+          Files.createDirectories(tempDir.resolve("sessions")).resolve("rollout-test.jsonl");
+      String content =
+          """
+          {"type":"session_meta","payload":{"id":"test"}}
+          {"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"before"}]}}
+          """;
+      Files.writeString(path, content);
+      for (boolean preserve : List.of(true, false)) {
+        var readerWithHook =
+            new JsonlReader(
+                JsonlReaderConfig.defaults(),
+                source -> {
+                  try {
+                    var time = Files.getLastModifiedTime(source);
+                    Path next =
+                        Files.writeString(
+                            source.resolveSibling("next"),
+                            content.replace("before", preserve ? "change" : "second"));
+                    Files.setLastModifiedTime(
+                        next,
+                        preserve
+                            ? time
+                            : java.nio.file.attribute.FileTime.fromMillis(time.toMillis() + 1));
+                    Files.move(next, source, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+                  } catch (IOException e) {
+                    throw new UncheckedIOException(e);
+                  }
+                });
+        var adapter = new com.feipi.session.browser.source.codex.CodexSourceAdapter(readerWithHook);
+        var candidate = adapter.discover(tempDir).orderedItems().getFirst();
+        assertThat(adapter.parse(candidate, null))
+            .isInstanceOf(
+                com.feipi.session.browser.source.spi.SourceResult.RetryableIncomplete.class);
+      }
+    }
+
+    @Test
     @DisplayName("读取期间文件变化触发 RETRYABLE_INCOMPLETE")
     void modifiedDuringReadProducesRetryableDiagnostic() throws IOException {
       Path path = write("{\"a\": 1}\n");

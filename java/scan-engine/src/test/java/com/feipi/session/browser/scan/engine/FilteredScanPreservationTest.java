@@ -133,7 +133,12 @@ class FilteredScanPreservationTest {
     if (!Files.exists(path)) Files.writeString(path, "synthetic");
     return new Candidate(
         new SourceFingerprint(
-            path.toString(), agent, Files.size(path), 1000, Optional.empty(), Optional.empty()),
+            path.toString(),
+            agent,
+            Files.size(path),
+            1000,
+            Optional.of(com.feipi.session.browser.source.spi.SourcePathOps.computeSha256(path)),
+            Optional.of("SHA-256")),
         agent.getValue() + ":" + id,
         "synthetic-project",
         Map.of("title", title));

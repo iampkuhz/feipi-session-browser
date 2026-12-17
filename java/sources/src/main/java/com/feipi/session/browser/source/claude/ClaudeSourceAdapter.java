@@ -11,6 +11,7 @@ import com.feipi.session.browser.source.common.JsonNodeReaders;
 import com.feipi.session.browser.source.common.JsonNodeSpool;
 import com.feipi.session.browser.source.common.JsonlReader;
 import com.feipi.session.browser.source.common.JsonlReaderResult;
+import com.feipi.session.browser.source.common.SourceInputs;
 import com.feipi.session.browser.source.common.SourceTitleTexts;
 import com.feipi.session.browser.source.common.ToolFailureClassifier;
 import com.feipi.session.browser.source.json.JsonCandidateParser;
@@ -43,6 +44,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalInt;
+import java.util.function.BiPredicate;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -75,6 +77,7 @@ public final class ClaudeSourceAdapter implements SourceAdapter {
           "outputTokenPrecision", "output_tokens");
 
   private final JsonlReader jsonlReader;
+  private final BiPredicate<String, String> published;
 
   /** 使用默认 JSONL 读取器配置创建适配器。 */
   public ClaudeSourceAdapter() {
@@ -87,8 +90,17 @@ public final class ClaudeSourceAdapter implements SourceAdapter {
    * @param jsonlReader JSONL 读取器实例，不得为 null
    */
   public ClaudeSourceAdapter(JsonlReader jsonlReader) {
-    Objects.requireNonNull(jsonlReader, "jsonlReader 不得为 null");
-    this.jsonlReader = jsonlReader;
+    this(jsonlReader, (key, version) -> false);
+  }
+
+  private ClaudeSourceAdapter(JsonlReader reader, BiPredicate<String, String> published) {
+    this.jsonlReader = Objects.requireNonNull(reader, "jsonlReader 不得为 null");
+    this.published = published;
+  }
+
+  @Override
+  public SourceAdapter forScan(BiPredicate<String, String> published) {
+    return new ClaudeSourceAdapter(jsonlReader, published);
   }
 
   @Override
@@ -131,9 +143,31 @@ public final class ClaudeSourceAdapter implements SourceAdapter {
 
     for (ClaudeSessionDiscovery disc : discoveries) {
       try {
+        String sessionKey = "claude_code:" + disc.entry().sessionId();
+        String projectKey = disc.entry().project();
+        Map<String, String> meta = new HashMap<>();
         SourceFingerprint fp;
         if (disc.hasFile()) {
+          var inputs =
+              SourceInputs.capture(
+                  sourceId(),
+                  disc.transcriptPath(),
+                  subagentFiles(disc.transcriptPath()),
+                  Map.of(
+                      "project",
+                      projectKey,
+                      "display",
+                      disc.entry().display(),
+                      "timestamp",
+                      Long.toString(disc.entry().timestamp())));
+          var unchanged = inputs.unchanged(sessionKey, published);
+          if (unchanged.isPresent()) {
+            candidates.add(unchanged.get());
+            continue;
+          }
+          inputs.attach(meta);
           fp = fingerprint(disc.transcriptPath());
+          if (fp.contentHash().isEmpty()) throw new IOException("Cannot fingerprint transcript");
         } else {
           // transcript 缺失：零值指纹，locator 使用 sessionId
           fp =
@@ -146,10 +180,6 @@ public final class ClaudeSourceAdapter implements SourceAdapter {
                   Optional.empty());
         }
 
-        String sessionKey = "claude_code:" + disc.entry().sessionId();
-        String projectKey = disc.entry().project();
-
-        Map<String, String> meta = new HashMap<>();
         if (!disc.entry().display().isEmpty()) {
           meta.put(ClaudeConstants.META_TITLE, disc.entry().display());
         }
@@ -905,6 +935,16 @@ public final class ClaudeSourceAdapter implements SourceAdapter {
    */
   @Override
   public SourceResult parse(Candidate candidate, CancellationSignal cancellation) {
+    return SourceInputs.parse(
+        candidate,
+        () -> {
+          Path path = Path.of(candidate.fingerprint().locator());
+          return SourceInputs.capture(sourceId(), path, subagentFiles(path), Map.of());
+        },
+        () -> parseTranscript(candidate, cancellation));
+  }
+
+  private SourceResult parseTranscript(Candidate candidate, CancellationSignal cancellation) {
     // 零值指纹 → transcript 缺失 → 跳过解析（engine 会 fallback 入库）
     if (candidate.fingerprint().sizeBytes() == 0
         && candidate.fingerprint().contentHash().isEmpty()) {
@@ -958,6 +998,8 @@ public final class ClaudeSourceAdapter implements SourceAdapter {
             records.addAll(sidecarSuccess.records());
             candidateCount += sidecarSuccess.candidateCount();
           }
+        } else if (sidecarResult instanceof SourceResult.RetryableIncomplete retry) {
+          return retry;
         } else if (sidecarResult instanceof SourceResult.Fatal fatal) {
           originalFailure = fatal;
           return fatal;
@@ -974,18 +1016,19 @@ public final class ClaudeSourceAdapter implements SourceAdapter {
 
   private static List<Path> subagentFiles(Path transcriptPath) {
     Path subagentsDir = sidecarSubagentsDir(transcriptPath);
-    if (!Files.isDirectory(subagentsDir)) {
+    if (Files.isSymbolicLink(subagentsDir.getParent())
+        || !Files.isDirectory(subagentsDir, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
       return List.of();
     }
     List<Path> files = new ArrayList<>();
     try (var stream = Files.list(subagentsDir)) {
       stream
-          .filter(Files::isRegularFile)
+          .filter(path -> Files.isRegularFile(path, java.nio.file.LinkOption.NOFOLLOW_LINKS))
           .filter(path -> path.getFileName().toString().endsWith(".jsonl"))
           .sorted()
           .forEach(files::add);
     } catch (IOException e) {
-      LOG.log(Level.FINEST, "读取 Claude subagent 文件列表失败: " + subagentsDir, e);
+      throw new java.io.UncheckedIOException(e);
     }
     return List.copyOf(files);
   }

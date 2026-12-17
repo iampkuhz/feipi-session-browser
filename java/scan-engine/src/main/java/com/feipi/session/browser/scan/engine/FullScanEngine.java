@@ -215,7 +215,8 @@ public final class FullScanEngine {
       boolean scanFailed = false;
 
       for (ScanConfig.SourceEntry entry : config.sourceEntries()) {
-        String agentValue = entry.adapter().sourceId().getValue();
+        var adapter = entry.adapter().forScan((key, version) -> false);
+        String agentValue = adapter.sourceId().getValue();
 
         // agent 过滤
         if (!config.isAgentAllowed(agentValue)) {
@@ -225,7 +226,7 @@ public final class FullScanEngine {
 
         fatal.at("ROOT_CHECK", agentValue);
         // 根目录安全检查
-        SourceRoot root = entry.adapter().checkRoot(entry.rootPath());
+        SourceRoot root = adapter.checkRoot(entry.rootPath());
         if (!root.isSafe()) {
           issues.add(
               new ScanIssue(
@@ -249,7 +250,7 @@ public final class FullScanEngine {
           String discoverPhase = "discover:" + agentValue;
           long phaseStart = System.nanoTime();
           if (progress != null) progress.onPhaseStart(discoverPhase);
-          candidates = entry.adapter().discover(entry.rootPath());
+          candidates = adapter.discover(entry.rootPath());
           if (progress != null)
             progress.onPhaseEnd(discoverPhase, (System.nanoTime() - phaseStart) / 1_000_000);
         } catch (Exception e) {
@@ -274,12 +275,12 @@ public final class FullScanEngine {
 
           // 零值指纹 → transcript/rollout 缺失 → 创建最小 index entry
           if (isTranscriptMissing(candidate)) {
-            result = processTranscriptMissingCandidate(candidate, entry.adapter(), indexWriter);
+            result = processTranscriptMissingCandidate(candidate, adapter, indexWriter);
           } else {
             result =
                 processCandidate(
                     candidate,
-                    entry.adapter(),
+                    adapter,
                     config,
                     indexWriter,
                     normalizationEngine,
@@ -291,7 +292,7 @@ public final class FullScanEngine {
             case SUCCESS -> {
               counters[1]++;
               sourceSuccessCount++;
-              perSourceCount.merge(entry.adapter().sourceId(), 1, Integer::sum);
+              perSourceCount.merge(adapter.sourceId(), 1, Integer::sum);
               perSourceCountByValue.merge(agentValue, 1, Integer::sum);
             }
             case SKIPPED -> skippedCount++;
@@ -650,11 +651,12 @@ public final class FullScanEngine {
   /**
    * 判断候选项是否为 transcript 缺失（元数据驱动发现的 fallback 场景）。
    *
-   * <p>零值指纹（sizeBytes=0 且无 contentHash）表示发现阶段未找到物理源文件。
+   * <p>缺少输入快照的零值指纹（sizeBytes=0 且无 contentHash）表示发现阶段未找到物理源文件。
    */
   static boolean isTranscriptMissing(Candidate candidate) {
     return candidate.fingerprint().sizeBytes() == 0
-        && candidate.fingerprint().contentHash().isEmpty();
+        && candidate.fingerprint().contentHash().isEmpty()
+        && !candidate.metadata().containsKey(SourceAdapter.INPUT_VERSION);
   }
 
   /**

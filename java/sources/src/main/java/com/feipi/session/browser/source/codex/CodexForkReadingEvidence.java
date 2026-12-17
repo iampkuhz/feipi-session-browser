@@ -116,7 +116,7 @@ final class CodexForkReadingEvidence {
         && value.asLong() <= maximum;
   }
 
-  private static Path findParent(Path child, String id) throws IOException {
+  static Path findParent(Path child, String id) throws IOException {
     Path file = child.toAbsolutePath().normalize();
     if (!file.equals(file.toRealPath(LinkOption.NOFOLLOW_LINKS))) return null;
     for (Path part = file; part != null; part = part.getParent()) {

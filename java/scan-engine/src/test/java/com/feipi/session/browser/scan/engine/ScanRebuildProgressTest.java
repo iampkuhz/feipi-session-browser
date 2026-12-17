@@ -212,6 +212,10 @@ class ScanRebuildProgressTest {
 
     IncrementalScanEngine engine = new IncrementalScanEngine();
     IndexWriterPort writer = SqliteTestHelper.createIndexWriter(conn);
+    var refresh = engine.scan(writer, testConfig(root, candidates));
+    assertThat(refresh.rebuildTriggered()).isFalse();
+    assertThat(refresh.changedCount()).isEqualTo(5);
+    assertThat(refresh.successCount()).isEqualTo(5);
     IncrementalScanSummary secondRun =
         engine.scan(writer, testConfig(root, candidates), null, null, null);
 

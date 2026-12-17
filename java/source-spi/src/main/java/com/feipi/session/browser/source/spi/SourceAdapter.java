@@ -31,6 +31,19 @@ import java.util.Objects;
  */
 public interface SourceAdapter {
 
+  /** 仅由来源适配器生成，随会话写入的输入版本。 */
+  String INPUT_VERSION = "sourceInputVersion";
+
+  /**
+   * 创建单轮使用的适配器。没有快速判据的来源继续完整发现。
+   *
+   * @param published 判断会话及其输入版本是否已成功发布
+   * @return 供本轮发现与解析共用的适配器
+   */
+  default SourceAdapter forScan(java.util.function.BiPredicate<String, String> published) {
+    return this;
+  }
+
   /**
    * 返回该适配器处理的源标识。
    *

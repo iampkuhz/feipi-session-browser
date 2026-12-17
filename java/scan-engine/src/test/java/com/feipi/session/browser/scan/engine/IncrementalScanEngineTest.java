@@ -32,8 +32,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 /**
  * {@link IncrementalScanEngine} 集成测试。
  *
- * <p>覆盖增量扫描状态机全部路径：NEW/UNCHANGED/CHANGED/RETRYABLE 分类、 mtime 碰撞回退、age cutoff 过滤、scan logic version
- * 重建触发。
+ * <p>覆盖增量扫描状态机全部路径：NEW/UNCHANGED/CHANGED/RETRYABLE 分类、 mtime 碰撞回退、冷会话更新、scan logic version 重建触发。
  */
 class IncrementalScanEngineTest {
 
@@ -137,14 +136,14 @@ class IncrementalScanEngineTest {
   }
 
   @Test
-  void mtimeUnchangedMeansUnchanged() throws Exception {
+  void mtimeAloneCannotEstablishIdentity() throws Exception {
     // 创建一个临时文件作为 stored 路径
     Path storedFile = tempDir.resolve("stored-session.jsonl");
     Files.writeString(storedFile, "{\"test\": true}");
     long fileMtimeMs = Files.getLastModifiedTime(storedFile).toMillis();
     double fileMtimeSec = fileMtimeMs / 1000.0;
 
-    // 候选项的 mtime 不大于 stored mtime → UNCHANGED
+    // 缺少成功快照，不能仅按修改时间跳过。
     SourceFingerprint fp =
         new SourceFingerprint(
             storedFile.toString(),
@@ -167,7 +166,7 @@ class IncrementalScanEngineTest {
             "");
 
     CandidateState state = FingerprintComparator.compare(candidate, stored);
-    assertThat(state).isEqualTo(CandidateState.UNCHANGED);
+    assertThat(state).isEqualTo(CandidateState.CHANGED);
   }
 
   @Test
@@ -226,55 +225,20 @@ class IncrementalScanEngineTest {
   }
 
   @Test
-  void ageCutoffFiltersOldSessions() throws Exception {
-    Path root = tempDir.resolve("age");
-    Files.createDirectories(root);
-
-    // 预先插入一个已结束的会话（ended_at 很早）
-    insertStoredSession(
-        "session-old", "/old/path.jsonl", 1000.0, "claude_code", "2020-01-01T00:00:00Z");
-
-    Candidate candidate = makeCandidate("new-file.jsonl", "session-old", 100, 2000L);
-
-    ScanConfig config =
-        ScanConfig.defaults(
-            List.of(new ScanConfig.SourceEntry(new SkippedAdapter(List.of(candidate)), root)),
-            tempDir.resolve("artifacts"));
-
-    IncrementalScanEngine engine = new IncrementalScanEngine();
-    // 设置很大的 maxAgeSeconds（比如 1 秒），这样 2020 年的会话会被过滤
-    IncrementalScanSummary summary =
-        engine.scan(SqliteTestHelper.createIndexWriter(conn), config, 1.0);
-
-    // 候选项被状态机分类后，如果 stored 存在且 ended_at < cutoff → 跳过
-    assertThat(summary.totalCandidates()).isEqualTo(1);
-  }
-
-  @Test
-  void ageCutoffFiltersNewCandidatesByMtime() throws Exception {
-    Path root = tempDir.resolve("age-new");
-    Files.createDirectories(root);
-
+  void lateArrivalWithOldMtimeIsParsedInFirstHotWindow() throws Exception {
+    Path root = Files.createDirectories(tempDir.resolve("age-new"));
     setScanLogicVersion(IncrementalScanEngine.CURRENT_SCAN_LOGIC_VERSION);
-
-    // 不插入 stored session，候选项为 NEW 状态
-    // mtimeMs = 2000L 对应 1970-01-01T00:00:02Z，远早于任何合理的 cutoff
-    Candidate candidate = makeCandidate("old-new-file.jsonl", "session-brand-new", 100, 2000L);
-
+    Candidate candidate = makeCandidate("late.jsonl", "session-brand-new", 100, 2000L);
     ScanConfig config =
         ScanConfig.defaults(
-            List.of(new ScanConfig.SourceEntry(new SkippedAdapter(List.of(candidate)), root)),
+            List.of(new ScanConfig.SourceEntry(new FatalAdapter(List.of(candidate)), root)),
             tempDir.resolve("artifacts"));
 
-    IncrementalScanEngine engine = new IncrementalScanEngine();
-    // maxAgeSeconds = 1.0 → cutoff = now - 1s，1970 年的 mtime 会被过滤
-    IncrementalScanSummary summary =
-        engine.scan(SqliteTestHelper.createIndexWriter(conn), config, 1.0);
-
-    // NEW 候选项使用 fingerprint.lastModifiedMs 进行 age 比较，应被跳过
-    // 候选项先被分类为 NEW，然后被 age cutoff 跳过
-    assertThat(summary.totalCandidates()).isEqualTo(1);
-    assertThat(summary.skippedCount()).isEqualTo(1);
+    var summary =
+        new IncrementalScanEngine().scan(SqliteTestHelper.createIndexWriter(conn), config, 1.0);
+    assertThat(summary.rebuildTriggered()).isFalse();
+    assertThat(summary.errorCount()).isEqualTo(1);
+    assertThat(summary.skippedCount()).isZero();
     assertThat(summary.successCount()).isZero();
   }
 
@@ -378,7 +342,7 @@ class IncrementalScanEngineTest {
     // 通过 IncrementalScanEngine 逻辑验证：stored == null → NEW
     // 这里直接测试状态分类逻辑
 
-    // UNCHANGED: mtime 不变化
+    // 已发布内容摘要相同，才可跳过
     Path unchangedFile = tempDir.resolve("unchanged.jsonl");
     Files.writeString(unchangedFile, "data");
     long unchangedMtimeMs = Files.getLastModifiedTime(unchangedFile).toMillis();
@@ -390,8 +354,8 @@ class IncrementalScanEngineTest {
             SourceId.CLAUDE_CODE,
             Files.size(unchangedFile),
             unchangedMtimeMs,
-            Optional.empty(),
-            Optional.empty());
+            Optional.of("digest"),
+            Optional.of("SHA-256"));
     Candidate unchangedCandidate =
         new Candidate(fpUnchanged, "session-unchanged", "proj", Map.of());
     StoredSessionFingerprint storedUnchanged =
@@ -403,7 +367,12 @@ class IncrementalScanEngineTest {
             "",
             "",
             "",
-            "");
+            "",
+            "",
+            "",
+            "",
+            "",
+            CandidateMetadataFingerprint.from(unchangedCandidate));
 
     assertThat(FingerprintComparator.compare(unchangedCandidate, storedUnchanged))
         .isEqualTo(CandidateState.UNCHANGED);
@@ -435,7 +404,7 @@ class IncrementalScanEngineTest {
   }
 
   @Test
-  void singleFileChangeOnlyProcessesOneCandidate() throws Exception {
+  void existingRowsWithoutSnapshotsRequireFreshEvidence() throws Exception {
     Path root = tempDir.resolve("single-change");
     Files.createDirectories(root);
 
@@ -455,7 +424,7 @@ class IncrementalScanEngineTest {
     insertStoredSession(
         "session-2", file2.toString(), mtime2Ms / 1000.0, "claude_code", "2025-01-01T00:00:00Z");
 
-    // session-1 的 mtime 不变（UNCHANGED），session-2 的 mtime 变新（CHANGED）
+    // 两条都缺少成功的输入版本，不能漏掉修改时间不变的第一条。
     Candidate c1 =
         new Candidate(
             new SourceFingerprint(
@@ -491,8 +460,8 @@ class IncrementalScanEngineTest {
     IncrementalScanEngine engine = new IncrementalScanEngine();
     IncrementalScanSummary summary = engine.scan(SqliteTestHelper.createIndexWriter(conn), config);
 
-    assertThat(summary.unchangedCount()).isEqualTo(1); // session-1
-    assertThat(summary.changedCount()).isEqualTo(1); // session-2
+    assertThat(summary.unchangedCount()).isZero();
+    assertThat(summary.changedCount()).isEqualTo(2);
     // session-2 被送入处理管线（成功或错误取决于归一化引擎对空 records 的处理）
     assertThat(summary.changedCount() + summary.unchangedCount())
         .isEqualTo(summary.totalCandidates());
@@ -656,37 +625,6 @@ class IncrementalScanEngineTest {
     @Override
     public SourceResult parse(Candidate candidate, CancellationSignal cancellation) {
       return new SourceResult.Fatal(List.of(), "Test fatal error");
-    }
-  }
-
-  /** 返回跳过结果的适配器。 */
-  private static class SkippedAdapter implements SourceAdapter {
-    private final List<Candidate> candidates;
-
-    SkippedAdapter(List<Candidate> candidates) {
-      this.candidates = List.copyOf(candidates);
-    }
-
-    @Override
-    public SourceId sourceId() {
-      return SourceId.CLAUDE_CODE;
-    }
-
-    @Override
-    public BoundedStream<Candidate> discover(Path rootPath) {
-      return BoundedStream.of(
-          candidates, SourceConstants.MAX_CANDIDATES_PER_DISCOVERY, Optional.empty());
-    }
-
-    @Override
-    public SourceFingerprint fingerprint(Path filePath) {
-      return new SourceFingerprint(
-          filePath.toString(), SourceId.CLAUDE_CODE, 0, 0, Optional.empty(), Optional.empty());
-    }
-
-    @Override
-    public SourceResult parse(Candidate candidate, CancellationSignal cancellation) {
-      return new SourceResult.Skipped(List.of(), "Test skip");
     }
   }
 
