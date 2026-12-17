@@ -154,16 +154,26 @@ public final class ClaudeDiscovery {
   /** 在子目录中递归查找指定文件名的第一个匹配。 */
   private static Path findInSubdirs(Path dir, String fileName) {
     try (var walk = Files.walk(dir, 3)) {
-      return walk.filter(
-              p ->
-                  !p.equals(dir)
-                      && Files.isRegularFile(p)
-                      && p.getFileName().toString().equals(fileName))
+      return walk.filter(p -> !p.equals(dir) && Files.isRegularFile(p) && matchesName(p, fileName))
           .findFirst()
           .orElse(null);
     } catch (IOException e) {
       LOG.log(Level.FINEST, "子目录搜索失败: " + dir, e);
       return null;
+    }
+  }
+
+  /** 历史中的另一种拼写必须确实指向此文件，不能据此折叠区分大小写的不同正文。 */
+  static boolean matchesName(Path file, String name) {
+    String actual = file.getFileName().toString();
+    if (actual.equals(name)) return true;
+    if (!actual.equalsIgnoreCase(name)) return false;
+    Path alias = file.resolveSibling(name);
+    try {
+      return Files.isRegularFile(alias, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+          && Files.isSameFile(file, alias);
+    } catch (IOException failure) {
+      throw new java.io.UncheckedIOException(failure);
     }
   }
 

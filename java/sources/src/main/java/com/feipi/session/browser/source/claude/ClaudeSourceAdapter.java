@@ -135,20 +135,21 @@ public final class ClaudeSourceAdapter implements SourceAdapter {
    */
   @Override
   public BoundedStream<Candidate> discover(Path rootPath) {
-    return discover(rootPath, Map::of);
+    return discover(rootPath, PublishedInputs::empty);
   }
 
   @Override
   public BoundedStream<Candidate> discover(
-      Path rootPath, java.util.function.Supplier<Map<String, Path>> priorLocations) {
+      Path rootPath, java.util.function.Supplier<PublishedInputs> previous) {
     Objects.requireNonNull(rootPath, "rootPath 不得为 null");
-    var prior = priorLocations.get();
+    var last = previous.get();
+    var prior = last.locations();
 
     List<ClaudeSessionDiscovery> discoveries =
         ClaudeDiscovery.discoverSessionsWithHistory(rootPath);
     List<Candidate> candidates = new ArrayList<>(discoveries.size());
 
-    var ownership = new Sidecars(discoveries, prior);
+    var ownership = new Sidecars(discoveries, last);
     for (ClaudeSessionDiscovery disc : discoveries) {
       if (ownership.owned.contains(disc.transcriptPath())) continue;
       var files = ownership.byParent.getOrDefault(disc.transcriptPath(), List.of());
@@ -163,14 +164,15 @@ public final class ClaudeSourceAdapter implements SourceAdapter {
           attributes.put("project", projectKey);
           attributes.put("display", disc.entry().display());
           attributes.put("timestamp", Long.toString(disc.entry().timestamp()));
-          String children = ownership.historySidecars(aliases);
+          String children = ownership.trackedChildren(disc.transcriptPath(), aliases);
           if (!children.isEmpty()) {
             attributes.put("ownedSidecars", children);
             meta.put("historySidecars", children);
           }
           var inputs = SourceInputs.capture(sourceId(), disc.transcriptPath(), files, attributes);
           var unchanged = inputs.unchanged(sessionKey, published);
-          if (unchanged.isPresent() && aliases.keySet().stream().noneMatch(prior::containsKey)) {
+          if (unchanged.isPresent()
+              && aliases.keySet().stream().noneMatch(last.versions()::containsKey)) {
             candidates.add(unchanged.get());
             continue;
           }
@@ -230,8 +232,11 @@ public final class ClaudeSourceAdapter implements SourceAdapter {
     private final Map<String, List<String>> spellings =
         new java.util.TreeMap<>(String.CASE_INSENSITIVE_ORDER);
 
-    private Sidecars(List<ClaudeSessionDiscovery> discoveries, Map<String, Path> prior) {
-      for (String key : prior.keySet())
+    private final PublishedInputs last;
+
+    private Sidecars(List<ClaudeSessionDiscovery> discoveries, PublishedInputs last) {
+      this.last = last;
+      for (String key : last.versions().keySet())
         spellings.computeIfAbsent(key, ignored -> new ArrayList<>()).add(key);
       for (var disc : discoveries) {
         history.add(disc.entry().sessionId());
@@ -254,12 +259,34 @@ public final class ClaudeSourceAdapter implements SourceAdapter {
       return name.substring(0, name.length() - ClaudeConstants.SESSION_FILE_SUFFIX.length());
     }
 
-    private String historySidecars(Map<String, Path> aliases) {
-      return String.join(
-          "\0",
-          aliases.keySet().stream()
-              .filter(k -> history.contains(k.substring("claude_code:".length())))
-              .toList());
+    /** 每个已认领子件只持久化一个键，主件改名的临时别名不表示父子关系。 */
+    private String trackedChildren(Path parent, Map<String, Path> aliases) {
+      var keys = new java.util.TreeSet<String>();
+      for (Path file : aliases.values()) {
+        if (!file.equals(parent.toAbsolutePath().normalize())) keys.add(stableKey(file));
+      }
+      return String.join("\0", keys);
+    }
+
+    private static String stableKey(Path file) {
+      String id = id(file);
+      String lower = "claude_code:" + id.toLowerCase(java.util.Locale.ROOT);
+      return matchesKey(file, lower) ? lower : "claude_code:" + id;
+    }
+
+    private java.util.Set<String> previousKeys(Path file) {
+      var result = new LinkedHashSet<String>();
+      String name = id(file);
+      // 兼容旧指纹里以文件原拼写保存的键，只有同一文件才能继承该归属。
+      for (String variant :
+          List.of(
+              name,
+              name.toLowerCase(java.util.Locale.ROOT),
+              name.toUpperCase(java.util.Locale.ROOT))) {
+        String old = "claude_code:" + variant;
+        if (last.wasMerged().test(old) && matchesKey(file, old)) result.add(old);
+      }
+      return result;
     }
 
     private Map<String, Path> aliases(
@@ -268,20 +295,43 @@ public final class ClaudeSourceAdapter implements SourceAdapter {
       if (disc.hasFile()) {
         // 旧版在大小写不敏感的卷上可能为同一文件写入了不同拼写的两笔账。
         String key = "claude_code:" + disc.entry().sessionId();
+        for (String old : previousKeys(disc.transcriptPath())) {
+          if (!old.equals(key)) result.put(old, disc.transcriptPath().toAbsolutePath().normalize());
+        }
         for (String old : spellings.getOrDefault(key, List.of())) {
-          if (!old.equals(key) && sameFile(prior.get(old), disc.transcriptPath()))
-            result.put(old, prior.get(old));
+          if (!old.equals(key)
+              && (prior.containsKey(old)
+                  ? sameFile(prior.get(old), disc.transcriptPath())
+                  : matchesKey(disc.transcriptPath(), old))) {
+            result.put(old, disc.transcriptPath().toAbsolutePath().normalize());
+          }
         }
       }
       for (Path file : files) {
         String id = id(file);
         String key = "claude_code:" + id;
-        if (independent.contains(id) || (!history.contains(id) && !prior.containsKey(key)))
-          continue;
+        if (independent.contains(id)) continue;
+        // 历史索引可能缩减。只有父行确实计入过的键才延续缺件保护，不能将无关同名子件合并。
+        var keys = new LinkedHashSet<String>();
+        if (history.contains(id)) keys.add(key);
+        for (String old : spellings.getOrDefault(key, List.of())) {
+          if (matchesKey(file, old)) keys.add(old);
+        }
+        keys.addAll(previousKeys(file));
+        if (keys.isEmpty()) continue;
         if (counts.get(id) != 1) throw new IllegalStateException("Ambiguous Claude transcript");
-        result.put(key, file.toAbsolutePath().normalize());
+        keys.add(stableKey(file));
+        for (String old : keys) {
+          if (result.putIfAbsent(old, file.toAbsolutePath().normalize()) != null)
+            throw new IllegalStateException("Ambiguous Claude transcript");
+        }
       }
       return result;
+    }
+
+    private static boolean matchesKey(Path file, String key) {
+      return ClaudeDiscovery.matchesName(
+          file, key.substring("claude_code:".length()) + ClaudeConstants.SESSION_FILE_SUFFIX);
     }
 
     private static boolean sameFile(Path previous, Path current) {
@@ -296,12 +346,14 @@ public final class ClaudeSourceAdapter implements SourceAdapter {
 
   @Override
   public boolean confirmsMergedSessionMove(
-      Path root, String sessionKey, Path previous, Path current) {
-    // 只认可从同项目独立位置移到子件位置。原位缺失必须可证，拒绝跨项目同名替换。
+      Path root, String sessionKey, Path previous, Path current, String previousVersion) {
+    if (Sidecars.sameFile(previous, current)) return true;
+    // 路径确实变动时只认可从同项目独立位置移到子件位置，拒绝跨项目同名替换。
     Path project = current.getParent().getParent().getParent();
     return project.startsWith(
             root.toAbsolutePath().normalize().resolve(ClaudeConstants.PROJECTS_DIR))
-        && previous.equals(project.resolve(current.getFileName()))
+        && project.equals(previous.getParent())
+        && ClaudeDiscovery.matchesName(current, previous.getFileName().toString())
         && Files.notExists(previous, java.nio.file.LinkOption.NOFOLLOW_LINKS)
         && Files.isRegularFile(current, java.nio.file.LinkOption.NOFOLLOW_LINKS);
   }

@@ -1,11 +1,17 @@
 package com.feipi.session.browser.source.qoder;
 
+import com.feipi.session.browser.source.common.SourceInputs;
 import com.feipi.session.browser.source.qoder.QoderDiscovery.QoderDiscoveredSession;
 import com.feipi.session.browser.source.qoder.QoderDiscovery.SourceKind;
+import com.feipi.session.browser.source.spi.SourceAdapter.PublishedInputs;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -22,7 +28,8 @@ final class QoderOwnership {
   private final Map<Path, List<Path>> copies = new HashMap<>();
   private final Map<Path, Map<String, Path>> aliases = new HashMap<>();
 
-  QoderOwnership(Path root, List<QoderDiscoveredSession> files, Map<String, Path> prior) {
+  QoderOwnership(Path root, List<QoderDiscoveredSession> files, PublishedInputs last) {
+    var prior = last.locations();
     for (var file : files) {
       String id = file.sessionId().toLowerCase(Locale.ROOT);
       boolean project = file.sourceKind() == SourceKind.PROJECTS;
@@ -53,9 +60,29 @@ final class QoderOwnership {
         missing.add(normalized);
       }
       var owner = owner(normalized);
-      if (owner == null || owner.sessionId().equals(id)) continue;
-      if (moved(root, key, previous, owner.path().toAbsolutePath().normalize())) {
-        claim(owner, key, owner.path());
+      var cache = caches.get(normalized);
+      if (owner == null) owner = cache;
+      if (owner == null) continue;
+      Path current = owner.path().toAbsolutePath().normalize();
+      if (previous.equals(current)) continue;
+      // 仍可访问的缓存可能同时改名并被项目覆盖。先确认缓存本身，再由唯一项目接管。
+      if (cache != null
+          && owner.sourceKind() == SourceKind.PROJECTS
+          && sameFile(previous, cache.path())) {
+        if (!owner.sessionId().equals(id)) claim(owner, key, cache.path());
+        continue;
+      }
+      boolean sameId = owner.sessionId().equalsIgnoreCase(id);
+      boolean cacheMove =
+          sameId && owner.sourceKind() == SourceKind.CACHE && !previous.startsWith(projectRoot);
+      if (cacheMove
+          && !copies(owner.path()).contains(previous)
+          && !moved(root, key, previous, current, last.versions().get(key))) {
+        throw new IllegalStateException("Unconfirmed Qoder cache relocation");
+      }
+      if (!owner.sessionId().equals(id)
+          && (cacheMove || moved(root, key, previous, current, last.versions().get(key)))) {
+        claim(owner, key, current);
       }
     }
     // 项目暂缺时不能把已被它覆盖的缓存再独立发布，也不能覆盖同键的项目正文。
@@ -104,21 +131,61 @@ final class QoderOwnership {
     return copies.getOrDefault(file, List.of());
   }
 
-  /** 同项目、原位置确实消失、有效短键或完整 UUID，且本轮唯一匹配。 */
-  static boolean moved(Path root, String key, Path previous, Path current) {
+  /** 文件路径和状态变化时间跟随重命名而变，单独保留文件键及创建时间的摘要用于跨目录核实。 */
+  static SourceInputs identify(SourceInputs inputs, Path path) throws IOException {
+    return new SourceInputs(inputs.primary(), inputs.files(), inputs.version() + identity(path));
+  }
+
+  private static String identity(Path path) throws IOException {
+    var info = Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+    if (!info.isRegularFile() || info.fileKey() == null) return "";
+    try {
+      String value = info.fileKey() + ":" + info.creationTime();
+      return ";file="
+          + java.util.HexFormat.of()
+              .formatHex(
+                  MessageDigest.getInstance("SHA-256")
+                      .digest(value.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+    } catch (NoSuchAlgorithmException e) {
+      throw new IllegalStateException("SHA-256 unavailable", e);
+    }
+  }
+
+  private static boolean sameFile(Path previous, Path current) {
+    try {
+      return Files.isRegularFile(previous, LinkOption.NOFOLLOW_LINKS)
+          && Files.isRegularFile(current, LinkOption.NOFOLLOW_LINKS)
+          && Files.isSameFile(previous, current);
+    } catch (IOException failure) {
+      throw new UncheckedIOException(failure);
+    }
+  }
+
+  /** 改名后旧拼写可能仍能打开。短缓存跨项目移动须有实际文件证据。 */
+  static boolean moved(Path root, String key, Path previous, Path current, String previousVersion) {
     Path base = root.toAbsolutePath().normalize();
     Path cache = base.resolve(QoderConstants.CACHE_PROJECTS_DIR);
     Path projects = base.resolve(QoderConstants.PROJECTS_DIR);
-    if (!current.startsWith(projects)
+    if ((!current.startsWith(projects) && !current.startsWith(cache))
         || (!previous.startsWith(cache) && !previous.startsWith(projects))) return false;
     String id = key.substring("qoder:".length());
     String target = current.getFileName().toString();
-    if (!target.endsWith(".jsonl")) return false;
-    String uuid = target.substring(0, target.length() - 6);
-    if (!QoderDiscovery.UUID_PATTERN.matcher(uuid).matches()
+    if (!target.endsWith(".jsonl")
         || !previous.getFileName().toString().equals(id + ".jsonl")
-        || !Files.notExists(previous, LinkOption.NOFOLLOW_LINKS)
         || !Files.isRegularFile(current, LinkOption.NOFOLLOW_LINKS)) return false;
+    String uuid = target.substring(0, target.length() - 6);
+    if (id.equalsIgnoreCase(uuid) && sameFile(previous, current)) return true;
+    if (!Files.notExists(previous, LinkOption.NOFOLLOW_LINKS)) return false;
+    if (current.startsWith(cache)) {
+      if (!previous.startsWith(cache) || !id.equalsIgnoreCase(uuid)) return false;
+      try {
+        String proof = identity(current);
+        return !proof.isEmpty() && previousVersion.endsWith(proof);
+      } catch (IOException failure) {
+        throw new UncheckedIOException(failure);
+      }
+    }
+    if (!QoderDiscovery.UUID_PATTERN.matcher(uuid).matches()) return false;
     if (id.equalsIgnoreCase(uuid)) return true;
     return previous.startsWith(cache)
         && id.length() >= 8
@@ -129,7 +196,7 @@ final class QoderOwnership {
 
   static List<Path> dependencies(
       Path primary, List<Path> recovery, Map<String, Path> claims, List<Path> copies) {
-    if (claims.isEmpty() && copies.isEmpty()) return recovery;
+    if (claims.isEmpty() && copies.isEmpty() && recovery.isEmpty()) return List.of();
     var files = new TreeSet<>(recovery);
     files.addAll(claims.values());
     files.addAll(copies);

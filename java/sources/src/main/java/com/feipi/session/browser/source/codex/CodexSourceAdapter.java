@@ -123,7 +123,8 @@ public final class CodexSourceAdapter implements SourceAdapter {
 
   @Override
   public boolean confirmsMergedSessionMove(
-      Path root, String sessionKey, Path previous, Path current) throws IOException {
+      Path root, String sessionKey, Path previous, Path current, String previousVersion)
+      throws IOException {
     if (scan == null || !sessionKey.startsWith("codex:")) return false;
     String id = sessionKey.substring("codex:".length());
     Path base = root.toAbsolutePath().normalize();

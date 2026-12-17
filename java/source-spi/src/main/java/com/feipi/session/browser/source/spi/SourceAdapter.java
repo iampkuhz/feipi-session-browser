@@ -51,7 +51,8 @@ public interface SourceAdapter {
 
   /** 已归并子会话与原独立行位置不同时，由来源确认是否为同一会话的唯一新位置。 默认不允许用不同位置替换已发布的独立行。 */
   default boolean confirmsMergedSessionMove(
-      Path root, String sessionKey, Path previous, Path current) throws IOException {
+      Path root, String sessionKey, Path previous, Path current, String previousVersion)
+      throws IOException {
     return false;
   }
 
@@ -126,9 +127,26 @@ public interface SourceAdapter {
    */
   BoundedStream<Candidate> discover(Path rootPath);
 
+  /**
+   * 仅供本轮发现使用的同来源发布证据，独立行和已归入父行的调用分别查询。
+   *
+   * @param locations 已发布的独立文件位置
+   * @param versions 已发布的输入版本，含无正文的占位行
+   * @param wasMerged 检查子件是否确实计入过已发布的父会话
+   */
+  record PublishedInputs(
+      /* 独立文件位置 */ Map<String, Path> locations,
+      /* 输入版本 */ Map<String, String> versions,
+      /* 已计入的子会话 */ java.util.function.Predicate<String> wasMerged) {
+    /** 全量发现不依赖已有索引。 */
+    public static PublishedInputs empty() {
+      return new PublishedInputs(Map.of(), Map.of(), key -> false);
+    }
+  }
+
   /** 按需核对本来源上次发布的路径。全量与不涉及键变更的来源只按现有文件发现。 */
   default BoundedStream<Candidate> discover(
-      Path rootPath, java.util.function.Supplier<Map<String, Path>> priorLocations) {
+      Path rootPath, java.util.function.Supplier<PublishedInputs> previous) {
     return discover(rootPath);
   }
 

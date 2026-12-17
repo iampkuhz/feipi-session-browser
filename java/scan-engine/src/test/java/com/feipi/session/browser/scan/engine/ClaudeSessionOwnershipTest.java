@@ -131,4 +131,38 @@ class ClaudeSessionOwnershipTest {
     Files.delete(b.resolveSibling("C/subagents/B.jsonl"));
     scan("live", false, false, "A:34:2", "C:32:1");
   }
+
+  @Test
+  void removingHistoryDoesNotReleaseAnExistingChild() throws Exception {
+    var history = root.resolve("history.jsonl");
+    var a = "{\"sessionId\":\"A\",\"project\":\"example\",\"timestamp\":1000}\n";
+    Files.writeString(
+        history, a + "{\"sessionId\":\"B\",\"project\":\"example\",\"timestamp\":1001}\n");
+    put("A", 10);
+    var b = put("A/subagents/B", 20);
+    scan("live", true, false, "A:34:2");
+    Files.writeString(history, a);
+    scan("live", false, false, "A:34:2");
+    put("A/subagents/B", 90);
+    scan("live", false, false, "A:104:2");
+    scan("fresh", true, false, "A:104:2");
+    Files.delete(b);
+    scan("live", false, true, "A:104:2");
+    put("A/subagents/B", 20);
+    scan("live", false, false, "A:34:2");
+  }
+
+  @Test
+  void childMovingWithoutHistoryStillRequiresARealBody() throws Exception {
+    var b = seed();
+    var history = root.resolve("history.jsonl");
+    Files.writeString(history, Files.readAllLines(history).getFirst() + "\n");
+    var child =
+        Files.move(b, Files.createDirectories(b.resolveSibling("A/subagents")).resolve("B.jsonl"));
+    scan("live", false, false, "A:34:2");
+    Files.delete(child);
+    scan("live", false, true, "A:34:2");
+    put("A/subagents/B", 90);
+    scan("live", false, false, "A:104:2");
+  }
 }

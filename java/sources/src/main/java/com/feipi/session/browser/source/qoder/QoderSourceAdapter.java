@@ -162,14 +162,15 @@ public final class QoderSourceAdapter implements SourceAdapter {
    */
   @Override
   public BoundedStream<Candidate> discover(Path rootPath) {
-    return discover(rootPath, Map::of);
+    return discover(rootPath, PublishedInputs::empty);
   }
 
   @Override
   public BoundedStream<Candidate> discover(
-      Path rootPath, java.util.function.Supplier<Map<String, Path>> priorLocations) {
+      Path rootPath, java.util.function.Supplier<PublishedInputs> previous) {
     Objects.requireNonNull(rootPath, "rootPath 不得为 null");
-    var prior = priorLocations.get();
+    var last = previous.get();
+    var prior = last.locations();
 
     QoderDiscoveryResult discoveryResult =
         QoderDiscovery.discover(rootPath, dir -> dir.getFileName().toString());
@@ -177,7 +178,7 @@ public final class QoderSourceAdapter implements SourceAdapter {
     var projects = new HashMap<Path, String>();
     var inventory = new SourceInputs.Inventory();
     var cache = rootPath.resolve(QoderConstants.CACHE_PROJECTS_DIR);
-    var ownership = new QoderOwnership(rootPath, discoveryResult.sessions(), prior);
+    var ownership = new QoderOwnership(rootPath, discoveryResult.sessions(), last);
     List<Candidate> candidates = new ArrayList<>();
     for (var disc : ownership.selected()) {
       var claims = ownership.aliases(disc.path());
@@ -203,6 +204,7 @@ public final class QoderSourceAdapter implements SourceAdapter {
                 disc.path(),
                 dependencies,
                 Map.of("source", disc.sourceKind().name(), "project", disc.projectKey()));
+        inputs = QoderOwnership.identify(inputs, disc.path());
         var unchanged = inputs.unchanged(sessionKey, published);
         if (unchanged.isPresent() && claims.keySet().stream().noneMatch(prior::containsKey)) {
           candidates.add(unchanged.get());
@@ -261,8 +263,8 @@ public final class QoderSourceAdapter implements SourceAdapter {
 
   @Override
   public boolean confirmsMergedSessionMove(
-      Path root, String sessionKey, Path previous, Path current) {
-    return QoderOwnership.moved(root, sessionKey, previous, current);
+      Path root, String sessionKey, Path previous, Path current, String previousVersion) {
+    return QoderOwnership.moved(root, sessionKey, previous, current, previousVersion);
   }
 
   private QoderCandidateMetadata inspectCandidateFile(

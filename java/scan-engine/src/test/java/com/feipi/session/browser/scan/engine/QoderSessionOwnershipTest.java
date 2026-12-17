@@ -273,4 +273,52 @@ class QoderSessionOwnershipTest {
     scan(1);
     assertOwners(ID);
   }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"projects/example", "cache/projects/example", "cache/projects/other"})
+  void renamedFileOwnsOnlyOnePublishedRow(String directory) throws Exception {
+    var name = directory.startsWith("projects/") ? ID : "abcdef12";
+    var source = root.resolve(directory.replace("other", "example")).resolve(name + ".jsonl");
+    Files.createDirectories(source.getParent());
+    Files.writeString(source, BODY);
+    try (var conn = open()) {
+      assertThat(new FullScanEngine().scan(new SqliteIndexWriter(conn), config()).issues())
+          .isEmpty();
+    }
+    assertOwners(name);
+    var upper = name.toUpperCase(java.util.Locale.ROOT);
+    var target = Files.createDirectories(root.resolve(directory)).resolve(upper + ".jsonl");
+    Files.move(source, target, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+    try (var files = Files.list(target.getParent())) {
+      assertThat(files.map(Path::getFileName).toList()).contains(target.getFileName());
+    }
+    scan(1);
+    assertOwners(upper);
+    scan(0);
+    assertOwners(upper);
+  }
+
+  @Test
+  void unrelatedCacheWithSameShortSpellingCannotRetireAStoredFile() throws Exception {
+    var source =
+        Files.createDirectories(root.resolve("cache/projects/example")).resolve("abcdef12.jsonl");
+    Files.writeString(source, BODY);
+    try (var conn = open()) {
+      assertThat(new FullScanEngine().scan(new SqliteIndexWriter(conn), config()).issues())
+          .isEmpty();
+    }
+    Files.move(source, root.resolve("absent"));
+    var other =
+        Files.createDirectories(root.resolve("cache/projects/other")).resolve("ABCDEF12.jsonl");
+    Files.writeString(other, BODY.replace(":10", ":90"));
+    try (var conn = open()) {
+      assertThat(new IncrementalScanEngine().scan(new SqliteIndexWriter(conn), config()).issues())
+          .isNotEmpty();
+    }
+    assertOwners("abcdef12");
+    Files.delete(other);
+    Files.move(root.resolve("absent"), source);
+    scan(1);
+    assertOwners("abcdef12");
+  }
 }

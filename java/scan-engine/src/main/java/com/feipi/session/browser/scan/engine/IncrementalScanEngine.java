@@ -336,17 +336,7 @@ public final class IncrementalScanEngine {
           long phaseStart = System.nanoTime();
           if (progress != null) progress.onPhaseStart(discoverPhase);
           candidates =
-              adapter.discover(
-                  entry.rootPath(),
-                  () -> {
-                    var locations = new LinkedHashMap<String, Path>();
-                    for (var old : published.values()) {
-                      if (old.agent().equals(agentValue) && !old.filePath().isEmpty()) {
-                        locations.put(old.sessionKey(), Path.of(old.filePath()).normalize());
-                      }
-                    }
-                    return Map.copyOf(locations);
-                  });
+              adapter.discover(entry.rootPath(), () -> publishedInputs(published, agentValue));
           if (progress != null)
             progress.onPhaseEnd(discoverPhase, (System.nanoTime() - phaseStart) / 1_000_000);
         } catch (Exception e) {
@@ -490,7 +480,11 @@ public final class IncrementalScanEngine {
                   || (!old.filePath().isEmpty()
                       && !previous.equals(item.getValue())
                       && !adapter.confirmsMergedSessionMove(
-                          entry.rootPath(), item.getKey(), previous, item.getValue()))) {
+                          entry.rootPath(),
+                          item.getKey(),
+                          previous,
+                          item.getValue(),
+                          old.candidateMetadataFingerprint()))) {
                 issues.add(ownershipConflict(item.getKey(), agentValue));
                 break;
               }
@@ -621,6 +615,26 @@ public final class IncrementalScanEngine {
     ScanSummary base =
         new ScanSummary(0, 0, 0, 1, endMs - startMs, scanLogId, Map.of(), List.of(issue));
     return IncrementalScanSummary.fromBase(base, 0, 0, 0, 0, false);
+  }
+
+  /** 只向当前来源提供已提交的路径、版本与子件归属。 */
+  private static SourceAdapter.PublishedInputs publishedInputs(
+      Map<String, StoredSessionFingerprint> published, String agent) {
+    var locations = new LinkedHashMap<String, Path>();
+    var versions = new LinkedHashMap<String, String>();
+    var merged = new java.util.HashSet<String>();
+    for (var old : published.values()) {
+      if (!old.agent().equals(agent)) continue;
+      if (!old.filePath().isEmpty()) {
+        locations.put(old.sessionKey(), Path.of(old.filePath()).normalize());
+      }
+      versions.put(old.sessionKey(), old.candidateMetadataFingerprint());
+      merged.addAll(CandidateMetadataFingerprint.mergedKeys(old.candidateMetadataFingerprint()));
+    }
+    return new SourceAdapter.PublishedInputs(
+        Map.copyOf(locations),
+        Map.copyOf(versions),
+        key -> !merged.isEmpty() && merged.contains(CandidateMetadataFingerprint.keyDigest(key)));
   }
 
   /** 原父行重写或被上层收录时，逐一核实旧子去向。保留的父行不能与新行重复计量。 */
