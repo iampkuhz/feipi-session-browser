@@ -125,11 +125,20 @@ public final class CodexSourceAdapter implements SourceAdapter {
     for (var entry : children.entrySet()) {
       String id = entry.getKey().substring("codex:".length());
       Path file = entry.getValue();
-      if (!scan.uniqueLocation(base, id, file) || !scan.inventory.stillCurrent(file)) {
+      if (!scan.confirmedLocation(base, id, file)) {
         throw new IOException("Cannot confirm quarantined Codex child");
       }
     }
     return Map.copyOf(children);
+  }
+
+  @Override
+  public boolean confirmsQuarantinedRoot(Path root, String sessionKey, Path file)
+      throws IOException {
+    if (scan == null || !sessionKey.startsWith("codex:")) return false;
+    String id = sessionKey.substring("codex:".length());
+    return scan.confirmedLocation(root.toAbsolutePath().normalize(), id, file)
+        && !CodexDiscovery.isSubagentMetaEvent(scan.header(file));
   }
 
   @Override
@@ -141,12 +150,10 @@ public final class CodexSourceAdapter implements SourceAdapter {
     Path base = root.toAbsolutePath().normalize();
     if (id.isBlank()
         || !isRolloutLocation(base, previous, id)
-        || !isRolloutLocation(base, current, id)
-        || !id.equals(scan.header(current).get("id"))) return false;
+        || !isRolloutLocation(base, current, id)) return false;
 
     // 未知或不可读不等于不存在。悬空链接同样占据原位置。
-    return scan.uniqueLocation(base, id, current)
-        && scan.inventory.stillCurrent(current)
+    return scan.confirmedLocation(base, id, current)
         && Files.notExists(previous, java.nio.file.LinkOption.NOFOLLOW_LINKS);
   }
 
@@ -355,11 +362,15 @@ public final class CodexSourceAdapter implements SourceAdapter {
           root, path -> header(path).getOrDefault("id", "").trim());
     }
 
-    boolean uniqueLocation(Path root, String id, Path current) {
-      return files != null
-          && files.root.equals(root)
-          && files.files().contains(current)
-          && index != null
+    boolean confirmedLocation(Path root, String id, Path current) throws IOException {
+      if (index == null
+          || files == null
+          || !files.root.equals(root)
+          || !files.files().contains(current)) return false;
+      index.check(current);
+      return !id.isBlank()
+          && id.equals(header(current).get("id"))
+          && inventory.stillCurrent(current)
           && !index.conflicts.contains(id)
           && files.uncertain.stream().noneMatch(name -> name.endsWith("-" + id + ".jsonl"));
     }

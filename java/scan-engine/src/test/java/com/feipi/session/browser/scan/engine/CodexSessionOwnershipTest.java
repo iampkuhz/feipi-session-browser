@@ -766,4 +766,101 @@ class CodexSessionOwnershipTest {
     scan();
     assertNestedOwners();
   }
+
+  private Path detachDamaged(boolean parentDamaged) throws Exception {
+    seed(false);
+    scan();
+    ledger(true);
+    var parent = child().resolveSibling("rollout-parent.jsonl");
+    Files.writeString(parent, body("parent", 20, ""));
+    changeRole(false);
+    var bad = parentDamaged ? parent : child();
+    Files.write(bad, new byte[] {(byte) 0xff, 10}, java.nio.file.StandardOpenOption.APPEND);
+    return bad;
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+  void detachedQuarantinePublishesHealthyCallsAndRecovers(boolean parentDamaged) throws Exception {
+    var bad = detachDamaged(parentDamaged);
+    var bytes = Files.readAllBytes(bad);
+    for (int pass = 0; pass < 2; pass++) {
+      try (var conn = open()) {
+        var writer = new SqliteIndexWriter(conn);
+        var result = new IncrementalScanEngine().scan(writer, config());
+        assertThat(result.issues()).isEmpty();
+        assertThat(result.rebuildTriggered()).isFalse();
+        assertThat(result.successCount()).isEqualTo(1 - pass);
+        assertThat(result.quarantinedCount()).isOne();
+        assertThat(writer.loadStoredSessionFingerprints())
+            .containsOnlyKeys(parentDamaged ? "codex:child" : "codex:parent");
+      }
+      assertOwners(
+          parentDamaged
+              ? "codex:child/17/token_usage_record:child-r"
+              : "codex:parent/22/token_usage_record:parent-r");
+    }
+    assertThat(Files.readAllBytes(bad)).isEqualTo(bytes);
+    Files.writeString(bad, parentDamaged ? body("parent", 20, "") : body("child", 15, ""));
+    scan();
+    ledger(false);
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+  void detachedQuarantineCannotCountTheChildInsideAnAbsentOwner(boolean listed) throws Exception {
+    detachDamaged(false);
+    var parent = child().resolveSibling("rollout-parent.jsonl");
+    Files.delete(parent);
+    var index = root.resolve("session_index.jsonl");
+    var remaining = "{\"id\":\"child\"}\n{\"id\":\"other\"}\n";
+    var all = "{\"id\":\"parent\"}\n" + remaining;
+    Files.writeString(index, listed ? all : remaining);
+    Files.writeString(child().resolveSibling("rollout-other.jsonl"), body("other", 5, ""));
+    try (var conn = open()) {
+      var result = new IncrementalScanEngine().scan(new SqliteIndexWriter(conn), config());
+      assertThat(result.issues())
+          .extracting(ScanIssue::code)
+          .contains("SCAN_MERGED_SESSION_CONFLICT");
+    }
+    ledger(true);
+    Files.writeString(index, all);
+    Files.writeString(parent, body("parent", 20, ""));
+    scan();
+    assertOwners(
+        "codex:parent/22/token_usage_record:parent-r", "codex:other/7/token_usage_record:other-r");
+  }
+
+  @Test
+  void detachedQuarantineCannotRetireAnOccupiedPreviousLocation() throws Exception {
+    var parent = detachDamaged(true);
+    var moved =
+        Files.createDirectory(root.resolve("archived_sessions")).resolve(parent.getFileName());
+    Files.move(parent, moved);
+    Files.writeString(parent, body("other", 20, ""));
+    try (var conn = open()) {
+      var result = new IncrementalScanEngine().scan(new SqliteIndexWriter(conn), config());
+      assertThat(result.issues())
+          .extracting(ScanIssue::code)
+          .contains("SCAN_MERGED_SESSION_CONFLICT");
+    }
+    ledger(true);
+    Files.delete(parent);
+    scan();
+    assertOwners("codex:child/17/token_usage_record:child-r");
+  }
+
+  @Test
+  void detachedQuarantineCannotRetireAnUnaccountedChildWithoutOtherWrites() throws Exception {
+    var leaf = seedThreeSessions();
+    Files.delete(leaf);
+    damageChild();
+    try (var conn = open()) {
+      var result = new IncrementalScanEngine().scan(new SqliteIndexWriter(conn), config());
+      assertThat(result.issues())
+          .extracting(ScanIssue::code)
+          .contains("SCAN_MERGED_SESSION_CONFLICT");
+    }
+    assertOriginalOwners();
+  }
 }

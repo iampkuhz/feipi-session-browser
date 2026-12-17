@@ -56,6 +56,12 @@ public interface SourceAdapter {
     return Map.of();
   }
 
+  /** 确认本轮明确隔离的顶层文件仍是该来源中唯一且未变的会话，文件名本身不足以认领旧账。 */
+  default boolean confirmsQuarantinedRoot(Path root, String sessionKey, Path file)
+      throws IOException {
+    return false;
+  }
+
   /** 已归并子会话与原独立行位置不同时，由来源确认是否为同一会话的唯一新位置。 默认不允许用不同位置替换已发布的独立行。 */
   default boolean confirmsMergedSessionMove(
       Path root, String sessionKey, Path previous, Path current, String previousVersion)

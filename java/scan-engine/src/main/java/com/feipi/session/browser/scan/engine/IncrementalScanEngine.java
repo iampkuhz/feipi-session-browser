@@ -8,6 +8,7 @@ import com.feipi.session.browser.scan.artifact.NormalizedArtifactWriter;
 import com.feipi.session.browser.source.spi.BoundedStream;
 import com.feipi.session.browser.source.spi.Candidate;
 import com.feipi.session.browser.source.spi.SourceAdapter;
+import com.feipi.session.browser.source.spi.SourceNormalizationInputs;
 import com.feipi.session.browser.source.spi.SourceRoot;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -355,8 +356,7 @@ public final class IncrementalScanEngine {
         // 逐候选处理
         int progressCount = 0;
         int sourceSuccessCount = 0;
-        var replacements = new LinkedHashMap<String, Path>();
-        var written = new java.util.HashSet<String>();
+        var ownership = new OwnershipChanges(agentValue, issues);
         for (Candidate candidate : candidates.orderedItems()) {
           // 取消检查
           if (cancelToken != null) {
@@ -417,27 +417,20 @@ public final class IncrementalScanEngine {
             case SUCCESS -> {
               successCount++;
               sourceSuccessCount++;
-              if (!FullScanEngine.isTranscriptMissing(candidate)) written.add(sessionKey);
-              for (var child : result.mergedSessions().entrySet()) {
-                if (replacements.putIfAbsent(child.getKey(), child.getValue()) != null) {
-                  issues.add(ownershipConflict(child.getKey(), agentValue));
-                }
+              if (!FullScanEngine.isTranscriptMissing(candidate)) {
+                ownership.written.add(sessionKey);
               }
+              ownership.retire(result.mergedSessions());
               perSourceCount.merge(adapter.sourceId(), 1, Integer::sum);
               perSourceCountByValue.merge(agentValue, 1, Integer::sum);
             }
             case SKIPPED -> skippedCount++;
-            case QUARANTINED -> {
-              if (stored != null && !rebuildTriggered) {
-                try {
-                  indexWriter.removeIndexedSession(sessionKey);
-                } catch (RuntimeException e) {
-                  issues.add(
-                      fatal.setupFailure(
-                          ScanIssue.ScanPhase.INDEX_WRITE, "SCAN_QUARANTINE_REMOVE_FAILED", e));
-                }
-              }
-            }
+            case QUARANTINED ->
+                ownership.isolated.put(
+                    sessionKey,
+                    SourceNormalizationInputs.transcriptPath(candidate)
+                        .toAbsolutePath()
+                        .normalize());
             case ERROR -> {
               errorCount++;
               issues.add(result.issue(sessionKey, agentValue));
@@ -460,56 +453,8 @@ public final class IncrementalScanEngine {
           }
         }
 
-        if (!written.isEmpty() && issues.isEmpty() && !scanFailed) {
-          // 只撤下已写入根会话明确隔离的子件，隔离不写入父件的归并指纹。
-          for (String owner : written) {
-            try {
-              for (var child : adapter.quarantinedChildren(entry.rootPath(), owner).entrySet()) {
-                if (replacements.putIfAbsent(child.getKey(), child.getValue()) != null) {
-                  issues.add(ownershipConflict(child.getKey(), agentValue));
-                }
-              }
-            } catch (IOException e) {
-              issues.add(ownershipConflict(owner, agentValue));
-              break;
-            }
-          }
-          if (issues.isEmpty()) {
-            checkPreviousChildren(agentValue, published, written, replacements.keySet(), issues);
-          }
-        }
-        if (!replacements.isEmpty() && issues.isEmpty() && !scanFailed) {
-          // 回滚整轮冲突，避免只发布父记录而让原独立行继续参与计量。
-          for (Candidate top : candidates.orderedItems()) {
-            if (replacements.containsKey(top.sessionKey())) {
-              issues.add(ownershipConflict(top.sessionKey(), agentValue));
-            }
-          }
-          try {
-            for (var item : replacements.entrySet()) {
-              if (!issues.isEmpty()) break;
-              var old = published.get(item.getKey());
-              if (old == null) continue;
-              Path previous = Path.of(old.filePath()).normalize();
-              if (!old.agent().equals(agentValue)
-                  || (!old.filePath().isEmpty()
-                      && !previous.equals(item.getValue())
-                      && !adapter.confirmsMergedSessionMove(
-                          entry.rootPath(),
-                          item.getKey(),
-                          previous,
-                          item.getValue(),
-                          old.candidateMetadataFingerprint()))) {
-                issues.add(ownershipConflict(item.getKey(), agentValue));
-                break;
-              }
-              indexWriter.removeIndexedSession(item.getKey());
-            }
-          } catch (IOException | RuntimeException e) {
-            issues.add(
-                fatal.setupFailure(
-                    ScanIssue.ScanPhase.INDEX_WRITE, "SCAN_MERGED_SESSION_REMOVE_FAILED", e));
-          }
+        if (!scanFailed && issues.isEmpty()) {
+          ownership.reconcile(adapter, entry.rootPath(), candidates, published, indexWriter, fatal);
         }
         if (progress != null) {
           progress.onSourceEnd(agentValue, sourceSuccessCount);
@@ -652,31 +597,118 @@ public final class IncrementalScanEngine {
         key -> !merged.isEmpty() && merged.contains(CandidateMetadataFingerprint.keyDigest(key)));
   }
 
-  /** 原父行重写或被上层收录时，逐一核实旧子去向。保留的父行不能与新行重复计量。 */
-  private static void checkPreviousChildren(
-      String agent,
-      Map<String, StoredSessionFingerprint> published,
-      java.util.Set<String> written,
-      java.util.Set<String> replacements,
-      List<ScanIssue> issues) {
-    var accounted = new java.util.HashSet<String>();
-    for (var old : published.values()) {
-      if (!agent.equals(old.agent())) continue;
-      var children = CandidateMetadataFingerprint.mergedKeys(old.candidateMetadataFingerprint());
-      if (children.isEmpty()) continue;
-      if (accounted.isEmpty()) {
-        written.forEach(key -> accounted.add(CandidateMetadataFingerprint.keyDigest(key)));
-        replacements.forEach(key -> accounted.add(CandidateMetadataFingerprint.keyDigest(key)));
+  /** 同来源每个键本轮只允许一种去向。先核对全部旧归属，再在写入事务中撤下旧行。 */
+  private static final class OwnershipChanges {
+    private final String agent;
+    private final List<ScanIssue> issues;
+    private final java.util.Set<String> written = new java.util.HashSet<>();
+    private final Map<String, Path> isolated = new LinkedHashMap<>();
+    private final Map<String, Path> retirements = new LinkedHashMap<>();
+
+    OwnershipChanges(String agent, List<ScanIssue> issues) {
+      this.agent = agent;
+      this.issues = issues;
+    }
+
+    void retire(Map<String, Path> sessions) {
+      for (var item : sessions.entrySet()) {
+        if (retirements.putIfAbsent(item.getKey(), item.getValue()) != null) {
+          issues.add(ownershipConflict(item.getKey(), agent));
+        }
       }
-      // 原父会话也可能成为子会话，此时旧行将在同一事务内撤下。
-      boolean replaced =
-          written.contains(old.sessionKey()) || replacements.contains(old.sessionKey());
-      for (var child : children) {
-        if (replaced != accounted.contains(child)) {
-          issues.add(ownershipConflict(old.sessionKey(), agent));
+    }
+
+    void reconcile(
+        SourceAdapter adapter,
+        Path root,
+        BoundedStream<Candidate> candidates,
+        Map<String, StoredSessionFingerprint> published,
+        IndexWriterPort writer,
+        ScanFatalDiagnostics fatal) {
+      if (written.isEmpty() && isolated.isEmpty() && retirements.isEmpty()) return;
+      for (String owner : written) {
+        try {
+          retire(adapter.quarantinedChildren(root, owner));
+        } catch (IOException e) {
+          issues.add(ownershipConflict(owner, agent));
           return;
         }
       }
+      // 独立候选不能同时作为另一行的子件或别名，即使其中一份被隔离。
+      if (!retirements.isEmpty()) {
+        for (var top : candidates.orderedItems()) {
+          if (retirements.containsKey(top.sessionKey())) {
+            issues.add(ownershipConflict(top.sessionKey(), agent));
+            return;
+          }
+        }
+      }
+      retire(isolated);
+      if (!issues.isEmpty() || !checkPreviousChildren(published)) return;
+      for (var item : retirements.entrySet()) {
+        String key = item.getKey();
+        var old = published.get(key);
+        try {
+          if ((isolated.containsKey(key)
+                  && !adapter.confirmsQuarantinedRoot(root, key, item.getValue()))
+              || (old != null && !matchesPrevious(adapter, root, old, item.getValue()))) {
+            issues.add(ownershipConflict(key, agent));
+            return;
+          }
+        } catch (IOException e) {
+          issues.add(ownershipConflict(key, agent));
+          return;
+        }
+      }
+      for (String key : retirements.keySet()) {
+        if (!published.containsKey(key)) continue;
+        try {
+          writer.removeIndexedSession(key);
+        } catch (RuntimeException e) {
+          String code =
+              isolated.containsKey(key)
+                  ? "SCAN_QUARANTINE_REMOVE_FAILED"
+                  : "SCAN_MERGED_SESSION_REMOVE_FAILED";
+          issues.add(fatal.setupFailure(ScanIssue.ScanPhase.INDEX_WRITE, code, e));
+          return;
+        }
+      }
+    }
+
+    private boolean matchesPrevious(
+        SourceAdapter adapter, Path root, StoredSessionFingerprint old, Path current)
+        throws IOException {
+      if (!agent.equals(old.agent())) return false;
+      if (old.filePath().isEmpty()) return true;
+      Path previous = Path.of(old.filePath()).normalize();
+      return previous.equals(current)
+          || adapter.confirmsMergedSessionMove(
+              root, old.sessionKey(), previous, current, old.candidateMetadataFingerprint());
+    }
+
+    /** 旧根被改写或撤下时，所有已计量子件都要有去向。保留的旧根不得与新归属重叠。 */
+    private boolean checkPreviousChildren(Map<String, StoredSessionFingerprint> published) {
+      var accounted = new java.util.HashSet<String>();
+      for (var old : published.values()) {
+        if (!agent.equals(old.agent())) continue;
+        var children = CandidateMetadataFingerprint.mergedKeys(old.candidateMetadataFingerprint());
+        if (children.isEmpty()) continue;
+        if (accounted.isEmpty()) {
+          written.forEach(key -> accounted.add(CandidateMetadataFingerprint.keyDigest(key)));
+          retirements
+              .keySet()
+              .forEach(key -> accounted.add(CandidateMetadataFingerprint.keyDigest(key)));
+        }
+        boolean replaced =
+            written.contains(old.sessionKey()) || retirements.containsKey(old.sessionKey());
+        for (var child : children) {
+          if (replaced != accounted.contains(child)) {
+            issues.add(ownershipConflict(old.sessionKey(), agent));
+            return false;
+          }
+        }
+      }
+      return true;
     }
   }
 
