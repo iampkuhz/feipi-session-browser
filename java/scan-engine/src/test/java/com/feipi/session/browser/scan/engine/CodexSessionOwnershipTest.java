@@ -497,4 +497,101 @@ class CodexSessionOwnershipTest {
     scan();
     ledger(true);
   }
+
+  private Path seedThreeSessions() throws Exception {
+    Files.createDirectories(child().getParent());
+    Files.writeString(
+        root.resolve("session_index.jsonl"),
+        "{\"id\":\"parent\"}\n{\"id\":\"child\"}\n{\"id\":\"leaf\"}\n");
+    Files.writeString(child().resolveSibling("rollout-parent.jsonl"), body("parent", 20, ""));
+    Files.writeString(child(), body("child", 15, "") + SPAWN.replace("child", "leaf"));
+    Path leaf =
+        Files.createDirectory(root.resolve("archived_sessions")).resolve("rollout-leaf.jsonl");
+    Files.writeString(leaf, body("leaf", 40, ",\"parent_thread_id\":\"child\""));
+    try (var conn = open()) {
+      assertThat(new FullScanEngine().scan(new SqliteIndexWriter(conn), config()).issues())
+          .isEmpty();
+    }
+    assertOriginalOwners();
+    return leaf;
+  }
+
+  private void assertOwners(String... expected) throws Exception {
+    try (var conn = open();
+        var stmt = conn.createStatement();
+        var rows =
+            stmt.executeQuery(
+                """
+            SELECT s.session_key, s.total_tokens, c.call_id
+            FROM sessions s LEFT JOIN session_calls c ON s.session_key=c.session_key
+            """)) {
+      var actual = new java.util.ArrayList<String>();
+      while (rows.next())
+        actual.add(rows.getString(1) + "/" + rows.getInt(2) + "/" + rows.getString(3));
+      assertThat(actual).containsExactlyInAnyOrder(expected);
+    }
+  }
+
+  private void assertOriginalOwners() throws Exception {
+    assertOwners(
+        "codex:parent/22/token_usage_record:parent-r",
+        "codex:child/59/token_usage_record:child-r",
+        "codex:child/59/leaf-SR1");
+  }
+
+  private void adoptMiddle(boolean detach) throws Exception {
+    Files.writeString(
+        child().resolveSibling("rollout-parent.jsonl"), body("parent", 20, "") + SPAWN);
+    Files.writeString(
+        child(), body("child", 15, EDGE) + (detach ? "" : SPAWN.replace("child", "leaf")));
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+  void formerOwnerCanBeMergedWithOrWithoutItsChild(boolean detach) throws Exception {
+    var leaf = seedThreeSessions();
+    adoptMiddle(detach);
+    if (detach) Files.writeString(leaf, body("leaf", 40, ""));
+    for (int round = 0; round < 2; round++) {
+      scan();
+      if (detach) {
+        assertOwners(
+            "codex:parent/39/token_usage_record:parent-r",
+            "codex:parent/39/child-SR1",
+            "codex:leaf/42/token_usage_record:leaf-r");
+      } else {
+        assertNestedOwners();
+      }
+    }
+  }
+
+  private void assertNestedOwners() throws Exception {
+    assertOwners(
+        "codex:parent/81/token_usage_record:parent-r",
+        "codex:parent/81/child-SR1",
+        "codex:parent/81/leaf-SR1");
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+  void formerOwnerCannotBeRetiredWhileItsChildIsMissingOrAmbiguous(boolean duplicate)
+      throws Exception {
+    var leaf = seedThreeSessions();
+    adoptMiddle(false);
+    String saved = Files.readString(leaf);
+    var other = child().resolveSibling(leaf.getFileName());
+    if (duplicate) Files.copy(leaf, other);
+    else Files.delete(leaf);
+    try (var conn = open()) {
+      var result = new IncrementalScanEngine().scan(new SqliteIndexWriter(conn), config());
+      assertThat(result.issues())
+          .extracting(ScanIssue::code)
+          .contains("SCAN_MERGED_SESSION_CONFLICT");
+    }
+    assertOriginalOwners();
+    if (duplicate) Files.delete(other);
+    else Files.writeString(leaf, saved);
+    scan();
+    assertNestedOwners();
+  }
 }

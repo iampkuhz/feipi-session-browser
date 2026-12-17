@@ -611,7 +611,7 @@ public final class IncrementalScanEngine {
     return IncrementalScanSummary.fromBase(base, 0, 0, 0, 0, false);
   }
 
-  /** 父行重写时，旧子必须有新归属或已独立写入。保留的父行则不能与新行重复计量。 */
+  /** 原父行重写或被上层收录时，逐一核实旧子去向。保留的父行不能与新行重复计量。 */
   private static void checkPreviousChildren(
       SourceAdapter adapter,
       Map<String, StoredSessionFingerprint> published,
@@ -631,8 +631,10 @@ public final class IncrementalScanEngine {
             .quarantinedChildren()
             .forEach(key -> accounted.add(CandidateMetadataFingerprint.keyDigest(key)));
       }
+      // 原父会话也可能成为子会话，此时旧行将在同一事务内撤下。
+      boolean replaced = written.contains(old.sessionKey()) || merged.contains(old.sessionKey());
       for (var child : children) {
-        if (written.contains(old.sessionKey()) != accounted.contains(child)) {
+        if (replaced != accounted.contains(child)) {
           issues.add(ownershipConflict(old.sessionKey(), agent));
           return;
         }
